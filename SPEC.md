@@ -237,6 +237,7 @@ These rules are normative: they settle cases the mockup doesn't show.
 - **Shortcuts need longer:** a shortcut's minimum interval grows by **10 ms per modifier** (Ctrl+C: 50 ms), because its presses and releases are sent 5 ms apart (§5.2 Keys).
 - Random interval: a new period is drawn uniformly in [min, max] for **every** repetition, and the press lasts half of it. The UI ensures min ≤ max and min ≥ 40 ms.
 - Releasing (Turbo) or pressing again (Toggle-turbo) stops the repeat immediately. Anything still held by it is released.
+- **Online games note:** in the button editor, the *Turbo* and *Toggle-turbo* behaviours and the *Macro* action each have a tooltip saying that turbo and macros may break the rules of online competitive games, and that some games detect them from input timing. A tooltip only: no prompt, no warning icon.
 - Behaviours apply to digital inputs only (keys, buttons, d-pad directions, triggers acting as buttons).
 - **Behaviours allowed per action:**
 
