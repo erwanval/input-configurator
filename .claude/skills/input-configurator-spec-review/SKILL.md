@@ -8,7 +8,7 @@ category: spec-review
 
 The rules are in `AGENTS.md` (Recording decisions, Working with the author, Privacy, Git). ADR criteria, lifecycle, template and index are in `docs/adr/README.md`. This skill only holds lessons on applying them well.
 
-Write only the answers the author actually gave into `SPEC.md`. Anything unresolved stays as an inline `**[OPEN]**` marker.
+Write only the answers the author actually gave into `SPEC.md`. Anything unresolved stays as an inline `**[OPEN]**` marker. The exception is an explicit blanket instruction such as "go with your recommendation": then apply the recommendation for the items it covers, and list each of them in the reply as author-delegated, so the author can revert any of them.
 
 ## Working through open points
 - Work the open points one at a time, in the order the author gives them: present one item's options and recommendation, wait for the answer, record it, then move on. End each reply with the list of items still marked `[OPEN]`.
@@ -39,7 +39,11 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 - Treat a device serial/ID field as unverified until it is shown to differ between units: sysfs values such as `00000000001A` or `00-00-00-00` are placeholders shared by every unit of a model.
 - Before matching a device by VID:PID, check whether that ID is one the app itself creates (virtual pads reuse the Xbox 360 id `045e:028e`). Match our own virtual devices by sysfs path and our own phys string, never by ID.
 
+## ADRs
+- When a recorded answer contradicts the body of an Accepted ADR, first decide whether the decision itself changed. If it did not, add a dated `## Amendments` entry and leave the body alone. Supersede with a new ADR only when the decision changes. Check the Context, Consequences and Rejected options for the same stale wording.
+- Name each amended ADR in the reply, with its amendment date, so the author can check it.
+
 ## Editing mechanics
-- For edits that touch several anchors in SPEC.md or ROADMAP.md, apply them in one script that asserts each old string occurs exactly once, so a stale anchor fails loudly. Afterwards grep for `[OPEN]`, ignoring the status line that explains the marker.
+- For edits that touch several anchors in SPEC.md or ROADMAP.md, apply them in one script that asserts each old string occurs exactly once, so a stale anchor fails loudly. Collect every mismatch first, and write a file only when the whole batch passes. A script that writes partial results leaves the tree half-edited. Afterwards grep for `[OPEN]`, ignoring the status line that explains the marker.
 - When you replace a spec line that lists several items (settings, options, buttons), carry every item of the old line into the new one. Check the mockup's matching card first (e.g. "Window & startup" in `mockups/v3/index.html`) and confirm each control is still in the spec.
 - When you insert into a numbered list in SPEC.md (e.g. the §7 UX principles), renumber it and check the sequence with grep before reporting.

@@ -25,7 +25,7 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 | T3 | **IPC** between GUI and service | Requirements: local only; live event stream for "press to find" and the test view; request/response for config changes. Candidates: Unix socket in `$XDG_RUNTIME_DIR` with JSON or `postcard` messages, or D-Bus (`zbus`, session bus). Must support several GUI clients and the tray. |
 | T4 | **Exact TOML schema** | For devices, presets, profiles, macros, settings and `.icx`, following SPEC §6.5. Include a `version` field and a migration rule. Rewrites must keep hand-written comments and formatting where possible (e.g. `toml_edit`, SPEC §6.5). Write example files for the author's three devices. |
 | T5 | **Async model** | `tokio` vs threads + `epoll`. Latency target < 1 ms added (SPEC §6.1). Timers for turbo and macros must not drift: use absolute deadlines. |
-| T6 | **KDE integration** | KWin script ↔ service channel for reading the cursor position (spike used the journal; the app should use `callDBus` back to the service), and detection of screen-layout changes for the absolute pointer. |
+| T6 | **KDE integration** | KWin script ↔ service channel for reading the cursor position (spike used the journal; the app should use `callDBus` back to the service; the service loads the script over D-Bus at start and unloads it on exit, SPEC §5.1 Macros), and detection of screen-layout changes for the absolute pointer. |
 | T7 | **Device definition files and drawings** | Format of the shipped device definition files and SVGs (inputs, positions, variants, and each input's **standard role** where one exists, for preset conversion, SPEC §5.1 Profiles), and how the GUI renders them. Uses the mockup's drawings as placeholders until M6. |
 | T8 | **Logging & diagnostics** | Log location, levels, and a "copy diagnostics" button for friends' bug reports (device list, versions, no keystrokes). |
 | T9 | **CI and releases** | GitHub Actions (or local only): build, `clippy`, tests, release artefact (GUI + static service) signed with minisign, published to GitHub Releases for the in-app updater (SPEC §6.3). Keep the private signing key off CI if practical. |
@@ -51,8 +51,8 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 **Read first:** SPEC §5.1 Remapping model, §5.2 (all of it), §6.5; ADRs 0005, 0007 and T3–T5.
 - Hotplug (udev), suspend / resume and session switching treated as reconnects (SPEC §5.2 Profiles and state), per-node grab, one virtual device per grabbed physical device with stable name and ids, keyboard LED forwarding (SPEC §5.2 Virtual devices).
 - Actions: key/shortcut, mouse button, wheel, disabled, default, profile switch (whole profile or device preset), with the behaviours allowed per action (SPEC §5.2 Behaviours).
-- Behaviours: normal, toggle, turbo, toggle-turbo; fixed or random interval (default 100 ms, minimum 40 ms), exactly as SPEC §5.2.
-- Engine rules (SPEC §5.2 Presses, releases and grabs): release goes to whatever handled the press, reference-counted outputs, grab only nodes with a non-Default mapping, hi-res wheel handling, tap and shortcut timings.
+- Behaviours: normal, toggle, turbo, toggle-turbo; fixed or random interval (default 100 ms, minimum 40 ms, more for shortcuts), exactly as SPEC §5.2.
+- Engine rules (SPEC §5.2 Presses, releases and grabs): release goes to whatever handled the press, reference-counted outputs, grab only nodes with a non-Default mapping and only once none of their keys is held, kernel key repeat never counts as a press, hi-res wheel handling (including partial steps), tap and shortcut timings.
 - Presets/profiles from TOML; live reload with the hand-edit rules (watch, keep last good version, atomic writes, SPEC §6.5); last active profile restored at start.
 - Global buttons per device (priority over the preset, inactive on No preset) and the built-in *No preset (except Global buttons)* (SPEC §5.1 Profiles).
 - First-run state: one "Default" profile, every device on No preset (SPEC §5.2 Profiles and state).
@@ -63,9 +63,9 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 **Read first:** SPEC §4.3, §5.2 (Default action, Controllers, Ghost controller, Naga side panels); `spikes/README.md` (G910, Naga, controller sections); spike scripts `probe.py`, `naga_panels.py`, `pad_test.py` as reference implementations.
 - **G910:** HID++ G-key unlock in any preset other than No preset, restored on pause/exit/No preset. G1–G9 default to F1–F9; M1–M3 and MR become remappable inputs.
 - **Naga Trinity:**
-  - side-panel detection with 1 s debounce and last-known panel;
+  - panel in use: selected in the GUI, updated by swap reports (1 s debounce) and keys above 7, saved per mouse (SPEC §5.2 Naga side panels);
   - per-panel mappings;
-  - **DPI over the Razer protocol.** This starts with a ½-day spike, because it hasn't been verified: OpenRazer's driver source documents the protocol; read the DPI before writing it, write it **volatile only** (never to onboard storage), and give the author a checklist. Actions: set stage, next / previous stage, **hold for DPI X** (sniper).
+  - **DPI over the Razer protocol.** This starts with a ½-day spike, because it hasn't been verified: OpenRazer's driver source documents the protocol; read the DPI before writing it, write it **volatile only** (never to onboard storage), and give the author a checklist. Actions: set stage, next / previous stage, **hold for DPI X** (sniper). Stages (1 to 10) belong to the physical mouse; each preset picks a starting stage (SPEC §5.1 DPI).
 - **Controllers:**
   - several identical pads (co-op), recognised by VID:PID + `uniq` (verified on the xone pad, `spikes/README.md` Device identity); per-pad presets; Identify (rumble) and rename; one pad virtualised ⇒ all pads of that model virtualised (SPEC §5.2 Controllers).
   - virtual Xbox 360 pad: buttons, d-pad, LB/RB, L3/R3, and LT/RT as buttons (press point with hysteresis), all with every behaviour; stick axes passed through;
@@ -77,20 +77,20 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 
 ## M3 — Macros [todo]
 **Read first:** SPEC §5.1 Macros, §5.2 Macros; `spikes/README.md` (absolute cursor); ADR T6.
-- Macro engine: steps, delay modes, play once / loop modes, immediate cancellation that releases everything.
+- Macro engine: steps (including controller buttons), delay modes with exact or random delays, play once / loop modes, several macros at once, immediate cancellation that releases everything.
 - Relative mouse moves (in "units", through the dedicated macro pointer, SPEC §5.2 Virtual devices).
 - Absolute positions on KDE: a uinput absolute device sized to the screen layout, recreated when screens change; screen-layout check and stored layout per macro (SPEC §5.2 Macros); cursor read-back via KWin script → D-Bus.
-- Recording: from the GUI (over IPC) and with the quick-record shortcut, which works anywhere (default G910 MR), with optional "assign to next button pressed".
+- Recording: from the GUI (over IPC, with the "Ignore input while this window has focus" option and the start / Stop trimming rules, SPEC §5.2 Macros), and with the quick-record shortcut or the tray, which work anywhere except while paused (default G910 MR) and save a macro assigned to no button.
 - **Done when:** the mockup's two sample macros ("Interact + dodge", "Build order") can be recorded, saved, replayed in a game and stopped mid-way without stuck keys. Author checklist provided.
 
 ## M4 — GUI (v1 feature-complete) [todo]
 **Read first:** SPEC §5 (all), §7; `mockups/v3/index.html` (open in a browser and click through every tab; the URL-hash shortcuts at the end of its script open specific states); ADRs T1, T3, T7.
 Order:
-0. **Mockup update (v3 → v4)**, before coding the GUI, for what the spec added since v3: placement of the **Test** view (SPEC §5.1 Safety), the visual link between a key's down and up steps in the macro editor, multi-select (macro steps with box selection on the timeline, item lists) and the "Allow unsafe macro" highlight style (SPEC §5.1 Macros), the live feedback strip, Remapped / Native / Paused device status, the DPI actions (SPEC §5.1), Global buttons and *No preset (except Global buttons)*, the quick-record marker, how a macro shows the screen layout it was recorded on (SPEC §5.2 Macros), relative moves labelled "units", the Backups list with Restore in Settings, *Convert to…* and its preview. The author reviews it.
-1. On launch, start the service if it isn't running (SPEC §7.12). Devices tab: list, drawings, press-to-find, button editor (action + behaviour, remembered previous settings, capture field with red-dot listening state and the all-keyboards grab while listening, SPEC §5.2 Keys; Remapped / Native / Paused status per device; live feedback strip "Side 3 → Ctrl+C", SPEC §5.1 Safety).
-2. Presets and profiles: Preset menu, *Convert to…* with its preview (Converted / Not on the new device / New on this device), read-only No preset and No preset (except Global buttons), Global buttons ("Global button" switch, drawing marker), "no way back" warning, deletion rules (SPEC §5.2 Profiles and state), shared-preset prompt, Profiles tab (filter, A–Z / custom drag order, "+N" lists).
+0. **Mockup update (v3 → v4)**, before coding the GUI, for what the spec added since v3: placement of the **Test** view (SPEC §5.1 Safety), the visual link between a key's down and up steps in the macro editor, multi-select (macro steps with box selection on the timeline, item lists) and the "Allow unsafe macro" highlight style (SPEC §5.1 Macros), the live feedback strip, Remapped / Native / Paused device status, the DPI actions (SPEC §5.1), Global buttons and *No preset (except Global buttons)*, the quick-record marker, how a macro shows the screen layout it was recorded on (SPEC §5.2 Macros), relative moves labelled "units", the Backups list with Restore in Settings, *Convert to…* and its preview. Also: the import *Device targets* prompt (SPEC §5.1 Import), known devices that aren't connected and *Show all devices* (SPEC §4.2), the searchable key list next to the capture field (SPEC §5.2 Keys), the undo / redo history (SPEC §5.2 Undo and redo), the Naga panel "In use" marker, DPI stages in device settings with a starting stage per preset (SPEC §5.1 DPI), *Duplicate profile* and unique names, the recorder's "Ignore input while this window has focus" checkbox, random delay ranges in macro steps, the helper offer in the controller view, removing "Start minimized in the tray" from Settings, and renaming the close setting to "Closing the window keeps remapping running in the tray", no longer greyed out when the tray icon is hidden. The author reviews it.
+1. On launch, start the service if it isn't running (SPEC §7.12). Devices tab: list (with not-connected devices and *Show all devices*, SPEC §4.2), drawings, press-to-find, button editor (action + behaviour, remembered previous settings, capture field with red-dot listening state and the all-keyboards grab while listening, SPEC §5.2 Keys; Remapped / Native / Paused status per device; live feedback strip "Side 3 → Ctrl+C", SPEC §5.1 Safety).
+2. Presets and profiles: Preset menu, *Convert to…* with its preview (Converted / Not on the new device / New on this device), read-only No preset and No preset (except Global buttons), Global buttons ("Global button" switch, drawing marker), "no way back" warning, deletion rules (SPEC §5.2 Profiles and state), shared-preset prompt, Profiles tab (filter, A–Z / custom drag order, "+N" lists, *New profile* / *Duplicate profile* with unique names). Undo / redo history that persists after the GUI closes (SPEC §5.2 Undo and redo).
 3. Macros tab: list, inline step editing, multi-select with pair completion and "Allow unsafe macro", Save / Discard / Undo / Redo, back-to-button flow.
-4. Settings: quick-record shortcut, emergency-stop info, "Start remapping when I log in" (enables / disables the user unit), tray icon option, updates (check / update, SPEC §6.3), backup.
+4. Settings: quick-record shortcut, emergency-stop info, "Start remapping when I log in" (enables / disables the user unit), tray icon option, "Closing the window keeps remapping running in the tray" (SPEC §7.10, available even with the tray icon hidden), updates (check / update, SPEC §6.3), backup.
 5. Export / import dialogs: "Export a backup before import" checkbox, Backups list with Restore in Settings (SPEC §5.1 Import), device settings (name and Global buttons) section, dependency inclusion, folder picker, conflicts (same id or same name, id-preserving Overwrite, redirecting Skip, SPEC §5.1 Import) with per-item and bulk resolution, abort.
 6. Tray (implemented in the **service**, SPEC §7.10): profiles (first 7 plus "More…"), pause / resume, record macro, open GUI, quit (stops the service and the GUI, no confirmation, SPEC §7.10).
 7. Test view (raw and emitted events side by side), placed as designed in step 0.
@@ -103,9 +103,9 @@ Order:
 - First-run setup:
   - copy both binaries to `~/.local/share/input-configurator/bin/`, write the menu entry, install and enable the systemd **user** unit;
   - check device access, and only if needed install the udev rule via `pkexec`.
-- One-click signed in-app update (GitHub Releases, minisign), GUI/service version check; uninstall action.
+- One-click signed in-app update (GitHub Releases, minisign), GUI/service version check, backup before a file-format migration (SPEC §5.1 Backups); uninstall action.
 - Test matrix (VMs plus the reference test machine): Nobara/Fedora and **Bazzite** (immutable, InputPlumber present). SteamOS if a device is available. Check SELinux, `/etc/udev/rules.d` persistence across an OS update, and an update from the previous release.
-- Install the controller helper in the same `pkexec` step as the udev rule (root-owned binary in `/usr/local/libexec/`, socket-activated system unit); helper update and removal.
+- Offer the controller helper (`pkexec`) the first time a controller is given a preset, not at first run (SPEC §6.3); root-owned binary in `/usr/local/libexec/`, socket-activated system unit; helper update and removal.
 - README for friends: install, why root is needed and exactly what the helper does (ADR 0001), Steam Input note, uninstall.
 - **Done when:** a friend installs and uses it without help on one of the tested distros.
 
@@ -121,9 +121,14 @@ Order:
 - Per-application automatic profiles (KDE first).
 - Tap-vs-hold, double-tap, layers / shift button.
 - Controller: stick movement remapping, deadzones, sensitivity; keys mapped to stick movement.
+- Controller: a target picker for *Controller* actions on a keyboard or mouse, e.g. a second player on keyboard (SPEC §5.2 Controllers).
+- Sony pads and handheld PCs' built-in controllers (Steam Deck, ROG Ally…): dedicated support.
 - Razer protocol work (capture Synapse in a Windows VM): Naga onboard memory, 2-button panel buttons, querying the attached panel at startup.
 - 8BitDo Ultimate 2, **Steam Controller (newer model)** and other devices: a hardware spike as soon as each one is on hand (8BitDo: what the back paddles emit in each connection mode, XInput dongle / D-Input / Bluetooth / wired; Steam Controller: hidraw and the root helper, trackpads/gyro, back buttons, kernel driver; SPEC §4.3). Then test preset conversion from the Xbox pad to it.
 - Absolute mouse positions on GNOME / wlroots.
+- Horizontal scrolling and wheel tilt, as inputs and as *Wheel* actions.
+- Quick record and assign: the next button pressed gets the new macro.
+- G910 M1–M3 LEDs showing the active preset.
 - Copy the real device's KDE pointer settings to its virtual device automatically (SPEC §5.2 Virtual devices).
 - Text macros.
 - UI translations (the UI is English-only in v1).

@@ -64,3 +64,9 @@ v1 includes a **small root helper**: a separate binary run by a systemd **system
   - all the crash cases (service killed, helper killed, both);
   - that `/usr/local` and `/etc/systemd/system` are writable and persistent on Bazzite.
 - **If the user declines the helper at install:** controllers are still remapped, the ghost pad stays visible, and the controller view explains it and offers to install the helper. Keyboards and mice are unaffected.
+
+## Amendments
+
+### 2026-11-22
+- **Hidraw nodes:** the helper accepts a controller's joystick event and `js` nodes (`ID_INPUT_JOYSTICK`), plus the hidraw nodes of the **same HID device**. Hidraw nodes never carry `ID_INPUT_JOYSTICK`, so the joystick-only check alone would refuse them, and they are the nodes games read around a grab (Bluetooth pads, Sony pads, Steam Controller). Keyboards and mice stay out of scope.
+- **When it is installed:** not at first run. The GUI offers the helper (one `pkexec` prompt) the first time a controller is given a preset, so a user who only remaps a keyboard or mouse never sees a root prompt for it. Declining keeps the offer in the controller view. If the udev rule is needed at the same moment, one prompt covers both (`SPEC.md` §6.3).

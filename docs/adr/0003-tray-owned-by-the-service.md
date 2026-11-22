@@ -42,3 +42,8 @@ On Linux, a tray icon is a StatusNotifierItem published over the **D-Bus session
 - Tray support is no longer a criterion for choosing the GUI toolkit (roadmap T1).
 - Desktops without StatusNotifierItem support show no icon. KDE Plasma supports it; GNOME needs the AppIndicator extension. Remapping, pause and the emergency stop work regardless.
 - **The tray's *Quit* stops the service and the GUI** (if open), with no confirmation. It's a clean exit: everything is released and devices are restored, and the crash-loop guard doesn't count it (ADR 0004). The service starts again at the next login only if "Start remapping when I log in" is enabled, and whenever the GUI is opened: **opening the GUI starts the service if it isn't running**.
+
+## Amendments
+
+### 2026-11-22
+- **Closing the GUI window** now follows a setting, "Closing the window keeps remapping running in the tray" (default on). Checked: as decided above, the GUI quits and the service keeps running, with its tray, until the tray's *Quit*. Unchecked: closing the window also stops the service, as *Quit* does, so remapping stops and the tray icon disappears. The tray stays owned by the service in both cases; the GUI never stays resident. "Start minimized" stays dropped. The setting applies whether the tray icon is shown or hidden (`SPEC.md` §7.10).

@@ -49,3 +49,8 @@ AppImage was chosen before the spec was clear. Since then, the requirements have
 - No integration with `dnf` or rpm-ostree; a COPR repo can still be added later if wanted.
 - The UI is rebuilt from the HTML mockups. Their feel and UX must be kept, not their HTML.
 - **To verify:** SELinux with a user service run from `$HOME`; that `/etc` and `/usr/local` persist across a Bazzite update; an update from the previous release (roadmap M5).
+
+## Amendments
+
+### 2026-11-22
+- The root steps are split, each asked only when needed: the udev rule at first run, only if device access doesn't already work; the controller helper the first time a controller is given a preset (ADR 0001 amendment, `SPEC.md` §6.3). One prompt covers both if they are needed at the same moment.
