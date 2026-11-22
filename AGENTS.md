@@ -22,11 +22,12 @@ Each fact lives in one place. Elsewhere, link to it instead of copying it.
 
 ## Read before doing anything
 
-1. The latest file in `docs/progress/`: where things stand.
-2. `ROADMAP.md`: the item you are working on, its "Read first" list and its "Done when".
-3. `SPEC.md`: at least the sections that the item lists.
-4. `spikes/README.md`: verified hardware facts (device nodes, HID++ and Razer reports, permissions, latency). Don't re-derive them; the spike scripts are reference implementations.
-5. `docs/adr/README.md`: the technical decisions already taken.
+1. `ROADMAP.md`: the item you are working on, its "Read first" list and its "Done when".
+2. `SPEC.md`: at least the sections that the item lists.
+3. `spikes/README.md`: verified hardware facts (device nodes, HID++ and Razer reports, permissions, latency). Don't re-derive them; the spike scripts are reference implementations.
+4. `docs/adr/README.md`: the technical decisions already taken.
+
+**The progress log** (`docs/progress/`, latest file) says where things stand: what earlier sessions did, what they left unverified, and their next steps. It isn't required reading. Read it when your task needs that context, e.g. resuming unfinished work, or checking which review points are still unanswered. Skip it when the author asks for a blind review.
 
 If the spec doesn't answer a question, **ask the author**, then record the answer (see "Recording decisions"). Don't silently invent behaviour.
 

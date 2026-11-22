@@ -54,3 +54,4 @@ AppImage was chosen before the spec was clear. Since then, the requirements have
 
 ### 2026-11-22
 - The root steps are split, each asked only when needed: the udev rule at first run, only if device access doesn't already work; the controller helper the first time a controller is given a preset (ADR 0001 amendment, `SPEC.md` §6.3). One prompt covers both if they are needed at the same moment.
+- The check at start can be turned off: setting "Check for updates when the app starts", default on. Updates are never automatic, and there is no downgrade from the app; the rollback path (uninstall, older download, restore the before-update backup) is in `SPEC.md` §6.3.

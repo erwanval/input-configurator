@@ -102,7 +102,9 @@ Each item names the roadmap item that will check it.
 - **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden (ROADMAP M2, controller helper spike).
 - **Ghost controller** in a game that gives player 1 to the first pad it finds, to confirm the helper fixes it. Needs such a game (ROADMAP M2).
 - **Rumble forwarding** from the virtual pad to the real one (ROADMAP M2).
-- **Naga DPI** over the Razer protocol (ROADMAP M2, DPI spike).
+- **Naga DPI** over the Razer protocol, with its allowed range and step (ROADMAP M2, DPI spike).
+- **G910 G-keys in hardware mode:** whether G1–G9 send `MSC_SCAN` values different from the real F1–F9 keys, so press to find can tell them apart under No preset (ROADMAP M2).
+- **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
 - **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).

@@ -26,6 +26,7 @@ References:
 |---|---|---|
 | Linux, KDE Plasma Wayland | ✅ primary target (reference test machine: Nobara, see `AGENTS.md`) | |
 | Linux, other desktops (GNOME, wlroots, X11) | ✅ expected to work: the core works below the display server | Desktop-specific features (per-app profiles) |
+| Bazzite / SteamOS **Game Mode** (gamescope session) | ⚠️ not a target: configure in Desktop mode. The service is expected to keep applying the last active profile (unverified, ROADMAP M5), but there is no tray, no desktop notifications and no absolute mouse positions in macros (no KWin). The README says so. | |
 | Windows / macOS | ❌ | Core logic kept platform-agnostic, but **no promise** |
 
 ## 4. Hardware support
@@ -44,9 +45,10 @@ References:
   1. By **VID:PID + serial (`uniq`)** when the serial is usable: non-empty, not all zeros, not marked unreliable for that model in its device definition (the Naga Trinity's `00000000001A` looks fixed in firmware), and not shared by two connected devices of the same model.
   2. Otherwise by **model alone** when only one device of that model is known: it keeps its settings whatever USB port it's plugged into.
   3. Only for two identical devices without a usable serial: by **USB port path** (e.g. `usb-0000:00:14.0-3.1.1`). Swapping their ports swaps their settings; the device's tooltip says so.
-  - The USB port path is always recorded, even when it isn't used for identity. When a second device appears for a model that was recognised by model alone, the one on the last recorded port keeps the settings; the other starts as a new device (No preset).
+  - The USB port path is always recorded, even when it isn't used for identity. When a second device appears for a model that was recognised by model alone, the one **already connected** keeps the settings; the newcomer starts as a new device (No preset). If both appear at once (e.g. at service start), the one on the last recorded port keeps them; if neither is on it, the first in discovery order does.
   - `phys` suffixes like `gip0.0` (xone adapter slots) are never used for identity. Each of its evdev nodes is identified by its **USB interface number** (the `/inputN` suffix of `phys`), **never by node name** (see the Naga note in §4.3). Remapping the Naga's side button `1` never affects the keyboard's `1`.
   - **A different connection is a different device:** the same controller or mouse over a cable, a dongle or Bluetooth often reports a different VID:PID and uses another driver. The app treats each as a separate device, with its own presets and Global buttons. The device's tooltip says so and points to *Convert to…* (§5.1 Profiles) to copy a preset across.
+    - A device with a usable serial is never matched to one without, even with the same VID:PID: they are treated as different devices. Possible case: the Xbox pad over the adapter and over a USB cable (unverified, ROADMAP M2).
 - **Device-specific modules** only when unavoidable:
   - *Unlock* hidden inputs (G910: G-keys emit F1–F9 until switched to software mode via a vendor command).
   - *Hardware features* (DPI on the Naga).
@@ -54,6 +56,7 @@ References:
 - **Fallback for unknown devices:** a generic layout (generic mouse / keyboard / gamepad) + **"press the button you want to change"** detection, which works for every device.
 - **Which devices are listed:** physical devices with at least one keyboard, mouse or joystick node (as udev classifies them). A device's other nodes (e.g. the G910's media keys) are grouped under it. Virtual devices of other programs (Steam, InputPlumber…) and nodes such as the power button, the lid switch or audio jacks are hidden; a *Show all devices* option shows them. Laptop touchpads are out of scope (§5.4).
 - **Known devices that aren't connected** (e.g. a controller that switched off when idle) stay in the list, greyed and marked "not connected", and can still be edited.
+  - **Forget this device** (on a device that isn't connected) deletes its device settings (name, Global buttons, DPI stages, side panel) and its entries in profiles; presets are kept, since they belong to the model. Once only one device of a model is known again, it is recognised by model alone. It can be undone like any change (§5.2 Undo and redo).
 
 ### 4.3 Known device notes
 
@@ -61,7 +64,7 @@ References:
 |---|---|---|
 | Naga Trinity | **Verified** (see `spikes/README.md`):<br>• Side panel = USB interface 2, keys `1`…`=`. Match by VID:PID + interface; the node *named* "Keyboard" is not it.<br>• Panel swaps are reported on hidraw interface 1 (`05 0e <00/01/02/03>`). They need debouncing, and the panel isn't reported at startup.<br>• 7-button panel = keys 1–7.<br>• The 2-button panel's buttons emit nothing (later, Razer protocol).<br>• DPI via Razer protocol: **not yet tested**. | Low |
 | G910 | **Verified:** HID++ 2.0 on hidraw interface 1.<br>• GKEY feature (0x8010) fn 2 `01` unlocks G1–G9; they then report as HID++ notifications.<br>• M1–M3 (0x8020) and MR (0x8030) report there without any unlock. | Low |
-| Xbox One controller | Author connects through the **Xbox Wireless Adapter** (`045e:02fe`) with the `xone` driver (GIP protocol, not HID): **no `hidraw` node**, so games can't read around our grab. **Verified in Ember Knights (Proton):** virtual "Xbox 360 pad" with pass-through + turbo / toggle-repeat works. The grabbed real pad is still *listed* (silent) next to the virtual one ("ghost"); harmless when players join by pressing a button. **v1 decision:** a small root helper hides the real pad while it's remapped, so no game sees the ghost (`docs/adr/0001-root-helper-for-controller-hiding.md`, §6.3). Steam Input must be off for that game. Rumble forwarding is still to do. | Medium |
+| Xbox One controller | Author connects through the **Xbox Wireless Adapter** (`045e:02fe`) with the `xone` driver (GIP protocol, not HID): **no `hidraw` node**, so games can't read around our grab. **Verified in Ember Knights (Proton):** virtual "Xbox 360 pad" with pass-through + turbo / toggle-repeat works. The grabbed real pad is still *listed* (silent) next to the virtual one ("ghost"); harmless when players join by pressing a button. **v1 decision:** a small root helper hides the real pad while it's remapped, so no game sees the ghost (`docs/adr/0001-root-helper-for-controller-hiding.md`, §6.3). Steam Input must be off for that game. Rumble forwarding: not verified yet (ROADMAP M2). | Medium |
 | 8BitDo Ultimate 2 | **Not owned yet; spike planned once the author has one.** Has back paddles: its drawing must show them. Reportedly not exposed separately in XInput mode, only in D-Input mode / Bluetooth; behaviour differs with the 2.4 GHz dongle (unverified, to check in the spike: what the paddles emit in each connection mode). In a mode where the paddles emit nothing, the drawing still shows them, **greyed**, with a tooltip saying to switch the controller to a mode where they work (same approach as the Naga's 2-button panel). Reportedly, in XInput mode it identifies as a generic Xbox 360 pad (`045e:028e`, the same id as our virtual pad): then it can't be recognised as an 8BitDo and each mode is a separate device (presets move between modes with *Convert to…*); to check in the spike. | Medium–high, possibly firmware-limited |
 | Steam Controller (newer model) | **Not owned yet; spike planned once the author has one.** Unverified, to check in that spike: Steam reads it directly over hidraw (as with earlier Valve devices), so while it's remapped the root helper must hide its hidraw node too and Steam Input won't see it; trackpads and gyro are analog/2D inputs that only pass through in v1, like sticks; whether its back buttons are exposed as separate buttons; which kernel driver handles it, and what it emits without the Steam client. | Medium–high |
 
@@ -81,8 +84,8 @@ Each physical input gets **one Action** plus **one Behaviour**. Keeping the two 
 - DPI change (devices with DPI support):
   - **Set DPI stage X** (stays until changed);
   - **Next / previous DPI stage** (wraps around);
-  - **Hold for DPI X** ("sniper" button): DPI X while the button is held, back to the previous DPI on release.
-- Profile switch: whole profile (X / next / previous) or only this device's preset: a fixed preset X, or **cycle** through a list of this device's presets picked and ordered in the button editor. Works from any button: G910 M1–M3 or G1–G9, mouse 5, controller button… A device-preset switch from a button is **temporary** (§5.2 Profiles and state).
+  - **Hold for DPI stage X** ("sniper" button): stage X while the button is held, back to the previous DPI on release.
+- Profile switch: whole profile (a fixed profile X, next / previous in list order, or **cycle** through a list of profiles picked and ordered in the button editor) or only this device's preset: a fixed preset X, or **cycle** through a list of this device's presets picked and ordered in the button editor. Works from any button: G910 M1–M3 or G1–G9, mouse 5, controller button… A device-preset switch from a button is **temporary** (§5.2 Profiles and state).
 - Disabled (button does nothing)
 - Default (pass-through, unchanged)
 
@@ -107,6 +110,11 @@ Each physical input gets **one Action** plus **one Behaviour**. Keeping the two 
 - **Explicit Save, Discard, Undo and Redo** in the macro editor. Macros are edited as a draft, unlike button mappings, which apply instantly. Leaving with unsaved changes asks for confirmation.
 - **Recorder:** press Record, perform the actions, press Stop. New steps are inserted after the selected step, or at the end. A checkbox next to Record, **"Ignore input while this window has focus"** (checked by default), lets the user press Record, switch to the game, then come back and press Stop without recording those steps (§5.2 Macros).
 - **Quick-record shortcut** (Settings): configurable as a key combination or any device button (default suggestion: G910 `MR`). When it's a single device button, the drawing marks that button "Quick record (set in Settings)", read-only; a key combination gets no marker. Works anywhere, including in games, but not while remapping is paused. The first press starts recording; the next press stops it and saves a "Quick recording N" macro, assigned to no button (the user assigns it later in the GUI). The tray's *Record macro* does the same. Optional desktop notification.
+- **Recording limits** (GUI recorder and quick record alike):
+  - Only one recording runs at a time. While one runs, starting another is ignored: the tray's *Record macro* becomes *Stop recording*, and the GUI's Record button is disabled during a quick recording.
+  - The tray icon shows a recording state while any recording runs (§7.10): it captures keystrokes wherever they are typed.
+  - Pause and the emergency stop end a recording and keep what was captured (a quick recording is saved; the GUI recorder's steps stay in the draft), with a notification. A profile or preset switch doesn't affect it.
+  - A recording stops by itself after **10 minutes**, keeping what was captured, with a notification.
 - **Deleting a macro** is blocked while at least one button uses it. The delete dialog lists those buttons ("Used by") and offers **Unbind from all buttons and delete**. Unbinding resets each of those buttons to its *Default* action (and *Normal* behaviour).
 - **Editor:** a timeline plus a list of steps. Select a step to edit its type and value inline. Steps can be moved up/down, duplicated or deleted.
   - **Down/up pairs are visibly linked:** the editor makes it obvious which *key up* belongs to which *key down* (same for mouse buttons), e.g. by highlighting the pair when one of them is selected. Exact design in the mockup update (roadmap M4, step 0).
@@ -114,6 +122,7 @@ Each physical input gets **one Action** plus **one Behaviour**. Keeping the two 
   - On a selection: **delete, duplicate** (copies go right after the last selected step, same order), **move up/down**, **copy / paste** (also into another macro). With several steps selected, the inline editor shows only the shared fields: the "then wait" delay and, for taps and clicks, the hold time. Each operation is one undo step.
   - **Complete pairs by default:** selecting one half of a down/up pair for delete, duplicate, copy or cut includes its partner automatically (shown with the pair highlight). A move that would put a *key up* before its *key down* is blocked.
   - **"Allow unsafe macro"**, a checkbox **per macro** in its editor: turns off the automatic pair completion and allows a *key up* before its *key down*, so incomplete pairs can exist. Incomplete pairs are highlighted (colour or a small warning icon; style decided in the mockup update), a tooltip explains the risk (a key stays held until the macro ends), and the Macros list marks unsafe macros. The end-of-run release (§5.2 Macros) **still applies**: an unsafe macro never leaves a key held after it ends.
+- **Preview** (▶ in the editor) walks through the steps on screen, highlighting each one for its delay. It sends nothing: a macro is tested for real by assigning it to a button.
 - **Step types:** key down/up, key tap (with its hold time), mouse button down/up/click (with its hold time), controller button down/up/press (with its hold time; LT / RT as buttons, no stick movement, as for *Controller* actions), wheel, delay, mouse move.
   - Controller steps go to the same virtual pad as *Controller* actions on a keyboard or mouse ("Controller 1", §5.2 Controllers). Recording captures controller buttons too.
 - **Delays**, selectable per macro:
@@ -185,6 +194,7 @@ Rules:
     - When no compatible device is known, the item is kept for that model and applies to the first device of that model that appears.
   - Bulk buttons: *Overwrite all*, *Keep both for all*, *Skip all conflicts*.
   - "Only show conflicts" filter. *Abort* leaves everything unchanged.
+  - **A file from a newer version** (a newer file format) is refused: "This file was made with a newer version of Input Configurator. Update the app first."
   - **"Export a backup before import"** checkbox, **checked by default**: before anything is imported, a **full** export (every profile, preset, macro and device settings) is saved to `~/.config/input-configurator/backups/` as `before-import-<date>-<time>.icx`. Each kind of backup (before import, before restore, before update) keeps its own last **10**; older ones are deleted automatically.
 - **Backups** (Settings → Backup & sharing): a list of the saved backups (date, and what created it, e.g. "before importing friends.icx"). A backup is an ordinary `.icx` file, so it can be used two ways:
   - **Restore** (from this list): replaces the **entire** configuration (profiles, presets, macros, device settings) with the backup, i.e. a true rollback, including removing items added since. A backup of the current state is saved first, so a restore can itself be undone. Switching to the restored active profile follows the usual rule (macros and repeats stopped, everything released). App settings (tray, quick-record shortcut…) are not part of backups and stay unchanged.
@@ -199,7 +209,10 @@ Rules:
 #### DPI
 
 - Set DPI stages for supported mice (Naga Trinity first). **The stages belong to the physical mouse** (its device settings, like Global buttons), so DPI actions work the same in every preset, Global buttons included. A mouse has between **1 and 10** stages, set by the user.
-- Each preset picks its **starting stage**, applied when the preset becomes active; if the mouse has fewer stages, the last one is used. *No preset* leaves the mouse's own DPI.
+- A stage is **one DPI value**, used for both axes in v1 (separate X / Y values: later). The allowed range and step come from the device definition; the Naga Trinity's are checked in the DPI spike (ROADMAP M2).
+- A mouse seen for the first time has **one stage**, set to the DPI read from it when it connects.
+- A DPI action or starting stage that points at a stage the mouse no longer has uses its last stage.
+- Each preset can pick a **starting stage**, applied when the preset becomes active. The default is **Mouse's own DPI**: the DPI read from the mouse when it connected, as with *No preset*.
 - A stage changed by a button lasts until the next preset switch and isn't saved.
 - Naga DPI uses the Razer protocol: **not yet verified on hardware** (first task of roadmap M2).
 - **Volatile only:** DPI is written to the mouse's working memory, never to its onboard storage (the Razer protocol's "no store" variant), so a replug or power cycle always gives the mouse back its own settings. The service reads the current DPI when the mouse connects and restores it for No preset, pause, emergency stop and clean exit.
@@ -218,8 +231,9 @@ Rules:
 
 These rules are normative: they settle cases the mockup doesn't show.
 
-**Default action.** *Default* means "what this input does with No preset" (the device's own behaviour). A preset with no changes behaves exactly like No preset.
+**Default action.** *Default* means "what this input does with No preset" (the device's own behaviour). A preset with no changes sends the same output as No preset, but the device may still show **Remapped**, because the service changes its state (e.g. G910 G-keys unlocked, below).
 - G910 G1–G9: with No preset the G-keys are **not unlocked**, so they type F1–F9 (hardware). With *No preset (except Global buttons)* they're unlocked only if a Global button is on a G-key. In any other preset the service unlocks them, and *Default* for G1–G9 means "emit F1–F9", so unchanged keys keep working. M1–M3 and MR send nothing on their own, so their *Default* is "nothing". (The mockup's "Default: Nothing" for G-keys is wrong.)
+  - **Press to find on a G-key under No preset:** G1–G9 then send F1–F9. Whether the service can tell them from the real F1–F9 keys (different `MSC_SCAN` values) is not verified yet (ROADMAP M2). If it can't, pressing G1 under No preset selects F1.
 - Naga: the two buttons behind the wheel currently emit **mouse buttons 4/5** (BTN_SIDE / BTN_EXTRA), not DPI changes. The UI names them "Button behind wheel (front/back)", and their *Default* is what they emit. DPI change is an action the user can assign to them. (The mockup's "DPI up/down" labels are wrong.)
 
 **Presses, releases and grabs.**
@@ -227,7 +241,8 @@ These rules are normative: they settle cases the mockup doesn't show.
 - **Outputs are reference-counted.** A virtual key or button stays pressed as long as at least one source holds it (a physical input, a toggle, a turbo, a macro). Example: two buttons mapped to Ctrl; press both, release one: Ctrl stays held. A real pad's A and a key mapped to pad A combine the same way.
 - **When a source stops**, everything it held is released: device unplugged, profile or preset switch, pause, emergency stop. A device that disappears releases every output its inputs were holding.
 - **Grab policy:** the service grabs an evdev node only when the active preset has at least one non-*Default* mapping on that node. Exceptions: co-op pads (Controllers) and key capture (Keys). Examples: a G910 preset that only changes G-keys grabs no evdev node (G-keys arrive over hidraw); a Naga preset that only changes side-panel keys grabs only the side-panel node, so pointer motion is untouched.
-- **A node is grabbed only once none of its keys or buttons is held.** The desktop saw those presses from the real device; after a grab it would never see their releases, so the keys would stay stuck. The service waits until every key on the node is released, then grabs it.
+- **A node is grabbed only once none of its keys or buttons is held.** The desktop saw those presses from the real device; after a grab it would never see their releases, so the keys would stay stuck. The service waits until every key on the node is released, then grabs it. There is no timeout: while it waits, the GUI shows "Waiting for you to release <key>" on that device, and the new mappings for that node aren't active yet.
+- **Keys held elsewhere combine with remapped output.** The service never releases or hides what the user holds on other inputs: Shift held on the keyboard plus a mouse button mapped to Ctrl+C gives Ctrl+Shift+C, and a macro played while the user holds a key plays with that key held. Games rely on this (Shift + a remapped key).
 - **Kernel key repeat** (events with value 2) is never a press: it doesn't toggle, start a turbo or restart anything. It is dropped on grabbed nodes, since the desktop does its own key repeat, and virtual keyboards don't turn on kernel repeat.
 - **The service never reads or grabs its own virtual devices.** It recognises them by their sysfs path (under `/devices/virtual/`) plus a `phys` string of its own, never by name. This matters most for virtual pads: the user can read them, and they look exactly like a real Xbox 360 pad.
 
@@ -250,8 +265,8 @@ These rules are normative: they settle cases the mockup doesn't show.
   | DPI change, Profile switch | ✅ | ❌ | ❌ | ❌ |
   | Disabled | — | — | — | — |
 
-  - *Set DPI stage*, *Next / previous DPI stage* and *Profile switch* fire on press. *Hold for DPI X* is active while held.
-  - **Hold for DPI X:** on release, the DPI goes back to the value active at the press. A profile or preset switch while it's held ends the hold, and the new preset's starting stage applies (the mouse's own DPI on No preset).
+  - *Set DPI stage*, *Next / previous DPI stage* and *Profile switch* fire on press. *Hold for DPI stage X* is active while held.
+  - **Hold for DPI stage X:** on release, the DPI goes back to the value active at the press. A profile or preset switch while it's held ends the hold, and the new preset's starting stage applies (the mouse's own DPI on No preset or when the preset has no starting stage).
 - **Editor rules:** the editor only offers the behaviours valid for the chosen action, and hides the behaviour section when only Normal applies. Switching to an action that doesn't support the current behaviour sets it to Normal; switching back restores it ("remember previous settings", GUI-only rules).
 - **Wheel steps** can be remapped too, but can't be held, so they only support Normal. A wheel step mapped to a key or button sends a tap.
 - **Tap duration:** anything sent as a quick press-and-release (a wheel step mapped to a key, a macro's *key tap* or *click* created by hand) is held for **30 ms**. A recorded tap or click keeps its measured hold time, and every tap/click step's hold time is editable.
@@ -320,10 +335,12 @@ These rules are normative: they settle cases the mockup doesn't show.
   - Device identity in general follows §4.2 (recognising a physical device).
   - A pad never seen before starts with **No preset**. Giving it the same preset as another pad: *Convert to…* (same model, §5.1 Profiles) or export / import.
   - **One pad virtualised ⇒ all pads of that model virtualised:** as soon as one pad gets a virtual pad, every connected pad with the same VID:PID is grabbed and gets its own virtual pad (pure pass-through if it has No preset). Reason: **player order**. A Native pad exists from the moment it connects, while a virtual pad is created later, so games could number a friend's Native pad before the remapped one. With every pad of the model virtualised, all virtual pads are created in connection order (see Player order). Such a pad shows **Remapped**, since the service does grab it.
+    - The rule is **per model**. A Native pad of another model (e.g. a friend's DualSense) is left alone, because a virtual Xbox 360 pad would lose its own features (gyro, touchpad…). It can still be numbered before the remapped pad; connecting it after avoids that.
   - **Player order:** virtual pads are created in the order the real pads connect (at service start, in discovery order). Games number players in that order.
 - A virtual pad exists while the active profile maps its real pad (a preset other than No preset, or the co-op rule above), or while any active preset uses a *Controller* action. A keyboard or mouse button can drive a virtual pad even without a real controller.
   - **Such output goes to "Controller 1"**, the first virtual pad in player order, and combines with that pad's own input (reference counting). Use case: a mouse button that sends A with turbo for the player holding the pad.
-  - If no real pad is virtualised, a virtual pad is created for this output. The first real pad that connects then takes it over (as after sleep), so it becomes player 1 instead of player 2.
+  - If no real pad is virtualised but one is connected (Native), the first one in player order is virtualised (pure pass-through if it has No preset, shown **Remapped**, hidden by the helper) and its virtual pad is Controller 1. The co-op rule above then applies to its model.
+  - If no real pad is connected, a virtual pad is created for this output. The first real pad that connects then takes it over (as after sleep), so it becomes player 1 instead of player 2.
   - Later (not v1): a target picker in the action, e.g. a keyboard's own virtual pad for a second player on keyboard.
 - **A virtual pad survives its real pad disconnecting** (xone pads switch off when idle). It stays, silent, and the real pad is attached to it again when it reconnects, so games keep the same controller and player number. It is destroyed only when the profile no longer needs it, on pause, and on emergency stop.
 - Later: stick movement remapping, deadzones and sensitivity, and keys mapped to stick movement (**not in v1**: a key can't move a stick).
@@ -339,28 +356,33 @@ These rules are normative: they settle cases the mockup doesn't show.
 - A Naga preset stores mappings **per panel** (12-button, 7-button), independently.
 - **The panel in use** is the one selected in the GUI, which shows all three panels. A hidraw swap report, accepted once the same value has held for 1 s, selects the new panel automatically, and so does a key above 7 (⇒ 12-button panel).
 - The selection is saved per mouse (device settings), and the service uses it at start. A panel swapped while the mouse was unplugged isn't reported: the user selects it in the GUI.
+- A swap report `00` (panel removed) is ignored: the selection stays as it was.
 - The GUI marks the panel in use as **"In use"** (the mockup's "detected" label is replaced).
 - The 2-button panel is shown as "not supported yet".
 
 **Profiles and state.**
 - The service restores the **last active profile** at start.
-- *Next / previous profile* follows the profile list order shown in the UI (custom or A–Z), wrapping around.
+- *Next / previous profile* follows the profile list order shown in the UI (custom or A–Z), wrapping around. A profile *cycle* goes to the next profile of its own list (picked and ordered in the button editor), wrapping around; if the current profile isn't in the list, it goes to the first one.
 - **Temporary device preset:** a button with *Profile → this device's preset* only overrides that device's preset in the running session. The profile file is not changed. The override ends when a profile is selected (including re-selecting the current one) and when the service restarts. The GUI shows it as temporary, e.g. "Action games (temporary; the profile uses Default)". Choosing a preset from the GUI's Preset menu changes the profile, as before. A *cycle* action goes to the next preset of its own list (picked and ordered in the button editor), wrapping around; if the current preset isn't in the list, it goes to the first one.
-- Switching profile or preset stops running macros and repeats first.
+- Switching profile or preset stops running macros and repeats first, and releases toggles, including those of Global buttons, even though their mapping stays the same.
+- **Feedback without the GUI:** a profile or device-preset switch made from a button shows a desktop notification (e.g. "Profile: Ember Knights"), and so can a DPI change made from a button ("DPI 1800, stage 2"). Settings: "Notify on profile switch" (default on) and "Notify on DPI change" (default off). Fullscreen games or Do Not Disturb may hide notifications; the tray icon's tooltip always shows the active profile (§7.10).
 - **Deleting** follows one pattern: blocked while in use, with a one-click way to unbind first (same as macros, §5.1 Macros).
   - **A preset used by profiles:** the dialog lists those profiles and offers **Switch them to No preset and delete**. If the preset was active, its device goes back to Native at once. The preset is also removed from every *cycle* list; a list left empty is flagged by the "no way back" warning. Buttons and Global buttons with a *this device's preset → X* action pointing at it are listed too, and go back to *Default*, *Normal*.
-  - **A profile:** its presets are kept. The last remaining profile can't be deleted. If it's the active profile, the service switches to the next one in list order. If buttons have a *Profile → X* action pointing at it, deletion is blocked, with **Unbind from all buttons and delete** (those buttons go back to *Default*, *Normal*).
+  - **A profile:** its presets are kept. The last remaining profile can't be deleted. If it's the active profile, the service switches to the next one in list order. If buttons have a *Profile → X* action pointing at it, deletion is blocked, with **Unbind from all buttons and delete** (those buttons go back to *Default*, *Normal*). The profile is also removed from every profile *cycle* list; a list left empty is flagged by the "no way back" warning.
 - **First run:** one profile named **"Default"**, with every device on No preset. Everything is Native and nothing is grabbed until the user changes something: installing the app never changes how devices behave by itself.
+- **A profile with no usable entry for a device** (a device first seen after the profile was made, an entry removed by hand, or a preset id that no longer exists) uses the *New profile* default: No preset, or *No preset (except Global buttons)* for a device with Global buttons. A missing preset id is also reported like a broken file (§6.5).
 - Hotplug: a device that appears gets its preset from the active profile at once. A device that disappears is released (a controller's virtual pad stays, see Controllers).
 - **Suspend, resume, user switching:** before suspend, everything held is released (no stuck keys on resume). After resume, or when the session becomes active again (back from another user or a text console, where logind removes device access), every device is treated as newly connected: grabbed again, G-keys unlocked again, DPI re-applied, pads hidden again. While the session is inactive, the service waits quietly, without errors.
 - **Pause remapping** ungrabs everything, restores G910 hardware mode, un-hides real controllers and destroys the virtual devices: games then see the real controller.
 - **The paused state is saved**, whether it comes from *Pause remapping* or from the emergency stop: after a service restart, logout or reboot, the service starts paused until the user resumes. The tray icon shows the paused state clearly, so the tray is where the user checks the current status. When the tray icon is hidden or the desktop has no tray (e.g. GNOME without the AppIndicator extension), starting paused shows a desktop notification.
 
 **Undo and redo.**
-- One history covers every configuration change made in the GUI: button mappings and Global buttons; creating, renaming and deleting presets, profiles and macros; profile contents; settings. Switching the active profile is not a change. Redo is available too.
+- One history covers every configuration change made in the GUI: button mappings and Global buttons; creating, renaming and deleting presets, profiles and macros; saving a macro's draft; profile contents; settings. Switching the active profile is not a change. Redo is available too.
+- One user action is **one step**, including everything it cascades to: undoing the deletion of a preset that switched profiles to No preset and reset buttons restores all of it.
+- The history is kept by the **service**, which owns the files (§6.5), so it survives the GUI closing.
 - Exceptions: macro drafts keep their own Undo / Redo (§5.1 Macros); imports and restores are undone with backups instead (§5.1 Backups).
 - The **last 100** changes stay in the history after the GUI closes.
-- If an item was changed outside the GUI since (hand edit, import, restore), the history steps that touch it are dropped.
+- If an item was changed outside the GUI since (hand edit, import, restore), the newest history step that touches it and **every older step** are dropped, so the remaining history can always be undone in order.
 
 **GUI-only rules.** "Remember previous settings when switching *What it does*" and "don't ask again for this shared preset" last for the GUI session only and are never saved.
 
@@ -442,10 +464,12 @@ These rules are normative: they settle cases the mockup doesn't show.
   - Root-owned binary in `/usr/local/libexec/input-configurator/`, socket-activated systemd **system** unit in `/etc/systemd/system/`. Bazzite: `/usr/local` and `/etc` are writable and persistent; to verify in M5.
   - The setup dialog and the README explain why root is needed and list this scope in plain words.
 - **Updates: one-click, in the app.**
-  - The GUI checks GitHub Releases when it starts, and on demand from Settings. The service doesn't poll.
+  - The GUI checks GitHub Releases when it starts (setting **"Check for updates when the app starts"**, default on), and on demand from Settings. The service doesn't poll.
   - When a newer version exists, the GUI shows it with its release notes and an **Update** button.
   - *Update* downloads the release, **verifies its signature** (minisign; the public key is built into the app), replaces both binaries, restarts the user service and relaunches the GUI. If anything fails, nothing is replaced.
+  - Updating is never automatic. The update dialog says that remapping stops for a moment while the service restarts and that controllers reconnect, so it's best done outside a game.
   - Root is needed only if the new version changes the udev rule or the helper (one `pkexec` prompt).
+  - **No downgrade from the app.** To roll back: uninstall (keeping the configuration), run the older release's download, then restore the `before-update-<old version>-<new version>.icx` backup from Settings (§5.1 Backups), which is in the older file format. Until then, files in a newer format than the app knows are treated as unreadable (§5.2 Emergency stop and failures).
   - GUI and service check each other's version over IPC; on a mismatch the GUI offers to finish the update instead of misbehaving.
 - **Uninstall** (Settings): stop and remove the user unit and the binary copy; remove the udev rule and the helper (pkexec). Configuration is kept unless the user asks.
 - **Coexistence with InputPlumber:** Bazzite enables InputPlumber, which may already grab controllers. The service detects `inputplumber.service` being active and tells the user, in the controller view, to disable it or leave that controller alone. It never fights for the device.
@@ -473,24 +497,28 @@ Files are TOML (ADR 0007); the exact schema is fixed in roadmap item T4. Concept
 - **Input id** = `<role>/<code>`, e.g. `side/KEY_1`, `main/BTN_SIDE`, `hidpp/G1`, `hidpp/MR`, `pad/BTN_SOUTH`. Panel variants prefix the role (`side12/KEY_1`, `side7/KEY_1`).
 - **Preset:**
   - id, name, device (VID:PID);
-  - mappings: input id → {action (with its cycle list for a preset cycle), behaviour, interval (fixed or random range), trigger press point};
-  - starting DPI stage;
+  - mappings: input id → {action (with its cycle list for a profile or preset cycle), behaviour, interval (fixed or random range), trigger press point};
+  - starting DPI stage (optional; none = the mouse's own DPI);
   - `locked` for the built-in No preset and No preset (except Global buttons), which are never written to disk.
-- **Profile:** id, name, and device → preset id (or `none`, or `none-except-global-buttons`).
-- **Device settings** (per physical device): its identity (VID:PID plus whatever recognises it, §4.2), its last USB port path, the user's name for it, its Global buttons (input id → the same fields as a preset mapping), its DPI stages, and its selected Naga side panel.
+- **Profile:** id, name, and physical device (its device settings id) → preset id (or `none`, or `none-except-global-buttons`).
+- **Device settings** (per physical device): an id, its identity (VID:PID plus whatever recognises it, §4.2), its last USB port path, the user's name for it, its Global buttons (input id → the same fields as a preset mapping), its DPI stages, and its selected Naga side panel.
 - **Macro:** id, name, "allow unsafe" flag, delay mode, fixed delay (value or range), steps (type, value, hold time for taps/clicks, delay after: value or range), and the screen layout it was recorded or created on (if it has absolute positions).
 - **Settings:**
   - last active profile, profile list order and sort mode;
   - quick-record shortcut and its options;
   - "Start remapping when I log in" (default on; it enables or disables the systemd user unit, §6.3);
   - tray icon option and "Closing the window keeps remapping running in the tray" (§7.10);
-  - paused or not (§5.2 Profiles and state).
+  - paused or not (§5.2 Profiles and state);
+  - the recorder options ("Ignore input while this window has focus", record mouse movement, cursor position on clicks);
+  - *Show all devices* (§4.2);
+  - "Check for updates when the app starts" (§6.3);
+  - "Notify on profile switch" and "Notify on DPI change" (§5.2 Profiles and state).
 - **Storage:** TOML files under `~/.config/input-configurator/` (one per preset, profile, macro and physical device, plus `settings.toml`).
   - Export: a single `.icx` file, which is a TOML document bundling the chosen items.
   - Ids are stable UUIDs, so renames don't break references.
 - **Ownership:** the service owns and writes these files; the GUI changes them only through IPC.
 - **Hand edits and live reload:** users never *need* to edit the files, but they may.
-  - The service watches `~/.config/input-configurator/` (except `backups/`) and reloads a changed file about 200 ms after its last change (editors save through temporary files). Connected GUIs are notified and refresh.
+  - The service watches `~/.config/input-configurator/` (except `backups/`) and reloads a changed file about 200 ms after its last change (editors save through temporary files). The GUI, if open, is notified and refreshes.
   - **A broken file during a session:** the service keeps using the last good version and reports the error (notification and a marker in the GUI). At startup there is no good version yet, so the file is skipped and its devices stay Native (§5.2 Emergency stop and failures).
   - **Safe writes:** the service writes atomically (temporary file, then rename) and ignores the change events caused by its own writes.
   - When the service rewrites a hand-edited file, it keeps comments and formatting where possible (e.g. `toml_edit`; roadmap T4).
@@ -499,6 +527,7 @@ Files are TOML (ADR 0007); the exact schema is fixed in roadmap item T4. Concept
 ## 7. UX principles
 
 1. **Start from the device, not from a list:** the main screen is a drawing of the device, and you click a button on it.
+    - Next to the drawing, a **Changed buttons** list shows every input whose mapping differs from *Default* in the current preset, plus the Global buttons; clicking one selects it. On a device with a generic drawing, inputs that aren't drawn are reached with press to find, and this list is the main way back to them.
 2. **Press to find:** pressing a physical button highlights it in the UI and opens its settings. Its action still fires as usual; the live feedback strip shows what it did.
 3. **Plain language:** "Toggle", "Repeat while held", not "EV_KEY 0x110".
 4. **Button changes apply instantly**, with undo. Exception: macros are edited as a draft, with explicit Save / Undo.
@@ -508,9 +537,13 @@ Files are TOML (ADR 0007); the exact schema is fixed in roadmap item T4. Concept
 8. **Safe by default:** the emergency combo is always shown in the UI. No confirmation is asked for mappings that disable keys: the emergency stop works on physical keys whatever the mapping, and No preset is one click away.
 9. **Nothing that isn't remapping** (+DPI).
 10. **Tray: owned by the service** (ADR 0003), not the GUI (StatusNotifierItem over the D-Bus session bus, no GUI libraries). It is available whenever the service runs, so pause / resume, profile switching and "resume after emergency stop" never need the GUI. Tray menu: profiles, pause / resume, record macro (quick record, §5.1 Macros), open, quit. The tray's *Open* launches the GUI. Option: show or hide the tray icon.
+    - **Left click** opens the menu. *More profiles…* opens the GUI on the Profiles tab.
+    - **Icon states:** normal, paused, recording (a macro recording runs, §5.1 Macros) and error (a file couldn't be read, or device access is missing). The tooltip shows the active profile and the state.
     - **Closing the GUI window** follows the setting **"Closing the window keeps remapping running in the tray"** (default on). Checked: the GUI quits, the service keeps running, and remapping stays active until *Quit* in the tray menu. Unchecked: closing the window also stops the service, as *Quit* does: remapping stops and the tray icon disappears.
     - The setting applies whether the tray icon is shown or hidden. With the icon hidden and the setting checked, remapping keeps running with nothing visible: the user chose that. The mockup greys the setting out when the icon is hidden; v4 must not.
     - There is no "Start minimized in the tray": the GUI never starts by itself.
     - The tray's **Quit** stops the service and the GUI (if open), with no confirmation: a clean exit, so everything is released and devices are restored as on any exit. The service starts again at the next login **only if "Start remapping when I log in" is enabled** (Settings), and whenever the GUI is opened.
 11. **Language:** the UI is in **English** in v1. All UI texts are kept in one place so translations can be added after v1 without code changes.
 12. **Opening the GUI starts the service** if it isn't running (e.g. after *Quit*), so the app never shows a GUI with nothing behind it.
+    - **Only one GUI runs at a time:** launching it again brings the open window to the front.
+    - **When the service isn't usable** (stopped, crashed, can't start, lacks device access, or runs another version), the GUI shows a banner saying so, with *Start* (or *Finish update*, §6.3) and *Show details*. Nothing in the GUI pretends to work meanwhile.
