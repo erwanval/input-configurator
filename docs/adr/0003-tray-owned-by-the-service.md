@@ -1,0 +1,44 @@
+# ADR 0003: The tray icon is owned by the service
+
+- **Status:** Accepted (2026-11-21).
+- **Related:** `SPEC.md` §6.1, §7.10, §5.2 (paused state); `ROADMAP.md` T1, M4.6; ADR 0002.
+
+## Context
+
+The tray is where the user:
+- pauses and resumes remapping;
+- switches profile;
+- **resumes after an emergency stop**;
+- checks the current status. The paused state is saved across restarts, and the author wants the tray to be the natural place to see it.
+
+If the GUI owned the tray:
+- either the GUI stays resident all day ("minimize to tray"), a heavy process for a small icon;
+- or there is no tray while the GUI is closed, so pausing, resuming and profile switching would all need the app to be opened first.
+
+On Linux, a tray icon is a StatusNotifierItem published over the **D-Bus session bus**. It needs no GUI library.
+
+## Decision
+
+- **The service publishes the tray icon** (StatusNotifierItem over D-Bus, e.g. the `ksni` crate) and sends desktop notifications (`org.freedesktop.Notifications`) itself.
+- **Tray menu:**
+  - profiles (the first 7, plus "More profiles…");
+  - pause / resume;
+  - record macro;
+  - open the GUI (through the installed menu entry, ADR 0002);
+  - quit.
+- **The icon shows the paused state clearly.** An option hides the icon.
+- **Closing the GUI window quits the GUI;** remapping keeps running. There is no "minimize to tray" or "start minimized" any more.
+
+## Rejected options
+
+| Option | Why not |
+|---|---|
+| **The tray in the GUI** | The GUI would have to stay resident, or the tray would disappear when the GUI closes, including when it's needed to resume after an emergency stop. |
+| **A separate tiny tray program** | One more binary to install, start and update, with no benefit over the service, which is always running anyway. |
+
+## Consequences
+
+- The service gains a D-Bus dependency. It stays free of GUI libraries and builds as a static binary (ADR 0002).
+- Tray support is no longer a criterion for choosing the GUI toolkit (roadmap T1).
+- Desktops without StatusNotifierItem support show no icon. KDE Plasma supports it; GNOME needs the AppIndicator extension. Remapping, pause and the emergency stop work regardless.
+- **The tray's *Quit* stops the service and the GUI** (if open), with no confirmation. It's a clean exit: everything is released and devices are restored, and the crash-loop guard doesn't count it (ADR 0004). The service starts again at the next login only if "Start remapping when I log in" is enabled, and whenever the GUI is opened: **opening the GUI starts the service if it isn't running**.

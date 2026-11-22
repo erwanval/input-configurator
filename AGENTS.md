@@ -1,0 +1,91 @@
+# Input Configurator: rules for agents and contributors
+
+A Linux app to remap keyboard, mouse and controller buttons, with ease of use as the top priority. Rust, MIT licence. It's a personal project shared with a few friends, and one author makes the decisions.
+
+`CLAUDE.md` only imports this file. Anything an agent or contributor must know lives here or in the files listed below, never in a tool's local memory.
+
+## Documents and their roles
+
+Each fact lives in one place. Elsewhere, link to it instead of copying it.
+
+| File | Holds | Does not hold |
+|---|---|---|
+| `README.md` | What the app is, its status, how to install and use it | Rules for contributors |
+| `AGENTS.md` | Reading order, safety, privacy and process rules | Product behaviour |
+| `SPEC.md` | **What** the product must do. §5.2 holds the normative behaviour rules | Reasons and rejected options (→ ADR) |
+| `docs/adr/` | **Why**: one technical choice per file, with the options rejected | Behaviour rules (→ SPEC §5.2) |
+| `ROADMAP.md` | **In what order**: items with "Read first", "Done when" and a status | Decisions, process rules |
+| `spikes/README.md` | Verified hardware facts, and facts not verified yet | Status, to-do lists (→ ROADMAP) |
+| `docs/progress/` | What happened on each working day | Plans beyond the next steps |
+| `docs/research/` | Background studies. Not normative | |
+| `mockups/v3/` | The UX reference (open `index.html` in a browser). If it disagrees with SPEC, SPEC wins. `v1/` and `v2/` are superseded history | |
+
+## Read before doing anything
+
+1. The latest file in `docs/progress/`: where things stand.
+2. `ROADMAP.md`: the item you are working on, its "Read first" list and its "Done when".
+3. `SPEC.md`: at least the sections that the item lists.
+4. `spikes/README.md`: verified hardware facts (device nodes, HID++ and Razer reports, permissions, latency). Don't re-derive them; the spike scripts are reference implementations.
+5. `docs/adr/README.md`: the technical decisions already taken.
+
+If the spec doesn't answer a question, **ask the author**, then record the answer (see "Recording decisions"). Don't silently invent behaviour.
+
+## Reference test machine
+
+- Nobara (Fedora-based), KDE Plasma 6 Wayland, two 1920×1080 screens (3840×1080 layout), **AZERTY** keyboard layout (catches keycode-vs-keysym bugs).
+- Razer Naga Trinity (`1532:0067`), Logitech G910 (`046d:c335`), Xbox One controller through the Xbox Wireless Adapter (`xone` driver, pad `045e:02ea`).
+- Test game for controllers: Ember Knights (Steam, Proton, Steam Input disabled).
+
+## Safety rules for real input devices
+
+Breaking these can leave the author without a working keyboard.
+- Grab **one evdev node at a time**, chosen by VID:PID + USB interface (`phys` suffix `/inputN`), **never by name**.
+- Every grab is released on every exit path. Experimental tools also get a hard timeout and stop on the **Pause** key.
+- Never grab a keyboard unless the emergency stop (hold Ctrl+Alt+Backspace for 2 s) works.
+- Device state changes (G910 G-key software mode) are undone on exit.
+- Controllers hidden by the root helper are restored on every exit path, including a crash of the service or the helper (ADR 0001).
+- Never write to device firmware or onboard memory (Razer/Logitech) unless the roadmap item explicitly says so, and then only after reading the current value first, with the author present.
+
+## Privacy
+
+Tracked files must be safe to share. They never contain:
+- names, contact details, nationality, spoken language or any other detail about a person. Write "the author";
+- personal paths or files (`/home/<user>/…`, "the author's `~/.config/…`"). Write `~/.config/…`;
+- device serial numbers (sysfs `uniq` values). Write whether the value is unique per unit;
+- verbatim quotes from conversations;
+- keystroke logs. They go in the git-ignored `spikes/logs/`.
+
+## Working with the author
+
+- Challenge the author: point out wrong assumptions and propose better options, with reasons. The author makes the final call.
+- Restate an answer you read as ambiguous before acting on it. A terse "yes" to your own paraphrase is not a confirmation.
+- Agents can't press buttons. Hardware verification means a short checklist for the author: what to run, what to press, what to report.
+
+## Recording decisions
+
+- **Behaviour** goes in `SPEC.md` (§5.2 is normative). Unresolved points stay as inline **[OPEN]** markers.
+- **Technical choices:** when a decision is a choice between alternatives that a future session might undo without knowing why, propose an ADR with a one-line reason. Write it only after the author agrees. Procedure and template: `docs/adr/README.md`.
+- **ADRs are immutable once accepted.** A *Proposed* ADR can be edited freely. Once *Accepted*, its body is frozen, and the only changes allowed are:
+  - the Status line gets "Superseded by ADR NNNN (date)";
+  - a dated `## Amendments` section at the end;
+  - fixing broken links.
+
+  Amend to add detail or to resolve an [OPEN] point. Supersede (with a new ADR) when the decision itself changes.
+
+## Progress log
+
+- One file per day that had work: `docs/progress/YYYY-MM-DD.md`, dated by the day the session **started** (a session that runs past midnight stays in the same file). One `## <branch>` section per session. If the file already exists, add to it.
+- It is written at **wrap-up** only, never after each step. Wrap-up happens when the author says the work is done or asks to wrap up, or when the agent thinks the task is done: the agent then proposes the log and writes it only if the author agrees.
+- The log is committed with the commit that closes the work. Template: `docs/progress/README.md`.
+
+## Git
+
+- Commit only when asked, on a branch, never on `main`. Branches are squash-merged.
+- Stage files by name, never with `git add -A` or `git add .`.
+- When work changes a roadmap item's status, update its status in `ROADMAP.md` in the same commit.
+
+## Agent tooling files
+
+- Under `.claude/`, only the `SKILL.md` files in `.claude/skills/` are tracked. Everything else (autoharness state, skill `references/`, ledgers, sidecars) is git-ignored.
+- Before staging a new or changed `SKILL.md`, show its diff to the author and check it against the Privacy rules.
+- Project rules belong in this file, not in a skill. A skill holds only how-to lessons, and links here for the rules.

@@ -1,0 +1,64 @@
+# ADR 0004: Safety and failure handling
+
+- **Status:** Accepted (2026-11-21).
+- **Related:** `SPEC.md` §5.1 Safety, §5.2 (Presses, releases and grabs; Emergency stop and failures; Keys; Profiles and state), §6.5; `CLAUDE.md` safety rules; ADR 0001.
+- The exact rules are normative in `SPEC.md` §5.2. This ADR records how they fit together and why.
+
+## Context
+
+The service grabs keyboards, mice and controllers. If it misbehaves, the author can be left without a working keyboard, with stuck keys, or with a controller hidden from every game. Things that can go wrong:
+- the service **crashes**;
+- the service **hangs** (alive but stuck, so its grabs stay in place);
+- it loads a **broken configuration**;
+- a **mapping makes the keyboard unusable**;
+- a **key stays held** after the action that held it has ended.
+
+The kernel releases grabs only when the grabbing process dies, not when it hangs.
+
+## Decision
+
+1. **An emergency stop that doesn't depend on the engine.**
+   - **The combo:** hold Ctrl+Alt+Backspace for 2 s. It is detected on the *physical* keys of every keyboard, at the point where events are read, before the engine.
+   - **Swallowing it:** on grabbed keyboards, Backspace is held back so the desktop doesn't act on the combo.
+   - **The stop itself:** it first asks the engine to clean up (release everything, restore the G910 and the DPI, un-hide controllers, destroy virtual devices). If that hasn't finished within **200 ms**, the service saves the paused state and **exits at once**: the kernel releases every grab, and the root helper restores hidden controllers when the connection drops (ADR 0001).
+2. **Watchdog for hangs.** The engine reports to systemd regularly (`WatchdogSec`). If it stops reporting, systemd kills and restarts the service, which releases the grabs.
+3. **Crash-loop guard.** After **3 abnormal exits within 5 minutes**, the service starts paused and shows a notification, instead of grabbing and crashing in a loop.
+4. **Broken configuration.**
+   - At startup, an unreadable file is skipped and reported, and its devices stay Native: **an invalid configuration never grabs anything**.
+   - During a session, the **last good version** stays in use and the error is reported.
+   - Files are written atomically.
+5. **The paused state is saved**, whether it came from *Pause* or the emergency stop. After a restart the service stays paused until the user resumes, and the tray shows it (ADR 0003).
+6. **No stuck keys.**
+   - A release always goes to whatever handled the press.
+   - Outputs are reference-counted.
+   - Everything a source held is released when that source stops: unplug, profile switch, pause, stop, end of a macro run (unsafe macros included).
+   - Everything held is also released before a system suspend.
+7. **Device state is always restored.**
+   - The G910 goes back to hardware mode.
+   - DPI is written to the mouse's working memory only, never its onboard storage, and is restored.
+   - Controllers hidden by the helper are un-hidden.
+   - This happens on every exit path; replugging also resets the device.
+8. **Key capture** grabs every keyboard while a key field is listening. The grab ends on capture, on Cancel, when the GUI disconnects, or after **10 s**, and the emergency stop keeps working throughout.
+9. **No confirmation dialogs for "dangerous" mappings.** The emergency stop works whatever the mapping, the mouse can still reach the tray and the GUI, and No preset is one click away.
+
+## Rejected options
+
+| Option | Why not |
+|---|---|
+| Emergency stop handled inside the engine loop | It would hang along with the engine, exactly when it's needed. |
+| Relying only on the kernel releasing grabs | That only covers crashes; a hung service keeps its grabs. |
+| Restarting without a crash-loop guard | A config that crashes the service makes it grab and crash repeatedly. |
+| Not saving the paused state | The author prefers to check the status in the tray, rather than have remapping come back by itself after a restart. |
+| A confirmation when a mapping disables keys | Redundant with the emergency stop, and the rule was hard to define. |
+
+## Consequences
+
+- **Architecture:**
+  - Input reading and emergency-stop detection run separately from the engine.
+  - The forced-exit path must not depend on the engine.
+  - The engine is a pure state machine, testable without devices (roadmap T5, M0).
+- **Tests:**
+  - unit tests for the emergency stop, pause, pairing and reference counting;
+  - crash tests: service killed, helper killed, watchdog firing;
+  - an author checklist on real hardware before any keyboard is grabbed (M0).
+- Any new feature that holds keys, grabs devices or changes device state must fit these rules. The `CLAUDE.md` safety rules are the short version for agents.

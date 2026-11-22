@@ -1,0 +1,137 @@
+# Input Configurator — Roadmap
+
+> How to work on an item (reading order, safety rules, recording decisions, progress log) is in `AGENTS.md`.
+> Each item is meant to be picked up by an agent **with no memory of the design discussions**: everything it needs is in the files listed under "Read first". If something is missing or ambiguous, ask the author instead of guessing.
+> Milestones are ordered; each ends with something usable on the reference test machine. No dates (personal project).
+> **Status** is the marker at the end of each item's heading: `[todo]`, `[in progress]` or `[done]`. Update it in the same commit as the work.
+
+## T0 — GUI toolkit and packaging spike (before the T ADRs) [todo]
+**Read first:** SPEC §2, §6.3, §6.4, §7; `mockups/v3/index.html` (button editor and Profiles tab).
+- Build **the same screen twice**, once with **iced** and once with **Slint**: the Devices tab with a device drawing (SVG) and the button editor, styled like mockup v3. Include the hard bits: SVG drawing with clickable buttons and callouts, the red-dot capture field, a drag-to-reorder list, a text filter field, the system folder picker (xdg-desktop-portal), light/dark.
+- A **static (musl) hello-world service** started as a systemd user unit.
+- The **self-install and update flow** end to end: first run from a downloaded file, menu entry, user unit, then updating to a newer signed build (minisign) and refusing a badly signed one. Decide the download form (single file or archive).
+- Test on the author's Nobara and a **Bazzite VM**.
+- Report per toolkit: how close it feels to the mockup, code size and effort, binary size, Wayland/KDE behaviour, licence constraints (Slint's attribution).
+- **Done when:** the author has tried both builds and chosen a toolkit (recorded as ADR T1), and the install/update flow is shown to work on both systems (feeds ADR T9 and M5).
+
+## T — Technical decisions (before M0) [todo]
+
+Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The recommendations below are starting points; **the author approves each ADR** before M0 starts.
+
+| # | Decision | Recommendation / constraints |
+|---|---|---|
+| T1 | **GUI toolkit** | Record the result of spike T0 (iced or Slint; pure Rust, no WebKit, SPEC §6.4). Constraints: KDE Wayland first; the tray is **not** in the GUI (SPEC §7.10: the service owns it); reading device input for "press to find" goes through the service, not the GUI. |
+| T2 | **Workspace layout** | Suggested crates: `core` (pure engine, no I/O), `service` (daemon), `devices` (vendor modules: Logitech HID++, Razer), `ipc` (shared message types), `gui`. The service binary must not depend on GUI libraries and is built fully static (musl, SPEC §6.3). |
+| T3 | **IPC** between GUI and service | Requirements: local only; live event stream for "press to find" and the test view; request/response for config changes. Candidates: Unix socket in `$XDG_RUNTIME_DIR` with JSON or `postcard` messages, or D-Bus (`zbus`, session bus). Must support several GUI clients and the tray. |
+| T4 | **Exact TOML schema** | For devices, presets, profiles, macros, settings and `.icx`, following SPEC §6.5. Include a `version` field and a migration rule. Rewrites must keep hand-written comments and formatting where possible (e.g. `toml_edit`, SPEC §6.5). Write example files for the author's three devices. |
+| T5 | **Async model** | `tokio` vs threads + `epoll`. Latency target < 1 ms added (SPEC §6.1). Timers for turbo and macros must not drift: use absolute deadlines. |
+| T6 | **KDE integration** | KWin script ↔ service channel for reading the cursor position (spike used the journal; the app should use `callDBus` back to the service), and detection of screen-layout changes for the absolute pointer. |
+| T7 | **Device definition files and drawings** | Format of the shipped device definition files and SVGs (inputs, positions, variants, and each input's **standard role** where one exists, for preset conversion, SPEC §5.1 Profiles), and how the GUI renders them. Uses the mockup's drawings as placeholders until M6. |
+| T8 | **Logging & diagnostics** | Log location, levels, and a "copy diagnostics" button for friends' bug reports (device list, versions, no keystrokes). |
+| T9 | **CI and releases** | GitHub Actions (or local only): build, `clippy`, tests, release artefact (GUI + static service) signed with minisign, published to GitHub Releases for the in-app updater (SPEC §6.3). Keep the private signing key off CI if practical. |
+
+**Done when:** spike T0 is done and ADRs T1–T9 are approved by the author.
+
+---
+
+## M0 — Project skeleton [todo]
+**Read first:** SPEC §4.2, §5.1 Safety, §5.2, §6; ADRs 0004, 0006 and T1–T9; `spikes/README.md`.
+- Workspace per T2, CI per T9, `LICENSE` (MIT) already present.
+- Device discovery: list physical devices grouped by VID:PID + serial/port, with their nodes' USB interfaces and capabilities.
+- Safety foundations, in place before any remapping:
+  - single-node grabs;
+  - release on any exit path;
+  - emergency stop (hold Ctrl+Alt+⌫ for 2 s, SPEC §5.1 Safety) with its effects;
+  - pause/resume, with the paused state saved across restarts (SPEC §5.2 Profiles and state);
+  - emergency stop independent of the engine (200 ms cleanup deadline, then exit), systemd watchdog, crash-loop guard, invalid config never grabs (SPEC §5.2 Emergency stop and failures);
+  - never read or grab our own virtual devices.
+- **Done when:** `input-configurator-service --list` prints the author's devices with correct interface roles, the emergency stop and pause have unit tests, and the author has checked the emergency stop on hardware (checklist provided).
+
+## M1 — Keyboard & mouse remapping (no GUI) [todo]
+**Read first:** SPEC §5.1 Remapping model, §5.2 (all of it), §6.5; ADRs 0005, 0007 and T3–T5.
+- Hotplug (udev), suspend / resume and session switching treated as reconnects (SPEC §5.2 Profiles and state), per-node grab, one virtual device per grabbed physical device with stable name and ids, keyboard LED forwarding (SPEC §5.2 Virtual devices).
+- Actions: key/shortcut, mouse button, wheel, disabled, default, profile switch (whole profile or device preset), with the behaviours allowed per action (SPEC §5.2 Behaviours).
+- Behaviours: normal, toggle, turbo, toggle-turbo; fixed or random interval (default 100 ms, minimum 40 ms), exactly as SPEC §5.2.
+- Engine rules (SPEC §5.2 Presses, releases and grabs): release goes to whatever handled the press, reference-counted outputs, grab only nodes with a non-Default mapping, hi-res wheel handling, tap and shortcut timings.
+- Presets/profiles from TOML; live reload with the hand-edit rules (watch, keep last good version, atomic writes, SPEC §6.5); last active profile restored at start.
+- Global buttons per device (priority over the preset, inactive on No preset) and the built-in *No preset (except Global buttons)* (SPEC §5.1 Profiles).
+- First-run state: one "Default" profile, every device on No preset (SPEC §5.2 Profiles and state).
+- IPC server: device list, live input events ("press to find") and emitted output events (live feedback, SPEC §5.1 Safety), apply/switch/pause.
+- **Done when:** the author's Naga side panel and G910 standard keys are remapped from hand-written TOML (examples from T4), with turbo/toggle working and added latency < 1 ms (the Python spike measured a median of 59 µs). Author checklist provided.
+
+## M2 — Device modules [todo]
+**Read first:** SPEC §4.3, §5.2 (Default action, Controllers, Ghost controller, Naga side panels); `spikes/README.md` (G910, Naga, controller sections); spike scripts `probe.py`, `naga_panels.py`, `pad_test.py` as reference implementations.
+- **G910:** HID++ G-key unlock in any preset other than No preset, restored on pause/exit/No preset. G1–G9 default to F1–F9; M1–M3 and MR become remappable inputs.
+- **Naga Trinity:**
+  - side-panel detection with 1 s debounce and last-known panel;
+  - per-panel mappings;
+  - **DPI over the Razer protocol.** This starts with a ½-day spike, because it hasn't been verified: OpenRazer's driver source documents the protocol; read the DPI before writing it, write it **volatile only** (never to onboard storage), and give the author a checklist. Actions: set stage, next / previous stage, **hold for DPI X** (sniper).
+- **Controllers:**
+  - several identical pads (co-op), recognised by VID:PID + `uniq` (verified on the xone pad, `spikes/README.md` Device identity); per-pad presets; Identify (rumble) and rename; one pad virtualised ⇒ all pads of that model virtualised (SPEC §5.2 Controllers).
+  - virtual Xbox 360 pad: buttons, d-pad, LB/RB, L3/R3, and LT/RT as buttons (press point with hysteresis), all with every behaviour; stick axes passed through;
+  - virtual pads survive the real pad disconnecting (sleep), player order = connection order;
+  - rumble forwarding;
+  - **controller helper (root), ADR 0001.** Starts with a spike on the xone pad: hide and restore, programs that already had it open drop it, logind doesn't re-grant access on a session change, crash cases (service killed, helper killed, both), reconnect after sleep while hidden. Then the helper itself, with its strict scope, and un-hiding on pause / emergency stop / Native. Author checklist with Ember Knights.
+  - Detect an active `inputplumber.service` (SPEC §6.3).
+- **Done when:** the author's three devices are fully covered, each checked by the author.
+
+## M3 — Macros [todo]
+**Read first:** SPEC §5.1 Macros, §5.2 Macros; `spikes/README.md` (absolute cursor); ADR T6.
+- Macro engine: steps, delay modes, play once / loop modes, immediate cancellation that releases everything.
+- Relative mouse moves (in "units", through the dedicated macro pointer, SPEC §5.2 Virtual devices).
+- Absolute positions on KDE: a uinput absolute device sized to the screen layout, recreated when screens change; screen-layout check and stored layout per macro (SPEC §5.2 Macros); cursor read-back via KWin script → D-Bus.
+- Recording: from the GUI (over IPC) and with the quick-record shortcut, which works anywhere (default G910 MR), with optional "assign to next button pressed".
+- **Done when:** the mockup's two sample macros ("Interact + dodge", "Build order") can be recorded, saved, replayed in a game and stopped mid-way without stuck keys. Author checklist provided.
+
+## M4 — GUI (v1 feature-complete) [todo]
+**Read first:** SPEC §5 (all), §7; `mockups/v3/index.html` (open in a browser and click through every tab; the URL-hash shortcuts at the end of its script open specific states); ADRs T1, T3, T7.
+Order:
+0. **Mockup update (v3 → v4)**, before coding the GUI, for what the spec added since v3: placement of the **Test** view (SPEC §5.1 Safety), the visual link between a key's down and up steps in the macro editor, multi-select (macro steps with box selection on the timeline, item lists) and the "Allow unsafe macro" highlight style (SPEC §5.1 Macros), the live feedback strip, Remapped / Native / Paused device status, the DPI actions (SPEC §5.1), Global buttons and *No preset (except Global buttons)*, the quick-record marker, how a macro shows the screen layout it was recorded on (SPEC §5.2 Macros), relative moves labelled "units", the Backups list with Restore in Settings, *Convert to…* and its preview. The author reviews it.
+1. On launch, start the service if it isn't running (SPEC §7.12). Devices tab: list, drawings, press-to-find, button editor (action + behaviour, remembered previous settings, capture field with red-dot listening state and the all-keyboards grab while listening, SPEC §5.2 Keys; Remapped / Native / Paused status per device; live feedback strip "Side 3 → Ctrl+C", SPEC §5.1 Safety).
+2. Presets and profiles: Preset menu, *Convert to…* with its preview (Converted / Not on the new device / New on this device), read-only No preset and No preset (except Global buttons), Global buttons ("Global button" switch, drawing marker), "no way back" warning, deletion rules (SPEC §5.2 Profiles and state), shared-preset prompt, Profiles tab (filter, A–Z / custom drag order, "+N" lists).
+3. Macros tab: list, inline step editing, multi-select with pair completion and "Allow unsafe macro", Save / Discard / Undo / Redo, back-to-button flow.
+4. Settings: quick-record shortcut, emergency-stop info, "Start remapping when I log in" (enables / disables the user unit), tray icon option, updates (check / update, SPEC §6.3), backup.
+5. Export / import dialogs: "Export a backup before import" checkbox, Backups list with Restore in Settings (SPEC §5.1 Import), device settings (name and Global buttons) section, dependency inclusion, folder picker, conflicts (same id or same name, id-preserving Overwrite, redirecting Skip, SPEC §5.1 Import) with per-item and bulk resolution, abort.
+6. Tray (implemented in the **service**, SPEC §7.10): profiles (first 7 plus "More…"), pause / resume, record macro, open GUI, quit (stops the service and the GUI, no confirmation, SPEC §7.10).
+7. Test view (raw and emitted events side by side), placed as designed in step 0.
+- Preset conversion test in v1: G910 → the author's Logitech wireless keyboard (`046d:4023`) and Naga → Logitech wireless mouse (`046d:4091`); controller → controller once a second controller model is on hand.
+- **Done when:** every interaction in the updated mockup (v4) works against the real service without hand-edited TOML, and the author has walked through it.
+
+## M5 — Packaging, first run, immutable distros [todo]
+**Read first:** SPEC §2, §6.3 (Installation); spike T0 results; ADR T9.
+- Release download with the GUI + static service binaries (form chosen in T0).
+- First-run setup:
+  - copy both binaries to `~/.local/share/input-configurator/bin/`, write the menu entry, install and enable the systemd **user** unit;
+  - check device access, and only if needed install the udev rule via `pkexec`.
+- One-click signed in-app update (GitHub Releases, minisign), GUI/service version check; uninstall action.
+- Test matrix (VMs plus the reference test machine): Nobara/Fedora and **Bazzite** (immutable, InputPlumber present). SteamOS if a device is available. Check SELinux, `/etc/udev/rules.d` persistence across an OS update, and an update from the previous release.
+- Install the controller helper in the same `pkexec` step as the udev rule (root-owned binary in `/usr/local/libexec/`, socket-activated system unit); helper update and removal.
+- README for friends: install, why root is needed and exactly what the helper does (ADR 0001), Steam Input note, uninstall.
+- **Done when:** a friend installs and uses it without help on one of the tested distros.
+
+## M6 — Visual design pass [todo]
+**Read first:** SPEC §7; `mockups/v3/`.
+- Icons, colours, typography, light/dark following the KDE theme.
+- Proper device line drawings: Naga top, 12- and 7-button panels (7-button layout clockwise from the left: 1, 2, 3, 7, 6, 5, 4; centre is not a button), G910 with layout-aware labels, Xbox pad, 8BitDo Ultimate 2 with its back paddles and Steam Controller with its back buttons (when those devices are added), generic devices.
+- Postponed on purpose until the UI structure is stable.
+
+---
+
+## After v1 (backlog, not ordered)
+- Per-application automatic profiles (KDE first).
+- Tap-vs-hold, double-tap, layers / shift button.
+- Controller: stick movement remapping, deadzones, sensitivity; keys mapped to stick movement.
+- Razer protocol work (capture Synapse in a Windows VM): Naga onboard memory, 2-button panel buttons, querying the attached panel at startup.
+- 8BitDo Ultimate 2, **Steam Controller (newer model)** and other devices: a hardware spike as soon as each one is on hand (8BitDo: what the back paddles emit in each connection mode, XInput dongle / D-Input / Bluetooth / wired; Steam Controller: hidraw and the root helper, trackpads/gyro, back buttons, kernel driver; SPEC §4.3). Then test preset conversion from the Xbox pad to it.
+- Absolute mouse positions on GNOME / wlroots.
+- Copy the real device's KDE pointer settings to its virtual device automatically (SPEC §5.2 Virtual devices).
+- Text macros.
+- UI translations (the UI is English-only in v1).
+
+## Risks to watch
+- **Pure-Rust GUI toolkit maturity** (iced or Slint): text input, folder picker, drag-and-drop, SVG. Spike T0 tests these first.
+- **Controller helper restore:** a bug that leaves a pad hidden means no controller until replug or reboot. Restore on connection loss and on helper start are mandatory and tested (M2).
+- **Signing key**: losing the minisign private key breaks the update chain; keep a backup.
+- **InputPlumber on Bazzite** grabbing controllers first (SPEC §6.3).
+- **xone driver updates** changing names or IDs: match devices by VID:PID + capabilities, never by name.
+- **Anti-cheat** in online games may flag turbo or macros. Document it; it doesn't change the design.

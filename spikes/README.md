@@ -1,0 +1,109 @@
+# Hardware spikes
+
+Throwaway Python scripts (python-evdev) that test the risky assumptions in `SPEC.md` on the real hardware before committing to an architecture. Not part of the app. The kernel interfaces (evdev, uinput, hidraw) are the same ones the Rust app will use.
+
+Safety rules followed by every script:
+- Read-only probes never grab anything.
+- Grabs are limited to one node, have a hard timeout, stop on **Pause**, and are released on exit. The kernel also releases a grab if the process dies.
+- Device state changes (G910 G-key software mode) are undone on exit, and reset on replug anyway.
+
+Logs go to `spikes/logs/`, which is git-ignored because it may contain keystrokes.
+
+## Test machine
+
+The reference test machine described in `AGENTS.md`. At the time of these spikes: Nobara 44, kernel 7.3.1, KDE Plasma 6.7.5 (Wayland).
+
+## Results (2026-11-21)
+
+### Permissions
+- **The desktop user (not in the `input` group)** already has rw ACLs on the Naga/G910 evdev nodes, their hidraw nodes and `/dev/uinput`. These come from rules shipped by Nobara or other installed packages (e.g. `60-inputplumber-uaccess.rules` gives `/dev/uinput` uaccess).
+  - On other distros, the app must install its own udev rule (uaccess on the supported devices' event/hidraw nodes + uinput).
+  - That's spec §6.3 model A, so no root daemon is needed for keyboard/mouse.
+- **Nodes created through uinput** are `root:input 0660` **without** a user ACL, so the user can't read back their own virtual keyboard. That doesn't matter: the app never needs to.
+- **Exception: joystick nodes.** systemd's `70-uaccess.rules` tags `ID_INPUT_JOYSTICK` devices with uaccess, so a virtual controller *will* be readable by games running as the user. This is required for controller output. To be confirmed in the controller spike.
+
+### Razer Naga Trinity (`1532:0067`) — `probe.py`, `naga_remap.py`
+| USB interface | evdev name | What it emits |
+|---|---|---|
+| input0 | "Razer Razer Naga Trinity" | left, right, **BTN_MIDDLE (wheel click)**, BTN_SIDE, BTN_EXTRA, wheel (REL_WHEEL + hi-res), motion |
+| **input2** | "Razer Razer Naga Trinity" | **side panel 1–12 → KEY_1 … KEY_EQUAL** (scan codes 0x7001e…0x7002e) |
+| input1 | "Razer Razer Naga Trinity **Keyboard**" (+ an ABS_MISC node) | nothing observed |
+
+- ⚠️ **Name matching would grab the wrong node.** The node *named* "Keyboard" is not the side panel. The app must match **VID:PID + USB interface** (the `phys` suffix `/inputN`).
+- The two buttons behind the wheel arrive as **BTN_SIDE / BTN_EXTRA** (mouse buttons 4/5). They're remappable, and "DPI up/down" becomes an app action.
+- Wheel click = BTN_MIDDLE on input0 (confirmed on a second run).
+- **Grab + remap works:**
+  - Grabbing only input2, remapping side 1/2 → volume up/down, and passing 3–12 through worked.
+  - The keyboard was unaffected: the G910's `1` key still typed normally while the side panel was grabbed.
+  - Added latency (Python, from the kernel input timestamp to the uinput write): **median 59 µs, p95 97 µs, max 112 µs** over 48 events. That's far below the 1 ms budget; Rust will be lower.
+
+#### Side-panel swaps — `naga_panels.py`
+- **The mouse reports swaps by itself** on hidraw **iface 1**, as report `05 0e <panel>`:
+  - `00` = panel removed;
+  - `01` = 2-button panel (confirmed);
+  - `02` = 7-button panel;
+  - `03` = 12-button panel.
+  - Nothing appears on evdev.
+- **The signal bounces while a panel is being attached:** `01`/`02` alternated for about 10 s while the 2-button panel went on. The app must debounce, e.g. accept a state that holds for about 1 s.
+- **No report at startup:** the current panel is unknown until the first swap. Options:
+  - remember the last known panel;
+  - infer it from keys (KEY_8 … KEY_EQUAL ⇒ 12-button panel);
+  - find the Razer query command (would need a Synapse USB capture; later).
+- **7-button panel:** sends KEY_1 … KEY_7 on the same side-panel node (input2). The printed label N sends KEY_N. Ring layout, clockwise from the left: 1, 2, 3 (top), 7, 6 (right), 5, 4. The centre disc is not a button.
+- **2-button panel:** its buttons emit **nothing at all**. That was checked twice: no evdev event, no hidraw report on any interface, and no change in the raw button byte, including the 3 padding bits. The panel itself is detected (`01`). Making them work would need the Razer protocol (firmware key assignment), so it's out of v1.
+- iface 0 hidraw "vendor" bytes (1–2) are just a low-resolution copy of X/Y motion: useless.
+
+### Logitech G910 (`046d:c335`) — `g910_features.py`, `probe.py`
+- HID++ 2.0 (protocol 4.2) on **hidraw, USB interface 1**. The driver is `hid-generic`, so no kernel driver competes.
+- Feature table: **GKEY 0x8010 @ index 8**, **MKEYS 0x8020 @ 9**, **MR 0x8030 @ 10**, plus PerKeyLighting 0x8080, ColorLedEffects 0x8070, ReportRate 0x8060, DisableKeysByUsage 0x4522, etc.
+- **G-key unlock**: GKEY function 2 with param `01` (`11 ff 08 2e 01 …`). After it:
+  - G1–G9 send **no** F1–F9 on evdev.
+  - They report as HID++ notifications `11 ff 08 00 <bitmask lo> <bitmask hi>` (G1 = bit 0 … G9 = bit 8).
+  - Param `00` restores hardware mode.
+- **M1–M3** report as `11 ff 09 00 <bitmask>` and **MR** as `11 ff 0a 00 <0|1>`, with no unlock needed.
+- Conclusion: the G910 needs a small device module: unlock G-keys, then read HID++ notifications from hidraw. **Feasible.**
+
+### Absolute cursor on KDE Wayland — `abs_pointer.py`, `kwin_cursor.py`
+- **Replay:** a uinput absolute pointer (ABS_X/ABS_Y over 0..3839 × 0..1079 + buttons) is mapped by KWin onto the **whole multi-monitor layout**. 5 targets across both screens landed with **0 px error**.
+  - The app must size the axis range to the current layout and recreate the device when screens change.
+- **Recording:** a KWin script reads `workspace.cursorPos` (≈24 ms round trip).
+  - `print()` output is not logged; `console.info()` goes to the *system* journal.
+  - The spike reads the journal. The real app should have the script call back over D-Bus (`callDBus`) instead.
+- Conclusion: absolute positions in macros are **feasible on KDE**. Other desktops would need their own mechanism (later).
+
+### Xbox One controller via Xbox Wireless Adapter — `pad_test.py`
+- `xone` driver (`xone-gip-gamepad`), evdev "Microsoft Xbox Controller" `045e:02ea`, `phys=gip0.0/input0`, plus a `js` node. **No hidraw node**, so games can't read around the grab. User already has an rw ACL (joystick uaccess rule).
+- Capabilities: A/B/X/Y, LB/RB, View/Menu/Xbox, stick clicks; sticks ±32768, triggers 0–1023 (ABS_Z/ABS_RZ), d-pad as HAT0; force feedback (rumble).
+- **Virtual pad works in a Proton game (Ember Knights, Steam Input disabled):**
+  - Grabbing the real pad and re-emitting through a uinput "Microsoft X-Box 360 pad" (`045e:028e`), with the real pad's axis ranges copied, worked.
+  - All inputs behaved normally.
+  - **Turbo on A** (repeat while held) and **toggle-repeat on RB** worked: 294 repeated presses were emitted.
+  - The virtual node gets a user ACL automatically (joystick uaccess), so no extra rule is needed.
+- **Ghost controller:**
+  - Steam and Proton (`winedevice.exe`) open **both** the grabbed real pad and the virtual one. The real pad stays silent.
+  - In Ember Knights this was harmless: players join by pressing a button, so the silent pad never joins.
+  - **Risk remains for games that auto-assign player 1** to the first controller they enumerate. Fixing this needs either:
+    - hiding the real node, which needs root (see `docs/research/engine-comparison.md` §2); or
+    - a per-game SDL hint `SDL_GAMECONTROLLER_IGNORE_DEVICES=0x045e/0x02ea` (unverified under Proton).
+- Proton opened the devices, closed them about 3 s later, then reopened them, all during a single launch. This is normal startup behaviour; the app must tolerate it.
+- Not tested: rumble forwarding (FF from the virtual pad back to the real one); a game that auto-assigns player 1.
+- Turbo rate: the game gives no visual cue fast enough to check 10/s. 100 ms may be faster than some games accept, which confirms the rate must be configurable per button (already in the spec).
+
+### Device identity (sysfs `uniq`)
+Checked 2026-11-21 and 2026-11-22. Serial values are not recorded here; only whether they can identify a unit.
+- **Naga Trinity:** `00000000001A` on every node. A placeholder shared by the model, not usable as a serial.
+- **G910:** a non-placeholder value. Unique per unit: unverified (one unit only).
+- **Logitech wireless keyboard (`046d:4023`) and mouse (`046d:4091`):** `00-00-00-00`, a placeholder.
+- **Xbox pad (xone):** a real per-unit value, unchanged after a power cycle and after moving the adapter to another USB port (2026-11-22). `phys` stays `gip0.0`: it identifies the adapter slot, not the pad. Two identical pads: supported in theory, untested (no second identical pad); whether their serials differ may depend on the brand.
+- **KDE pointer settings** are stored per device in `~/.config/kcminputrc`, in sections keyed by bus, vendor, product and name, e.g. `[Libinput][5426][103][Razer Razer Naga Trinity]` (5426 = 0x1532, 103 = 0x67). See ADR 0005.
+
+## Not verified yet
+Each item names the roadmap item that will check it.
+- **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden (ROADMAP M2, controller helper spike).
+- **Ghost controller** in a game that gives player 1 to the first pad it finds, to confirm the helper fixes it. Needs such a game (ROADMAP M2).
+- **Rumble forwarding** from the virtual pad to the real one (ROADMAP M2).
+- **Naga DPI** over the Razer protocol (ROADMAP M2, DPI spike).
+- Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
+- **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
+- **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).
+- **Steam Controller (newer model)**, once on hand: kernel driver and evdev nodes, hidraw use by Steam, back buttons, trackpad and gyro events, behaviour without the Steam client (ROADMAP, After v1).

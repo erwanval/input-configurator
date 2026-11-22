@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Input Configurator — mockup v1</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  body{margin:0;background:var(--background,#0d0e11);color:var(--foreground,#e6e8ee);font-family:Inter,system-ui,sans-serif}
+  .page{padding:16px;overflow-x:auto}
+  .page-note{max-width:1320px;margin:0 auto 10px;color:var(--muted-foreground,#9aa1b2);font-size:12.5px;line-height:1.5}
+  .page-note b{color:var(--foreground,#e6e8ee)}
+
+  /* ---------- app (fixed palette, scoped) ---------- */
+  .app{
+    --bg:#14161b;--panel:#1a1d24;--panel2:#21252e;--panel3:#2a2f3a;--line:#2e3340;--line2:#3a4050;
+    --text:#e7e9ef;--muted:#99a0b0;--faint:#687082;
+    --accent:#5b9dff;--accent-soft:rgba(91,157,255,.15);
+    --mapped:#f2b04a;--mapped-soft:rgba(242,176,74,.13);
+    --rec:#ff5d5d;--ok:#4fd18b;
+    min-width:1180px;max-width:1320px;margin:0 auto;height:780px;
+    background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:12px;overflow:hidden;
+    position:relative;font-size:13px;display:grid;grid-template-rows:48px 1fr 30px;
+    box-shadow:0 24px 60px rgba(0,0,0,.35);user-select:none
+  }
+  .app *{box-sizing:border-box}
+  .app button{font:inherit;color:inherit}
+  .mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+
+  /* titlebar */
+  .top{display:flex;align-items:center;gap:14px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:600;width:206px}
+  .brand svg{color:var(--accent)}
+  .profile-btn{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:6px 10px;cursor:pointer}
+  .profile-btn:hover{border-color:var(--accent)}
+  .profile-btn .lbl{color:var(--muted)}
+  .menu{position:absolute;top:44px;left:236px;width:250px;background:var(--panel2);border:1px solid var(--line2);border-radius:10px;padding:6px;z-index:30;box-shadow:0 12px 30px rgba(0,0,0,.4)}
+  .menu .mi{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:6px;cursor:pointer}
+  .menu .mi:hover{background:var(--panel3)}
+  .menu .sep{height:1px;background:var(--line);margin:5px 2px}
+  .menu .check{width:14px;color:var(--accent)}
+  .spacer{flex:1}
+  .switch{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--muted)}
+  .switch .track{width:34px;height:20px;border-radius:10px;background:var(--panel3);position:relative;transition:.15s}
+  .switch .track::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#cfd3dc;transition:.15s}
+  .switch.on .track{background:var(--accent)}
+  .switch.on .track::after{left:17px;background:#fff}
+  .switch.on{color:var(--text)}
+  .ghost{background:transparent;border:1px solid var(--line2);border-radius:8px;padding:6px 10px;cursor:pointer}
+  .ghost:hover:not(:disabled){border-color:var(--accent)}
+  .ghost:disabled{opacity:.4;cursor:default}
+
+  /* layout */
+  .main{display:grid;grid-template-columns:220px 1fr 350px;min-height:0}
+  .side{border-right:1px solid var(--line);background:var(--panel);padding:12px 8px;display:flex;flex-direction:column;gap:4px;min-height:0}
+  .h{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);padding:4px 8px 6px;font-weight:600}
+  .dev{display:flex;gap:10px;align-items:center;padding:9px 8px;border-radius:8px;cursor:pointer;border:1px solid transparent}
+  .dev:hover{background:var(--panel2)}
+  .dev.sel{background:var(--accent-soft);border-color:rgba(91,157,255,.35)}
+  .dev .ic{width:34px;height:34px;border-radius:8px;background:var(--panel3);display:grid;place-items:center;color:var(--muted);flex:none}
+  .dev.sel .ic{color:var(--accent)}
+  .dev .nm{font-weight:500;line-height:1.25}
+  .dev .sub{font-size:11.5px;color:var(--muted);margin-top:2px}
+  .dev .sub .n{color:var(--mapped)}
+  .side .foot{margin-top:auto;color:var(--faint);font-size:11.5px;padding:8px;line-height:1.45}
+
+  /* center */
+  .center{display:flex;flex-direction:column;min-width:0;min-height:0}
+  .chead{display:flex;align-items:flex-start;gap:12px;padding:14px 18px 10px}
+  .chead h2{margin:0;font-size:17px;font-weight:600}
+  .chead .meta{color:var(--muted);font-size:12px;margin-top:3px}
+  .seg{display:inline-flex;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:2px}
+  .seg button{border:0;background:transparent;padding:5px 11px;border-radius:6px;cursor:pointer;color:var(--muted)}
+  .seg button.on{background:var(--panel3);color:var(--text)}
+  .listen{margin:0 18px;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;background:var(--panel);border:1px dashed var(--line2);border-radius:8px;padding:7px 10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(79,209,139,.6);animation:pulse 1.8s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(79,209,139,.55)}70%{box-shadow:0 0 0 7px rgba(79,209,139,0)}100%{box-shadow:0 0 0 0 rgba(79,209,139,0)}}
+  .listen .hint{margin-left:auto;color:var(--faint);font-size:11px}
+  .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:10px 18px 16px;position:relative}
+
+  /* drawing with callouts */
+  .draw{position:relative;width:100%;max-width:660px;aspect-ratio:640/440}
+  .draw svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+  .body{fill:#1f232c;stroke:#3b4252;stroke-width:1.5}
+  .hs{fill:#262b35;stroke:#465065;stroke-width:1.2;cursor:pointer;transition:fill .12s}
+  .hs:hover{fill:#303848;stroke:var(--accent)}
+  .hs.mapped{fill:#3a3222;stroke:var(--mapped)}
+  .hs.sel{fill:rgba(91,157,255,.35);stroke:var(--accent);stroke-width:2}
+  .hs.flash{animation:flash .5s}
+  @keyframes flash{0%{fill:#fff}100%{}}
+  .lead{stroke:#4a5163;stroke-width:1;fill:none}
+  .lead.mapped{stroke:rgba(242,176,74,.6)}
+  .lead.sel{stroke:var(--accent)}
+  .adot{fill:#7c859a}
+  .co{position:absolute;transform:translate(-100%,-50%);background:var(--panel);border:1px solid var(--line2);border-radius:7px;padding:3px 8px;cursor:pointer;white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis;line-height:1.25}
+  .co.r{transform:translate(0,-50%)}
+  .co.c{transform:translate(-50%,-50%)}
+  .co .k{font-size:10.5px;color:var(--faint)}
+  .co .v{font-size:12px;color:var(--muted)}
+  .co.mapped{border-color:rgba(242,176,74,.55)}
+  .co.mapped .v{color:var(--mapped);font-weight:500}
+  .co.sel{border-color:var(--accent);background:#1d2a44}
+  .co:hover{border-color:var(--accent)}
+  .badge{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;background:var(--panel3);color:var(--text);margin-left:4px;vertical-align:1px}
+
+  /* side panel */
+  .sp-wrap{display:flex;gap:26px;align-items:center}
+  .sp-opts{display:flex;flex-direction:column;gap:8px;width:120px}
+  .sp-opts .t{color:var(--muted);font-size:12px}
+  .chip{border:1px solid var(--line2);background:var(--panel);border-radius:8px;padding:7px 9px;cursor:pointer;text-align:left}
+  .chip.on{border-color:var(--accent);background:var(--accent-soft)}
+  .chip small{display:block;color:var(--ok);font-size:10.5px}
+  .panel{position:relative;width:380px;height:440px;background:#1f232c;border:1.5px solid #3b4252;border-radius:70px 90px 110px 80px;display:flex;align-items:center;justify-content:center}
+  .grid12{display:grid;grid-template-columns:repeat(3,96px);grid-template-rows:repeat(4,78px);gap:10px}
+  .tile{background:#262b35;border:1.2px solid #465065;border-radius:12px;cursor:pointer;padding:7px 8px;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden}
+  .tile:hover{border-color:var(--accent)}
+  .tile .num{font-size:17px;font-weight:600;color:#cfd4de}
+  .tile .val{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile.mapped{background:#3a3222;border-color:var(--mapped)}
+  .tile.mapped .val{color:var(--mapped);font-weight:500}
+  .tile.sel{background:rgba(91,157,255,.28);border-color:var(--accent);border-width:2px}
+  .tile.flash{animation:flashb .5s}
+  @keyframes flashb{0%{background:#fff}100%{}}
+  .abs{position:absolute}
+
+  /* keyboard */
+  .kbd{width:100%}
+  .kbd svg{width:100%;height:auto;display:block}
+  .key rect,.key polygon{fill:#232731;stroke:#3c4354;stroke-width:1;cursor:pointer}
+  .key:hover rect,.key:hover polygon{stroke:var(--accent);fill:#2b313d}
+  .key.g rect{fill:#2a2534;stroke:#56497a}
+  .key.mapped rect,.key.mapped polygon{fill:#3a3222;stroke:var(--mapped)}
+  .key.sel rect,.key.sel polygon{fill:rgba(91,157,255,.35);stroke:var(--accent);stroke-width:2}
+  .key.flash rect,.key.flash polygon{animation:flash .5s}
+  .key text{fill:#c9ced8;font-size:11px;pointer-events:none;font-family:Inter,sans-serif}
+  .key text.m{fill:var(--mapped);font-size:9px;font-weight:600}
+  .kbd-legend{display:flex;gap:16px;color:var(--faint);font-size:11.5px;margin-top:10px;justify-content:center}
+  .sw{display:inline-block;width:10px;height:10px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+
+  /* generic */
+  .generic{width:100%;max-width:520px;text-align:center}
+  .generic .big{border:1.5px dashed var(--line2);border-radius:14px;padding:26px;color:var(--muted)}
+  .generic .big b{display:block;color:var(--text);font-size:15px;margin:8px 0 4px}
+  .glist{margin-top:16px;display:grid;grid-template-columns:1fr 1fr;gap:8px;text-align:left}
+  .gitem{background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:8px 10px;cursor:pointer}
+  .gitem:hover{border-color:var(--accent)}
+  .gitem.mapped{border-color:rgba(242,176,74,.55)}
+  .gitem.sel{border-color:var(--accent);background:#1d2a44}
+  .gitem .k{font-size:11px;color:var(--faint)} .gitem .v{color:var(--muted)} .gitem.mapped .v{color:var(--mapped)}
+
+  /* dpi */
+  .dpi{width:100%;max-width:560px}
+  .dpi .row{display:grid;grid-template-columns:90px 1fr 80px;gap:14px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:var(--panel)}
+  .dpi .row.act{border-color:var(--accent);background:#1b2538}
+  .dpi input[type=range]{width:100%;accent-color:var(--accent)}
+  .radio{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--muted)}
+  .radio .o{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center;flex:none}
+  .radio.on{color:var(--text)} .radio.on .o{border-color:var(--accent)} .radio.on .o::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
+
+  /* editor */
+  .ed{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+  .ed-scroll{overflow:auto;padding:16px;flex:1}
+  .app ::-webkit-scrollbar{width:8px} .app ::-webkit-scrollbar-thumb{background:#3a4050;border-radius:4px}
+  .ed-scroll,.steps{scrollbar-color:#3a4050 transparent;scrollbar-width:thin}
+  .changed{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:14px}
+  .cchip{background:var(--panel);border:1px solid rgba(242,176,74,.45);border-radius:7px;padding:4px 9px;cursor:pointer;font-size:12px;color:var(--muted)}
+  .cchip b{color:var(--text);font-weight:500;margin-right:4px} .cchip span{color:var(--mapped)}
+  .cchip:hover{border-color:var(--accent)} .cchip.sel{border-color:var(--accent);background:#1d2a44}
+  .dgroup{display:flex;align-items:center;gap:8px;margin-left:auto}
+  .step .ico svg,.addbar svg{display:block}
+  .ed h3{margin:0;font-size:15px;font-weight:600}
+  .ed .meta{color:var(--muted);font-size:12px;margin-top:3px}
+  .ed .sec{margin-top:18px}
+  .ed .sec > .t{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);font-weight:600;margin-bottom:8px}
+  .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .atile{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 4px 7px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11.5px;color:var(--muted)}
+  .atile svg{color:var(--muted)}
+  .atile:hover{border-color:var(--line2);color:var(--text)}
+  .atile.on{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}
+  .atile.on svg{color:var(--accent)}
+  .field{margin-top:10px}
+  .field label{display:block;color:var(--muted);font-size:12px;margin-bottom:5px}
+  .keycap{width:100%;text-align:left;background:var(--bg);border:1px solid var(--line2);border-radius:8px;padding:9px 10px;cursor:pointer;display:flex;align-items:center;gap:6px;min-height:40px}
+  .keycap:hover{border-color:var(--accent)}
+  .keycap.cap{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);color:var(--muted)}
+  .kc{display:inline-block;background:var(--panel3);border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;padding:1px 7px;font-size:12px;color:var(--text)}
+  .plus{color:var(--faint)}
+  .sel-in{width:100%;background:var(--bg);border:1px solid var(--line2);border-radius:8px;padding:8px 9px;color:var(--text);font:inherit}
+  .row2{display:flex;gap:6px}
+  .row2 .sel-in{flex:1}
+  .btn{background:var(--panel3);border:1px solid var(--line2);border-radius:8px;padding:7px 11px;cursor:pointer;white-space:nowrap}
+  .btn:hover{border-color:var(--accent)}
+  .btn.pri{background:var(--accent);border-color:var(--accent);color:#08111f;font-weight:600}
+  .btn.rec{background:rgba(255,93,93,.12);border-color:rgba(255,93,93,.5);color:#ffb3b3}
+  .btn.rec.on{background:var(--rec);color:#fff}
+  .beh{display:flex;flex-direction:column;gap:6px}
+  .bcard{display:grid;grid-template-columns:1fr 112px;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;cursor:pointer}
+  .bcard:hover{border-color:var(--line2)}
+  .bcard.on{border-color:var(--accent);background:var(--accent-soft)}
+  .bcard.dis{opacity:.35;cursor:not-allowed}
+  .bcard .n{font-weight:500}
+  .bcard .d{color:var(--muted);font-size:11.5px;margin-top:2px;line-height:1.35}
+  .tl text{fill:var(--faint);font-size:7px}
+  .tl .in{stroke:#8a93a8;stroke-width:1.4;fill:none}
+  .tl .out{stroke:var(--accent);stroke-width:1.4;fill:none}
+  .interval{margin-top:10px;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px}
+  .interval .radio{margin:4px 0}
+  .num-in{width:62px;background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:4px 6px;color:var(--text);font:inherit;text-align:right}
+  .interval .hint{color:var(--faint);font-size:11px;margin-top:6px}
+  .ed-foot{border-top:1px solid var(--line);padding:10px 16px;display:flex;align-items:center;gap:8px;color:var(--faint);font-size:11.5px}
+  .link{color:var(--accent);cursor:pointer;background:none;border:0;padding:0}
+  .empty{color:var(--muted);text-align:center;padding:40px 10px;line-height:1.6}
+  .empty svg{color:var(--faint);margin-bottom:10px}
+  .note{color:var(--faint);font-size:11.5px;margin-top:8px;line-height:1.45}
+
+  /* status bar */
+  .status{display:flex;align-items:center;gap:16px;padding:0 14px;border-top:1px solid var(--line);background:var(--panel);color:var(--faint);font-size:11.5px}
+  .status .ok{color:var(--ok)}
+  .status .kc{font-size:10.5px;padding:0 5px}
+
+  /* toast */
+  .toast{position:absolute;bottom:44px;left:50%;transform:translateX(-50%);background:#2b3140;border:1px solid var(--line2);border-radius:9px;padding:8px 10px 8px 14px;display:flex;gap:14px;align-items:center;box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:40;white-space:nowrap}
+
+  /* macro modal */
+  .mback{position:absolute;inset:0;background:rgba(6,8,12,.6);z-index:50;display:flex;align-items:center;justify-content:center}
+  .modal{width:820px;height:680px;background:var(--panel);border:1px solid var(--line2);border-radius:12px;display:flex;flex-direction:column;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+  .mhead{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
+  .mhead input{background:transparent;border:1px solid transparent;border-radius:6px;font:inherit;font-size:16px;font-weight:600;color:var(--text);padding:4px 6px;width:320px}
+  .mhead input:hover,.mhead input:focus{border-color:var(--line2);outline:none}
+  .mtool{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .cb{display:flex;align-items:center;gap:6px;color:var(--muted);cursor:pointer}
+  .cb .b{width:15px;height:15px;border:1.5px solid var(--line2);border-radius:4px;display:grid;place-items:center;font-size:10px}
+  .cb.on{color:var(--text)} .cb.on .b{background:var(--accent);border-color:var(--accent);color:#08111f}
+  .timeline{margin:12px 16px 0;height:34px;background:var(--bg);border:1px solid var(--line);border-radius:8px;position:relative;overflow:hidden}
+  .timeline .blk{position:absolute;top:7px;height:18px;border-radius:4px;min-width:3px}
+  .timeline .lab{position:absolute;right:8px;top:9px;color:var(--faint);font-size:11px}
+  .steps{flex:1;overflow:auto;margin:10px 16px 0;border:1px solid var(--line);border-radius:9px}
+  .step{display:grid;grid-template-columns:28px 26px 1fr 170px 54px;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line)}
+  .step:last-child{border-bottom:0}
+  .step:hover{background:var(--panel2)}
+  .step.play{background:var(--accent-soft)}
+  .step .i{color:var(--faint);font-size:11px;text-align:right}
+  .step .ico{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;font-size:12px}
+  .step .wait{display:flex;align-items:center;gap:6px;color:var(--faint);font-size:11.5px;justify-content:flex-end}
+  .step .wait .num-in{width:58px}
+  .step .wait .num-in:disabled{opacity:.5}
+  .step .acts{display:flex;gap:2px;justify-content:flex-end;opacity:0}
+  .step:hover .acts{opacity:1}
+  .ib{width:22px;height:22px;border-radius:5px;border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:12px}
+  .ib:hover{background:var(--panel3);color:var(--text)}
+  .addbar{display:flex;gap:6px;padding:10px 16px;flex-wrap:wrap;align-items:center}
+  .addbar .t{color:var(--faint);font-size:11.5px;margin-right:2px}
+  .addbar .btn{padding:5px 9px;font-size:12px}
+  .mfoot{display:flex;gap:8px;align-items:center;padding:12px 16px;border-top:1px solid var(--line)}
+  .recpad{margin:10px 16px 0;border:1.5px dashed rgba(255,93,93,.5);border-radius:9px;padding:14px;text-align:center;color:#ffb3b3;background:rgba(255,93,93,.06);cursor:crosshair}
+  .recpad b{color:#fff}
+  .empty-steps{padding:40px;text-align:center;color:var(--faint)}
+  .kde{font-size:10px;color:var(--faint);border:1px solid var(--line2);border-radius:4px;padding:0 4px;margin-left:4px}
+
+  /* extras below app */
+  .extras{max-width:1320px;margin:18px auto 0;display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+  .tray{--panel:#1a1d24;--line:#2e3340;--text:#e7e9ef;--muted:#99a0b0;--accent:#5b9dff;
+    width:250px;background:#1f232b;color:#e7e9ef;border:1px solid #343a48;border-radius:10px;padding:6px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  .tray .mi{display:flex;gap:8px;align-items:center;padding:6px 9px;border-radius:6px}
+  .tray .mi.h{color:#6b7283;font-size:11px;text-transform:uppercase;letter-spacing:.06em;padding-top:8px}
+  .tray .mi:not(.h):hover{background:#2c3240}
+  .tray .sep{height:1px;background:#343a48;margin:5px 2px}
+  .tray .check{width:14px;color:#5b9dff}
+  .ex-note{flex:1;min-width:300px;color:var(--muted-foreground,#9aa1b2);font-size:12.5px;line-height:1.6}
+  .ex-note h4{margin:0 0 6px;color:var(--foreground,#e6e8ee);font-size:13px}
+  .ex-note ul{margin:0;padding-left:18px}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-note"><b>Mockup v1. Clickable, nothing is real.</b> Click buttons on the drawings, or <b>press keys on your keyboard</b>: with the G910 selected, a key press selects that key; with the Naga selected, the <span class="mono">1 … =</span> row stands in for the 12 side buttons. Open a macro via <i>Side button 4</i> or <i>G1</i>.</div>
+  <div class="app" id="app"></div>
+  <div class="extras">
+    <div class="tray" id="tray"></div>
+    <div class="ex-note">
+      <h4>Tray icon menu (left)</h4>
+      <ul>
+        <li>Switch profile without opening the window.</li>
+        <li><b>Pause remapping</b>: everything goes back to the hardware defaults until resumed. Different from the emergency stop, which also stops running macros and releases the devices.</li>
+        <li>Colors: <span style="color:#f2b04a">amber</span> = changed from default, <span style="color:#5b9dff">blue</span> = selected.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ======================= data ======================= */
+const ICON = {
+  mouse:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg>',
+  kbd:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>',
+  pad:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 7h10a5 5 0 0 1 4.8 6.4l-1 3.4a2.5 2.5 0 0 1-4.3.9L14.5 15h-5l-2 2.7a2.5 2.5 0 0 1-4.3-.9l-1-3.4A5 5 0 0 1 7 7z"/><path d="M8 10v3M6.5 11.5h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/></svg>',
+  logo:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M15 7h4m0 0-2-2m2 2-2 2M9 17H5m0 0 2-2m-2 2 2 2"/></svg>',
+  // action tiles
+  t_default:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v4h4"/></svg>',
+  t_key:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9 10h6M9 14h4"/></svg>',
+  t_mouse:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7M6 10h12"/></svg>',
+  t_pad:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="7" r="2.2"/><circle cx="12" cy="17" r="2.2"/><circle cx="7" cy="12" r="2.2"/><circle cx="17" cy="12" r="2.2"/></svg>',
+  t_macro:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h10M4 12h7M4 18h10"/><path d="m16 10 5 3-5 3z"/></svg>',
+  t_dpi:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 18h3M10 18V9M14 18V5M18 18v-6"/></svg>',
+  t_profile:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>',
+  t_disabled:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8"/><path d="m6.5 6.5 11 11"/></svg>',
+  target:'<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg>',
+};
+
+const DEVICES = {
+  naga:   {name:'Razer Naga Trinity', icon:'mouse', conn:'USB', id:'1532:0067', dpi:true},
+  g910:   {name:'Logitech G910',      icon:'kbd',   conn:'USB', id:'046d:c335'},
+  xbox:   {name:'Xbox Wireless Controller', icon:'pad', conn:'Xbox Wireless Adapter', id:'045e:02fe'},
+  generic:{name:'Logitech Wireless Mouse',  icon:'mouse', conn:'USB receiver', id:'046d:4091', generic:true},
+};
+
+/* --- Naga top view --- */
+const NAGA_TOP = [
+  {id:'left', name:'Left button', def:'Left click', shape:'path', d:'M316 44 C 262 48 238 108 234 196 L 302 196 L 302 44 Z', a:[262,128], l:[196,110], s:'l'},
+  {id:'right',name:'Right button',def:'Right click',shape:'path', d:'M324 44 C 378 48 402 108 406 196 L 338 196 L 338 44 Z', a:[380,150], l:[448,206], s:'r'},
+  {id:'wup',  name:'Wheel up',    def:'Scroll up',   shape:'rect', x:306,y:66,w:28,h:24, a:[334,78],  l:[448,64],  s:'r'},
+  {id:'wclick',name:'Wheel click',def:'Middle click',shape:'rect', x:306,y:92,w:28,h:32, a:[334,108], l:[448,110], s:'r'},
+  {id:'wdown',name:'Wheel down',  def:'Scroll down', shape:'rect', x:306,y:126,w:28,h:24, a:[334,138], l:[448,156], s:'r'},
+  {id:'dpiup',name:'DPI up (front)',def:'Next DPI stage', shape:'rect', x:309,y:160,w:22,h:14, a:[309,167], l:[196,166], s:'l'},
+  {id:'dpidn',name:'DPI down (back)',def:'Previous DPI stage', shape:'rect', x:309,y:180,w:22,h:14, a:[309,187], l:[196,212], s:'l'},
+];
+const SIDE_KEYS = ['1','2','3','4','5','6','7','8','9','0','-','='];
+const SIDE_CODES = ['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8','Digit9','Digit0','Minus','Equal'];
+
+/* --- Xbox --- */
+const XBOX = [
+  {id:'LT',name:'Left trigger',def:'LT',shape:'rect',x:165,y:56,w:64,h:26,rx:10,a:[197,69],l:[150,46],s:'l'},
+  {id:'RT',name:'Right trigger',def:'RT',shape:'rect',x:411,y:56,w:64,h:26,rx:10,a:[443,69],l:[490,46],s:'r'},
+  {id:'LB',name:'Left bumper',def:'LB',shape:'path',d:'M150 118 C 165 98 205 86 250 88 L 252 104 C 210 102 178 110 162 124 Z',a:[200,98],l:[150,84],s:'l'},
+  {id:'RB',name:'Right bumper',def:'RB',shape:'path',d:'M490 118 C 475 98 435 86 390 88 L 388 104 C 430 102 462 110 478 124 Z',a:[440,98],l:[490,84],s:'r'},
+  {id:'VIEW',name:'View',def:'View',shape:'circle',cx:282,cy:182,r:10,a:[275,176],l:[150,124],s:'l'},
+  {id:'MENU',name:'Menu',def:'Menu',shape:'circle',cx:358,cy:182,r:10,a:[365,176],l:[490,122],s:'r'},
+  {id:'XBOX',name:'Xbox button',def:'Xbox',shape:'circle',cx:320,cy:140,r:17,a:[320,123],l:[320,18],s:'c'},
+  {id:'LS',name:'Left stick (click)',def:'Left stick click',shape:'circle',cx:205,cy:185,r:30,a:[175,185],l:[150,172],s:'l'},
+  {id:'RS',name:'Right stick (click)',def:'Right stick click',shape:'circle',cx:385,cy:265,r:30,a:[415,265],l:[490,292],s:'r'},
+  {id:'Y',name:'Y',def:'Y',shape:'circle',cx:450,cy:155,r:15,a:[465,155],l:[490,154],s:'r'},
+  {id:'B',name:'B',def:'B',shape:'circle',cx:480,cy:185,r:15,a:[495,185],l:[514,188],s:'r'},
+  {id:'A',name:'A',def:'A',shape:'circle',cx:450,cy:215,r:15,a:[465,215],l:[490,224],s:'r'},
+  {id:'X',name:'X',def:'X',shape:'circle',cx:420,cy:185,r:15,a:[420,200],l:[490,258],s:'r'},
+  {id:'DU',name:'D-pad up',def:'D-pad up',shape:'rect',x:251,y:238,w:18,h:20,a:[251,246],l:[150,222],s:'l'},
+  {id:'DL',name:'D-pad left',def:'D-pad left',shape:'rect',x:233,y:256,w:20,h:18,a:[233,265],l:[150,256],s:'l'},
+  {id:'DR',name:'D-pad right',def:'D-pad right',shape:'rect',x:269,y:256,w:20,h:18,a:[285,272],l:[150,290],s:'l'},
+  {id:'DD',name:'D-pad down',def:'D-pad down',shape:'rect',x:251,y:274,w:18,h:20,a:[258,292],l:[150,324],s:'l'},
+];
+const XBOX_BODY = 'M200 110 C 240 95 400 95 440 110 C 500 120 540 150 560 230 C 580 310 590 380 540 395 C 500 405 470 360 440 320 C 420 300 220 300 200 320 C 170 360 140 405 100 395 C 50 380 60 310 80 230 C 100 150 140 120 200 110 Z';
+
+/* --- G910 (schematic, AZERTY fr) --- */
+const U = 40, MX = 1.4;
+const KEYS = [];
+function k(code,label,x,y,w=1,h=1,extra={}){KEYS.push({code,label,x,y,w,h,...extra})}
+function rowKeys(y,x0,list){let x=x0;for(const it of list){if(it[0]===null){x+=it[1];continue}const [c,l,w=1]=it;k(c,l,x,y,w);x+=w}}
+// macro / G keys
+['M1','M2','M3','MR'].forEach((m,i)=>k(m,m,MX+i*1.05,0,1,.85,{g:true}));
+['G6','G7','G8','G9'].forEach((m,i)=>k(m,m,MX+5+i*1.05,0,1,.85,{g:true}));
+['G1','G2','G3','G4','G5'].forEach((m,i)=>k(m,m,0,2.4+i,1,1,{g:true}));
+rowKeys(1.2,MX,[['Escape','Échap'],[null,1],['F1','F1'],['F2','F2'],['F3','F3'],['F4','F4'],[null,.5],['F5','F5'],['F6','F6'],['F7','F7'],['F8','F8'],[null,.5],['F9','F9'],['F10','F10'],['F11','F11'],['F12','F12']]);
+rowKeys(2.4,MX,[['Backquote','²'],['Digit1','&'],['Digit2','é'],['Digit3','"'],['Digit4',"'"],['Digit5','('],['Digit6','-'],['Digit7','è'],['Digit8','_'],['Digit9','ç'],['Digit0','à'],['Minus',')'],['Equal','='],['Backspace','⌫',2]]);
+rowKeys(3.4,MX,[['Tab','Tab',1.5],['KeyQ','A'],['KeyW','Z'],['KeyE','E'],['KeyR','R'],['KeyT','T'],['KeyY','Y'],['KeyU','U'],['KeyI','I'],['KeyO','O'],['KeyP','P'],['BracketLeft','^'],['BracketRight','$']]);
+rowKeys(4.4,MX,[['CapsLock','Verr. Maj',1.75],['KeyA','Q'],['KeyS','S'],['KeyD','D'],['KeyF','F'],['KeyG','G'],['KeyH','H'],['KeyJ','J'],['KeyK','K'],['KeyL','L'],['Semicolon','M'],['Quote','ù'],['Backslash','*']]);
+rowKeys(5.4,MX,[['ShiftLeft','Maj',1.25],['IntlBackslash','<'],['KeyZ','W'],['KeyX','X'],['KeyC','C'],['KeyV','V'],['KeyB','B'],['KeyN','N'],['KeyM',','],['Comma',';'],['Period',':'],['Slash','!'],['ShiftRight','Maj',2.75]]);
+rowKeys(6.4,MX,[['ControlLeft','Ctrl',1.25],['MetaLeft','Super',1.25],['AltLeft','Alt',1.25],['Space','',6.25],['AltRight','Alt Gr',1.25],['MetaRight','Super',1.25],['ContextMenu','Menu',1.25],['ControlRight','Ctrl',1.25]]);
+KEYS.push({code:'Enter',label:'Entrée',enter:true,x:MX+13.5,y:3.4,w:1.5,h:2});
+const NX = MX+15.4, PX = NX+3.4;
+rowKeys(1.2,NX,[['PrintScreen','Impr'],['ScrollLock','Arrêt'],['Pause','Pause']]);
+rowKeys(2.4,NX,[['Insert','Inser'],['Home','↖'],['PageUp','Pg↑']]);
+rowKeys(3.4,NX,[['Delete','Suppr'],['End','Fin'],['PageDown','Pg↓']]);
+k('ArrowUp','↑',NX+1,5.4);
+rowKeys(6.4,NX,[['ArrowLeft','←'],['ArrowDown','↓'],['ArrowRight','→']]);
+rowKeys(2.4,PX,[['NumLock','Num'],['NumpadDivide','/'],['NumpadMultiply','*'],['NumpadSubtract','-']]);
+rowKeys(3.4,PX,[['Numpad7','7'],['Numpad8','8'],['Numpad9','9']]); k('NumpadAdd','+',PX+3,3.4,1,2);
+rowKeys(4.4,PX,[['Numpad4','4'],['Numpad5','5'],['Numpad6','6']]);
+rowKeys(5.4,PX,[['Numpad1','1'],['Numpad2','2'],['Numpad3','3']]); k('NumpadEnter','Entrée',PX+3,5.4,1,2);
+k('Numpad0','0',PX,6.4,2); k('NumpadDecimal','.',PX+2,6.4);
+const KEYMAP = Object.fromEntries(KEYS.map(x=>[x.code,x]));
+
+const GENERIC = [
+  {id:'b1',name:'Left button',def:'Left click'},{id:'b2',name:'Right button',def:'Right click'},
+  {id:'b3',name:'Wheel click',def:'Middle click'},{id:'b4',name:'Side button (back)',def:'Back'},
+  {id:'b5',name:'Side button (forward)',def:'Forward'},{id:'wu',name:'Wheel up',def:'Scroll up'},{id:'wd',name:'Wheel down',def:'Scroll down'},
+];
+
+const MOUSE_OUT = ['Left click','Right click','Middle click','Back','Forward','Scroll up','Scroll down','Scroll left','Scroll right'];
+const PAD_OUT = ['A','B','X','Y','LB','RB','LT','RT','View','Menu','Xbox','Left stick click','Right stick click','D-pad up','D-pad down','D-pad left','D-pad right'];
+const DPI_OUT = ['Next DPI stage','Previous DPI stage','DPI stage 1','DPI stage 2','DPI stage 3','DPI stage 4','DPI stage 5'];
+
+const ACTIONS = [
+  ['default','Default'],['key','Key'],['mouse','Mouse'],['pad','Controller'],
+  ['macro','Macro'],['dpi','DPI'],['profile','Profile'],['disabled','Disable'],
+];
+const BEH = {
+  normal:{n:'Normal', d:'Works like a normal button.'},
+  toggle:{n:'Toggle', d:'Press once to hold it down, press again to release.'},
+  turbo: {n:'Repeat while held', d:'Repeats as long as you hold the button.'},
+  tturbo:{n:'Toggle repeat', d:'Press once to start repeating, press again to stop.'},
+};
+const BEH_MACRO = {
+  normal:{n:'Play once', d:'Plays the macro one time.'},
+  turbo: {n:'Loop while held', d:'Replays the macro as long as you hold the button.'},
+  tturbo:{n:'Loop until pressed again', d:'Press once to start looping, press again to stop.'},
+};
+
+/* ======================= state ======================= */
+const iv0 = ()=>({mode:'fixed',ms:100,min:90,max:110});
+const E = (t,v,b='normal',iv)=>({a:{t,v},b,iv:iv||iv0()});
+let S = {
+  profile:'Default', profiles:['Default','Ember Knights','Desktop'], remap:true,
+  device:'naga', nagaView:'top', nagaTab:'buttons', panel:12, sel:null,
+  maps:{
+    'Default':{
+      naga:{ s4:E('macro','m1','tturbo'), s7:E('key','F5','toggle'), s12:E('profile','Next profile'), s1:E('key','Ctrl+C'), s2:E('key','Ctrl+V'), wclick:E('mouse','Back') },
+      g910:{ G1:E('macro','m2'), G2:E('key','Ctrl+Shift+T'), M1:E('profile','Default'), M2:E('profile','Ember Knights'), M3:E('profile','Desktop'), CapsLock:E('disabled') },
+      xbox:{ A:E('pad','A','turbo'), RB:E('pad','RB','tturbo',{mode:'random',ms:100,min:90,max:110}) },
+      generic:{ b4:E('key','Alt+←'), b5:E('key','Alt+→') },
+    },
+    'Ember Knights':{ naga:{}, g910:{}, xbox:{ X:E('pad','X','turbo',{mode:'fixed',ms:80,min:90,max:110}) }, generic:{} },
+    'Desktop':{ naga:{}, g910:{}, xbox:{}, generic:{} },
+  },
+  macros:{
+    m1:{id:'m1',name:'Interact + dodge',delay:'recorded',fixed:50,steps:[
+      {t:'kd',v:'E',w:32},{t:'ku',v:'E',w:48},{t:'kd',v:'Space',w:28},{t:'ku',v:'Space',w:120},{t:'mb',v:'Left click',w:40}]},
+    m2:{id:'m2',name:'Build order',delay:'fixed',fixed:60,steps:[
+      {t:'tap',v:'B',w:60},{t:'tap',v:'E',w:60},{t:'abs',v:'1240, 610',w:60},{t:'mb',v:'Left click',w:60},{t:'rel',v:'+120, −40',w:60},{t:'wheel',v:'Down ×3',w:60},{t:'tap',v:'Escape',w:0}]},
+  },
+  dpi:{stages:[800,1600,3200,6400,12000],active:1},
+  menu:false, capture:false, toast:null,
+  macroOpen:null, rec:false, recMove:false, recClickPos:true,
+};
+let hist = [];
+function snapshot(){hist.push(JSON.stringify({maps:S.maps,macros:S.macros,dpi:S.dpi,profiles:S.profiles}));if(hist.length>50)hist.shift()}
+function undo(){const h=hist.pop();if(!h)return;Object.assign(S,JSON.parse(h));S.toast={msg:'Undone'};render()}
+
+const cur = ()=>S.maps[S.profile][S.device] || (S.maps[S.profile][S.device]={});
+function entry(dev,id){return (S.maps[S.profile][dev]||{})[id] || {a:{t:'default'},b:'normal',iv:iv0(),_def:true}}
+function isMapped(dev,id){const e=entry(dev,id);return !e._def && e.a.t!=='default' || (!e._def && e.b!=='normal')}
+function nameOf(dev,id){
+  if(dev==='naga'){const t=NAGA_TOP.find(x=>x.id===id);if(t)return t.name;const m=id.match(/^s(\d+)$/);if(m)return 'Side button '+m[1];const p=id.match(/^p(\d+)_(\d+)$/);if(p)return 'Side button '+p[2];}
+  if(dev==='xbox')return XBOX.find(x=>x.id===id)?.name||id;
+  if(dev==='g910'){const kk=KEYMAP[id];if(!kk)return id;return kk.g?kk.label+' key':'Key '+(kk.label||'Space')}
+  if(dev==='generic')return GENERIC.find(x=>x.id===id)?.name||id;
+  return id;
+}
+function defOf(dev,id){
+  if(dev==='naga'){const t=NAGA_TOP.find(x=>x.id===id);if(t)return t.def;const m=id.match(/^s(\d+)$/);if(m)return 'Key '+SIDE_KEYS[m[1]-1];const p=id.match(/^p\d+_(\d+)$/);if(p)return 'Key '+p[1];}
+  if(dev==='xbox')return XBOX.find(x=>x.id===id)?.def;
+  if(dev==='g910'){const kk=KEYMAP[id];if(kk?.g)return 'Nothing';return kk?(kk.label||'Space'):id}
+  if(dev==='generic')return GENERIC.find(x=>x.id===id)?.def;
+}
+function actLabel(dev,id){
+  const e=entry(dev,id),a=e.a;
+  switch(a.t){
+    case 'default':return defOf(dev,id);
+    case 'key':return a.v||'(no key yet)';
+    case 'mouse':return a.v;case 'pad':return 'Pad '+a.v;
+    case 'macro':return '▶ '+(S.macros[a.v]?.name||'Macro');
+    case 'dpi':return a.v;case 'profile':return (a.v==='Next profile'||a.v==='Previous profile')?a.v:'Profile: '+a.v;
+    case 'disabled':return 'Disabled';
+  }
+}
+function behBadge(dev,id){
+  const e=entry(dev,id);if(e.b==='normal')return '';
+  const ivs = e.iv.mode==='fixed'?e.iv.ms+' ms':e.iv.min+'–'+e.iv.max+' ms';
+  const map={toggle:'Toggle',turbo:'↻ '+ivs,tturbo:'⟳ '+ivs};
+  return `<span class="badge">${map[e.b]}</span>`;
+}
+function countMapped(dev){const m=S.maps[S.profile][dev]||{};return Object.keys(m).filter(id=>isMapped(dev,id)).length}
+
+function setEntry(mut,msg){
+  snapshot();
+  const m=cur();const e=JSON.parse(JSON.stringify(entry(S.device,S.sel)));delete e._def;
+  mut(e);
+  if(e.a.t==='default'&&e.b==='normal') delete m[S.sel]; else m[S.sel]=e;
+  toast(msg||`${nameOf(S.device,S.sel)} → ${actLabel(S.device,S.sel)}`);
+}
+let toastTimer;
+function toast(msg){S.toast={msg,undo:true};clearTimeout(toastTimer);toastTimer=setTimeout(()=>{S.toast=null;render()},4000);render()}
+
+/* ======================= render ======================= */
+const app=document.getElementById('app');
+function render(){
+  app.innerHTML = topbar()+`<div class="main">${side()}${center()}${editor()}</div>`+statusbar()+
+    (S.menu?profileMenu():'')+(S.toast?`<div class="toast"><span>${S.toast.msg}${S.toast.undo?` <span style="color:#6b7283">· saved to “${S.profile}”</span>`:''}</span>${S.toast.undo?'<button class="link" data-act="undo">Undo</button>':''}</div>`:'')+
+    (S.macroOpen?macroModal():'');
+  document.getElementById('tray').innerHTML = trayMenu();
+}
+function topbar(){
+  return `<div class="top">
+    <div class="brand">${ICON.logo}Input Configurator</div>
+    <button class="profile-btn" data-act="menu"><span class="lbl">Profile</span><b>${S.profile}</b><span style="color:#687082">▾</span></button>
+    <div class="spacer"></div>
+    <div class="switch ${S.remap?'on':''}" data-act="remap"><div class="track"></div>${S.remap?'Remapping on':'Remapping paused'}</div>
+    <button class="ghost" data-act="undo" ${hist.length?'':'disabled'} title="Undo">↶ Undo</button>
+  </div>`;
+}
+function profileMenu(){
+  return `<div class="menu">${S.profiles.map(p=>`<div class="mi" data-act="profile" data-v="${p}"><span class="check">${p===S.profile?'✓':''}</span>${p}</div>`).join('')}
+    <div class="sep"></div><div class="mi" data-act="newprofile"><span class="check">+</span>New profile…</div>
+    <div class="mi" data-act="dupprofile"><span class="check">⧉</span>Duplicate “${S.profile}”</div>
+    <div class="mi"><span class="check">✎</span>Rename / delete…</div></div>`;
+}
+function side(){
+  return `<div class="side"><div class="h">Devices</div>
+    ${Object.entries(DEVICES).map(([id,d])=>{const n=countMapped(id);return `<div class="dev ${S.device===id?'sel':''}" data-act="device" data-v="${id}">
+      <div class="ic">${ICON[d.icon]}</div><div><div class="nm">${d.name}</div>
+      <div class="sub">${d.generic?'Generic device':d.conn}${n?` · <span class="n">${n} changed</span>`:''}</div></div></div>`}).join('')}
+    <div class="foot">Plug a device in and it shows up here. Devices without a drawing still work: press their buttons to configure them.</div></div>`;
+}
+function center(){
+  const d=DEVICES[S.device];
+  let tabs='';
+  if(S.device==='naga'){
+    tabs = `<div class="seg"><button class="${S.nagaTab==='buttons'?'on':''}" data-act="nagatab" data-v="buttons">Buttons</button><button class="${S.nagaTab==='dpi'?'on':''}" data-act="nagatab" data-v="dpi">DPI</button></div>`;
+  }
+  let viewTabs='';
+  if(S.device==='naga'&&S.nagaTab==='buttons') viewTabs=`<div class="seg"><button class="${S.nagaView==='top'?'on':''}" data-act="nagaview" data-v="top">Top</button><button class="${S.nagaView==='side'?'on':''}" data-act="nagaview" data-v="side">Side panel</button></div>`;
+  const listen = (S.device==='naga'&&S.nagaTab==='dpi')?'':`<div class="listen"><span class="dot"></span>Press any button on your ${d.name.split(' ').slice(-1)[0]==='Controller'?'controller':d.name} to select it
+    <span class="hint">${S.device==='naga'?'mockup: your 1 … = keys = side buttons':S.device==='g910'?'mockup: press any key':S.device==='xbox'?'mockup: click the drawing':'mockup: click a button below'}</span></div>`;
+  return `<div class="center"><div class="chead"><div><h2>${d.name}</h2><div class="meta">${d.conn} · <span class="mono">${d.id}</span> · <span style="color:#4fd18b">connected</span></div></div>
+    <div class="spacer"></div>${viewTabs}${tabs}</div>${listen}<div class="stage">${stage()}</div></div>`;
+}
+function stage(){
+  if(S.device==='naga'){ if(S.nagaTab==='dpi')return dpiView(); return S.nagaView==='top'?drawing(NAGA_TOP,nagaBody()):sidePanel(); }
+  if(S.device==='xbox')return drawing(XBOX,`<path class="body" d="${XBOX_BODY}"/><rect x="251" y="256" width="18" height="18" fill="#262b35"/>`);
+  if(S.device==='g910')return keyboard();
+  return generic();
+}
+function nagaBody(){
+  return `<path class="body" d="M320 40 C 392 40 412 110 414 180 C 418 280 402 402 320 412 C 238 402 222 280 226 180 C 228 110 248 40 320 40 Z"/>
+    <rect x="306" y="66" width="28" height="84" rx="12" fill="#15181e"/>
+    <text x="320" y="436" text-anchor="middle" fill="#687082" font-size="12">Top view</text>`;
+}
+function shapeSVG(h,cls){
+  const a=`class="hs ${cls}" data-act="sel" data-v="${h.id}"`;
+  if(h.shape==='path')return `<path ${a} d="${h.d}"/>`;
+  if(h.shape==='circle')return `<circle ${a} cx="${h.cx}" cy="${h.cy}" r="${h.r}"/>`;
+  return `<rect ${a} x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="${h.rx||5}"/>`;
+}
+function drawing(list,bodySvg){
+  const dev=S.device;
+  let lines='',shapes='',cos='';
+  for(const h of list){
+    const m=isMapped(dev,h.id), s=S.sel===h.id, cls=(m?'mapped ':'')+(s?'sel':'');
+    shapes+=shapeSVG(h,cls);
+    const lx=h.l[0]+(h.s==='l'?2:h.s==='r'?-2:0), ly=h.s==='c'?h.l[1]+12:h.l[1];
+    lines+=`<polyline class="lead ${cls}" points="${lx},${ly} ${h.a[0]},${h.a[1]}"/><circle class="adot" cx="${h.a[0]}" cy="${h.a[1]}" r="2"/>`;
+    cos+=`<div class="co ${h.s==='r'?'r':h.s==='c'?'c':''} ${cls}" data-act="sel" data-v="${h.id}" style="left:${h.l[0]/6.4}%;top:${h.l[1]/4.4}%"><div class="k">${h.name}</div><div class="v">${actLabel(dev,h.id)}${behBadge(dev,h.id)}</div></div>`;
+  }
+  return `<div class="draw"><svg viewBox="0 0 640 440">${bodySvg}${lines}${shapes}</svg>${cos}</div>`;
+}
+function sidePanel(){
+  const dev='naga';
+  let inner='';
+  const tile=(id,num,style='')=>{const m=isMapped(dev,id),s=S.sel===id;return `<div class="tile ${m?'mapped':''} ${s?'sel':''}" data-act="sel" data-v="${id}" data-flash="${id}" style="${style}"><div class="num">${num}</div><div class="val">${actLabel(dev,id)}</div>${behBadge(dev,id)?`<div>${behBadge(dev,id).replace('margin-left:4px','')}</div>`:''}</div>`};
+  if(S.panel===12){inner=`<div class="grid12">${SIDE_KEYS.map((_,i)=>tile('s'+(i+1),i+1)).join('')}</div>`}
+  else if(S.panel===7){
+    inner=Array.from({length:7},(_,i)=>{let x=150,y=180;if(i<6){const ang=-Math.PI/2+i*Math.PI/3;x=150+Math.cos(ang)*120;y=180+Math.sin(ang)*120}return tile('p7_'+(i+1),i+1,`position:absolute;left:${x}px;top:${y}px;width:84px;height:72px`)}).join('');
+  } else {inner=[0,1].map(i=>tile('p2_'+(i+1),i+1,`position:absolute;left:100px;top:${100+i*130}px;width:180px;height:110px`)).join('')}
+  return `<div class="sp-wrap"><div class="sp-opts"><div class="t">Side panel</div>
+    ${[2,7,12].map(n=>`<button class="chip ${S.panel===n?'on':''}" data-act="panel" data-v="${n}">${n} buttons${n===12?'<small>● detected</small>':''}</button>`).join('')}
+    <div class="note">Each panel keeps its own mappings.</div></div>
+    <div class="panel" style="${S.panel===12?'':'display:block'}">${inner}</div></div>`;
+}
+function keyboard(){
+  let svg='';
+  for(const kk of KEYS){
+    const m=isMapped('g910',kk.code), s=S.sel===kk.code;
+    const cls=`key ${kk.g?'g':''} ${m?'mapped':''} ${s?'sel':''}`;
+    const x=kk.x*U+2,y=kk.y*U+2,w=kk.w*U-4,h=kk.h*U-4;
+    let shape;
+    if(kk.enter){const X=(v)=>(v)*U,Y=(v)=>v*U;const x0=X(kk.x)+2,x1=X(kk.x+1.5)-2,xm=X(kk.x+.25)+2,y0=Y(3.4)+2,ym=Y(4.4)+2,y1=Y(5.4)-2;
+      shape=`<polygon points="${x0},${y0} ${x1},${y0} ${x1},${y1} ${xm},${y1} ${xm},${ym} ${x0},${ym}"/>`}
+    else shape=`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5"/>`;
+    let txt=`<text x="${x+6}" y="${y+14}">${kk.label}</text>`;
+    if(m){let l=actLabel('g910',kk.code);const max=Math.floor(w/5.6);if(l.length>max)l=l.slice(0,max-1)+'…';txt+=`<text class="m" x="${x+5}" y="${y+h-6}">${l}</text>`}
+    svg+=`<g class="${cls}" data-act="sel" data-v="${kk.code}" data-flash="${kk.code}">${shape}${txt}</g>`;
+  }
+  return `<div class="kbd"><svg viewBox="-4 -4 ${(PX+4)*U+8} ${7.4*U+8}">${svg}</svg>
+    <div class="kbd-legend"><span><span class="sw" style="background:#2a2534;border:1px solid #56497a"></span>G / M keys (unlocked by the app)</span><span><span class="sw" style="background:#3a3222;border:1px solid #f2b04a"></span>Changed</span><span>Labels follow your layout (fr)</span></div>${changedList('g910')}</div>`;
+}
+function changedList(dev){const ids=Object.keys(S.maps[S.profile][dev]||{}).filter(id=>isMapped(dev,id));if(!ids.length)return '';
+  return `<div class="changed">${ids.map(id=>`<div class="cchip ${S.sel===id?'sel':''}" data-act="sel" data-v="${id}"><b>${(KEYMAP[id]?.label)||id}</b><span>→ ${actLabel(dev,id)}</span>${behBadge(dev,id)}</div>`).join('')}</div>`}
+function generic(){
+  return `<div class="generic"><div class="big">${ICON.target}<b>No drawing for this device yet</b>Press any button on it, or pick one below.</div>
+    <div class="glist">${GENERIC.map(g=>{const m=isMapped('generic',g.id),s=S.sel===g.id;return `<div class="gitem ${m?'mapped':''} ${s?'sel':''}" data-act="sel" data-v="${g.id}"><div class="k">${g.name}</div><div class="v">${actLabel('generic',g.id)}${behBadge('generic',g.id)}</div></div>`}).join('')}</div></div>`;
+}
+function dpiView(){
+  return `<div class="dpi"><div style="color:#99a0b0;margin-bottom:10px">DPI stages. The DPI buttons cycle through the enabled stages. <b style="color:#e7e9ef">Active stage</b> is what the mouse uses right now.</div>
+  ${S.dpi.stages.map((v,i)=>`<div class="row ${S.dpi.active===i?'act':''}"><div class="radio ${S.dpi.active===i?'on':''}" data-act="dpiactive" data-v="${i}"><span class="o"></span>Stage ${i+1}</div>
+    <input type="range" min="100" max="20000" step="100" value="${v}" data-dpi="${i}"><div class="mono" style="text-align:right">${v} DPI</div></div>`).join('')}</div>`;
+}
+
+/* --- editor --- */
+function editor(){
+  if(!S.sel) return `<div class="ed"><div class="ed-scroll"><div class="empty">${ICON.target}<br><b style="color:#e7e9ef">Pick a button</b><br>Click it on the drawing,<br>or just press it on the device.</div></div>
+    <div class="ed-foot">Changes apply instantly · Profile “${S.profile}”</div></div>`;
+  const dev=S.device,id=S.sel,e=entry(dev,id),t=e.a.t;
+  const tiles=ACTIONS.filter(([k])=>k!=='dpi'||DEVICES[dev].dpi||t==='dpi').map(([k,l])=>`<div class="atile ${t===k?'on':''}" data-act="atype" data-v="${k}">${ICON['t_'+k]}${l}</div>`).join('');
+  let detail='';
+  if(t==='default') detail=`<div class="note">Does what it does out of the box: <b style="color:#e7e9ef">${defOf(dev,id)}</b>.</div>`;
+  if(t==='key') detail=`<div class="field"><label>Key or shortcut</label><button class="keycap ${S.capture?'cap':''}" data-act="capture">${S.capture?'Press a key or shortcut…':keycaps(e.a.v)}</button>
+     <div class="note">Click, then press what you want this button to send. Shortcuts like <span class="kc">Ctrl</span><span class="plus"> + </span><span class="kc">C</span> work.</div></div>`;
+  if(t==='mouse') detail=selField('Mouse action',MOUSE_OUT,e.a.v);
+  if(t==='pad') detail=selField('Controller button (virtual Xbox controller)',PAD_OUT,e.a.v);
+  if(t==='dpi') detail=selField('DPI action',DPI_OUT,e.a.v);
+  if(t==='profile') detail=selField('Switch to',['Next profile','Previous profile',...S.profiles],e.a.v);
+  if(t==='disabled') detail=`<div class="note">This button won't do anything.</div>`;
+  if(t==='macro'){
+    const opts=Object.values(S.macros).map(m=>`<option value="${m.id}" ${m.id===e.a.v?'selected':''}>${m.name}</option>`).join('');
+    detail=`<div class="field"><label>Macro</label><div class="row2"><select class="sel-in" data-chg="macrosel">${opts}</select><button class="btn" data-act="editmacro">Edit…</button></div>
+      <button class="link" style="margin-top:8px" data-act="newmacro">+ New macro</button></div>`;
+  }
+  const noBeh = ['default','disabled','profile','dpi'].includes(t);
+  const defs = t==='macro'?BEH_MACRO:BEH;
+  const beh = Object.entries(defs).map(([k,v])=>`<div class="bcard ${e.b===k||(t==='macro'&&e.b==='toggle'&&k==='tturbo')?'on':''} ${noBeh&&k!=='normal'?'dis':''}" data-act="${noBeh&&k!=='normal'?'':'beh'}" data-v="${k}">
+     <div><div class="n">${v.n}</div><div class="d">${v.d}</div></div>${timeline(k)}</div>`).join('');
+  const rep = (e.b==='turbo'||e.b==='tturbo')&&!noBeh;
+  const ivx = e.iv;
+  const intervalUI = rep?`<div class="interval"><div style="color:#99a0b0;font-size:12px;margin-bottom:4px">${t==='macro'?'Pause between loops':'Repeat every'}</div>
+     <div class="radio ${ivx.mode==='fixed'?'on':''}" data-act="ivmode" data-v="fixed"><span class="o"></span><input class="num-in" type="number" min="10" step="10" value="${ivx.ms}" data-iv="ms"> ms</div>
+     <div class="radio ${ivx.mode==='random'?'on':''}" data-act="ivmode" data-v="random"><span class="o"></span>Random between <input class="num-in" type="number" min="10" step="5" value="${ivx.min}" data-iv="min"> and <input class="num-in" type="number" min="10" step="5" value="${ivx.max}" data-iv="max"> ms</div>
+     <div class="hint">${ivx.mode==='fixed'?'≈ '+(1000/ivx.ms).toFixed(1).replace('.0','')+' times per second':'A new random delay is picked for every repeat.'}</div></div>`:'';
+  return `<div class="ed"><div class="ed-scroll">
+    <div style="display:flex;align-items:flex-start;gap:8px"><div style="flex:1"><h3>${nameOf(dev,id)}</h3><div class="meta">Default: ${defOf(dev,id)}</div></div>
+      ${isMapped(dev,id)?'<button class="link" data-act="reset">Reset</button>':''}</div>
+    <div class="sec"><div class="t">What it does</div><div class="tiles">${tiles}</div>${detail}</div>
+    <div class="sec"><div class="t">How it triggers</div><div class="beh">${beh}</div>${noBeh?'<div class="note">Only “Normal” makes sense for this action.</div>':''}${intervalUI}</div>
+  </div><div class="ed-foot">Changes apply instantly · Profile “${S.profile}”</div></div>`;
+}
+function selField(label,opts,v){return `<div class="field"><label>${label}</label><select class="sel-in" data-chg="aval">${opts.map(o=>`<option ${o===v?'selected':''}>${o}</option>`).join('')}</select></div>`}
+function keycaps(v){if(!v)return '<span style="color:#687082">Click to set</span>';return v.split('+').map(p=>`<span class="kc">${p}</span>`).join('<span class="plus"> + </span>')}
+function timeline(k){
+  // y: input row at 12, output row at 28; press=1 (high)
+  const pulses=(xs,y)=>{let d=`M4 ${y}`;for(const [a,b] of xs){d+=` L${a} ${y} L${a} ${y-6} L${b} ${y-6} L${b} ${y}`}return d+` L108 ${y}`};
+  const rep=(a,b)=>{const r=[];for(let x=a;x<b-4;x+=9)r.push([x,x+4]);return r};
+  let inp,out;
+  if(k==='normal'){inp=[[24,80]];out=[[24,80]]}
+  if(k==='toggle'){inp=[[16,26],[74,84]];out=[[16,74]]}
+  if(k==='turbo'){inp=[[24,80]];out=rep(24,84)}
+  if(k==='tturbo'){inp=[[16,26],[74,84]];out=rep(16,78)}
+  return `<svg class="tl" width="112" height="34" viewBox="0 0 112 34"><path class="in" d="${pulses(inp,13)}"/><path class="out" d="${pulses(out,30)}"/></svg>`;
+}
+
+/* --- macro modal --- */
+const SI={mouse:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg>',key:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h10"/></svg>',pos:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>',wait:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>'};
+const STEP_STYLE={kd:['↓','#2a3a5a','Press'],ku:['↑','#2a3a5a','Release'],tap:[SI.key,'#2a3a5a','Tap'],mb:[SI.mouse,'#3a2a4a',''],mbd:[SI.mouse,'#3a2a4a','Press'],mbu:[SI.mouse,'#3a2a4a','Release'],wheel:['⇕','#3a2a4a','Wheel'],rel:['↗','#23413a','Move mouse by'],abs:[SI.pos,'#23413a','Move cursor to'],wait:[SI.wait,'#3a3528','Wait']};
+function stepText(s){const st=STEP_STYLE[s.t];
+  if(s.t==='kd'||s.t==='ku'||s.t==='tap')return `${st[2]} ${keycaps(s.v)}`;
+  if(s.t==='mb')return `${s.v}${s.pos?` <span style="color:#687082">at ${s.pos}</span>`:''}`;
+  if(s.t==='mbd'||s.t==='mbu')return `${st[2]} ${s.v}${s.pos?` <span style="color:#687082">at ${s.pos}</span>`:''}`;
+  if(s.t==='abs')return `${st[2]} <span class="mono">${s.v}</span> <button class="link" style="font-size:11.5px;margin-left:6px" data-act="pick">Pick on screen</button><span class="kde">KDE</span>`;
+  if(s.t==='rel')return `${st[2]} <span class="mono">${s.v}</span> px`;
+  return `${st[2]} ${s.v}`}
+function macroModal(){
+  const m=S.macros[S.macroOpen];
+  const total=m.steps.reduce((a,s)=>a+(m.delay==='fixed'?m.fixed:s.w),0)||1;
+  let x=0,blocks='';
+  m.steps.forEach((s,i)=>{const w=(m.delay==='fixed'?m.fixed:s.w);blocks+=`<div class="blk" style="left:${x/total*92}%;width:${Math.max(.6,w/total*92)}%;background:${STEP_STYLE[s.t][1]};border:1px solid rgba(255,255,255,.12)" title="${i+1}"></div>`;x+=w});
+  const rows=m.steps.map((s,i)=>{const st=STEP_STYLE[s.t];const w=m.delay==='fixed'?m.fixed:s.w;return `<div class="step" data-step="${i}"><div class="i">${i+1}</div><div class="ico" style="background:${st[1]}">${st[0]}</div><div>${stepText(s)}</div>
+    <div class="wait">${i<m.steps.length-1||m.delay!=='fixed'?`then wait <input class="num-in" type="number" min="0" value="${w}" data-stepw="${i}" ${m.delay==='fixed'?'disabled':''}> ms`:''}</div>
+    <div class="acts"><button class="ib" data-act="stepup" data-v="${i}" title="Move up">▲</button><button class="ib" data-act="stepdel" data-v="${i}" title="Delete">✕</button></div></div>`}).join('');
+  return `<div class="mback"><div class="modal">
+    <div class="mhead">${ICON.t_macro}<input value="${m.name.replace(/"/g,'&quot;')}" data-chg="mname"><div class="spacer"></div><span style="color:#687082;font-size:12px">${m.steps.length} steps · ${(total/1000).toFixed(2)} s</span><button class="ghost" data-act="closemacro">✕</button></div>
+    <div class="mtool">
+      <button class="btn rec ${S.rec?'on':''}" data-act="rec">${S.rec?'■ Stop recording':'● Record'}</button>
+      <div class="cb ${S.recClickPos?'on':''}" data-act="recpos"><span class="b">${S.recClickPos?'✓':''}</span>Record cursor position on clicks<span class="kde">KDE</span></div>
+      <div class="cb ${S.recMove?'on':''}" data-act="recmove"><span class="b">${S.recMove?'✓':''}</span>Record mouse movement</div>
+      <div class="dgroup"><span style="color:#99a0b0">Delays</span>
+      <div class="seg">${[['recorded','As recorded'],['fixed','Same for all'],['custom','Custom']].map(([k,l])=>`<button class="${m.delay===k?'on':''}" data-act="mdelay" data-v="${k}">${l}</button>`).join('')}</div>
+      ${m.delay==='fixed'?`<input class="num-in" type="number" min="0" value="${m.fixed}" data-chg="mfixed"> ms`:''}</div>
+    </div>
+    ${S.rec?`<div class="recpad" data-act="recpad"><b>● Recording.</b> Type on your keyboard, click in this area${S.recMove?', move the mouse here':''}. Press <b>Stop</b> when done.</div>`:''}
+    <div class="timeline">${blocks}<span class="lab">${(total/1000).toFixed(2)} s</span></div>
+    <div class="steps">${rows||'<div class="empty-steps">No steps yet. Press <b>Record</b>, or add steps below.</div>'}</div>
+    <div class="addbar"><span class="t">+ Add step</span>
+      <button class="btn" data-act="add" data-v="tap">Key</button><button class="btn" data-act="add" data-v="mb">Mouse button</button>
+      <button class="btn" data-act="add" data-v="wheel">Wheel</button><button class="btn" data-act="add" data-v="rel">Move by</button>
+      <button class="btn" data-act="add" data-v="abs">Move to position</button><button class="btn" data-act="add" data-v="wait">Wait</button></div>
+    <div class="mfoot"><button class="btn" data-act="testplay">▶ Test (preview only)</button><span style="color:#687082;font-size:11.5px">${m.delay==='recorded'?'Delays are the real timings you recorded. Editing one switches to “Custom”.':m.delay==='fixed'?'Every step waits the same time.':'Set each delay by hand.'}</span><div class="spacer"></div><button class="btn pri" data-act="closemacro">Done</button></div>
+  </div></div>`;
+}
+function trayMenu(){
+  return `<div class="mi h">Input Configurator</div>${S.profiles.map(p=>`<div class="mi" data-tray="${p}" style="cursor:pointer"><span class="check">${p===S.profile?'●':''}</span>${p}</div>`).join('')}
+   <div class="sep"></div><div class="mi" data-tray="__pause" style="cursor:pointer"><span class="check">${S.remap?'':'✓'}</span>Pause remapping</div>
+   <div class="mi"><span class="check"></span>Open configurator</div><div class="sep"></div><div class="mi"><span class="check"></span>Quit</div>`;
+}
+function statusbar(){
+  return `<div class="status"><span><span class="ok">●</span> Service running</span><span>${Object.keys(DEVICES).length} devices</span><div class="spacer"></div>
+    <span>Emergency stop: hold <span class="kc">Ctrl</span>+<span class="kc">Alt</span>+<span class="kc">⌫</span> for 2 s</span></div>`;
+}
+
+/* ======================= events ======================= */
+function flash(id){requestAnimationFrame(()=>{document.querySelectorAll(`[data-flash="${CSS.escape(id)}"],.hs[data-v="${CSS.escape(id)}"]`).forEach(el=>{el.classList.remove('flash');void el.getBBox?.();el.classList.add('flash')})})}
+app.addEventListener('click',ev=>{
+  const el=ev.target.closest('[data-act]');
+  if(S.menu && !ev.target.closest('.menu') && el?.dataset.act!=='menu'){S.menu=false;render();if(!el)return}
+  if(!el)return;
+  const act=el.dataset.act,v=el.dataset.v;
+  if(S.capture&&act!=='capture'){S.capture=false}
+  switch(act){
+    case 'menu':S.menu=!S.menu;break;
+    case 'profile':S.profile=v;S.menu=false;S.toast={msg:`Switched to profile “${v}”`};setTimeout(()=>{S.toast=null;render()},2500);break;
+    case 'newprofile':{snapshot();let n='Profile '+(S.profiles.length+1);S.profiles.push(n);S.maps[n]={naga:{},g910:{},xbox:{},generic:{}};S.profile=n;S.menu=false;toast(`Created “${n}”`);return}
+    case 'dupprofile':{snapshot();let n=S.profile+' (copy)';S.profiles.push(n);S.maps[n]=JSON.parse(JSON.stringify(S.maps[S.profile]));S.profile=n;S.menu=false;toast(`Created “${n}”`);return}
+    case 'remap':S.remap=!S.remap;break;
+    case 'undo':undo();return;
+    case 'device':S.device=v;S.sel=null;S.capture=false;break;
+    case 'nagatab':S.nagaTab=v;break;
+    case 'nagaview':S.nagaView=v;break;
+    case 'panel':S.panel=+v;S.sel=null;break;
+    case 'sel':S.sel=v;S.capture=false;break;
+    case 'atype':{if(entry(S.device,S.sel).a.t===v)return;
+      const dv={key:'',mouse:'Left click',pad:'A',macro:Object.keys(S.macros)[0],dpi:'Next DPI stage',profile:'Next profile'}[v];
+      setEntry(e=>{e.a={t:v,v:dv};if(['default','disabled','profile','dpi'].includes(v))e.b='normal';if(v==='macro'&&e.b==='toggle')e.b='tturbo'});
+      if(v==='key'){S.capture=true;render()}return}
+    case 'capture':S.capture=!S.capture;break;
+    case 'beh':setEntry(e=>{e.b=v},`${nameOf(S.device,S.sel)} → ${(entry(S.device,S.sel).a.t==='macro'?BEH_MACRO:BEH)[v].n}`);return;
+    case 'ivmode':if(ev.target.tagName==='INPUT')return;setEntry(e=>{e.iv.mode=v},'Repeat timing updated');return;
+    case 'reset':setEntry(e=>{e.a={t:'default'};e.b='normal';e.iv=iv0()},`${nameOf(S.device,S.sel)} reset to default`);return;
+    case 'dpiactive':snapshot();S.dpi.active=+v;toast(`DPI stage ${+v+1} active (${S.dpi.stages[v]} DPI)`);return;
+    case 'editmacro':S.macroOpen=entry(S.device,S.sel).a.v;break;
+    case 'newmacro':{snapshot();const id='m'+Date.now();S.macros[id]={id,name:'New macro',delay:'recorded',fixed:50,steps:[]};setEntry(e=>{e.a={t:'macro',v:id}});S.macroOpen=id;render();return}
+    case 'closemacro':S.macroOpen=null;S.rec=false;break;
+    case 'rec':S.rec=!S.rec;if(S.rec){const m=S.macros[S.macroOpen];snapshot();m.steps=[];m.delay='recorded';lastT=performance.now();down.clear()}break;
+    case 'recpos':S.recClickPos=!S.recClickPos;break;
+    case 'recmove':S.recMove=!S.recMove;break;
+    case 'mdelay':{const m=S.macros[S.macroOpen];m.delay=v;break}
+    case 'stepdel':{const m=S.macros[S.macroOpen];m.steps.splice(+v,1);break}
+    case 'stepup':{const m=S.macros[S.macroOpen],i=+v;if(i>0)[m.steps[i-1],m.steps[i]]=[m.steps[i],m.steps[i-1]];break}
+    case 'add':{const m=S.macros[S.macroOpen];const d={tap:'A',mb:'Left click',wheel:'Down ×1',rel:'+50, 0',abs:'960, 540',wait:''}[v];
+      if(v==='wait'){if(m.steps.length){m.steps[m.steps.length-1].w+=250;if(m.delay==='recorded')m.delay='custom'}}else m.steps.push({t:v,v:d,w:m.delay==='fixed'?m.fixed:50});break}
+    case 'pick':alert('In the real app: a full-screen overlay appears and you click where the cursor should go (KDE Plasma).');return;
+    case 'testplay':testPlay();return;
+    case 'recpad':return;
+  }
+  render();
+});
+app.addEventListener('change',ev=>{
+  const t=ev.target;
+  if(t.dataset.chg==='aval'){setEntry(e=>{e.a.v=t.value});return}
+  if(t.dataset.chg==='macrosel'){setEntry(e=>{e.a.v=t.value});return}
+  if(t.dataset.iv){const k=t.dataset.iv;setEntry(e=>{e.iv[k]=Math.max(10,+t.value||100);e.iv.mode=k==='ms'?'fixed':'random';if(e.iv.min>e.iv.max)[e.iv.min,e.iv.max]=[e.iv.max,e.iv.min]},'Repeat timing updated');return}
+  if(t.dataset.dpi){snapshot();S.dpi.stages[+t.dataset.dpi]=+t.value;toast(`Stage ${+t.dataset.dpi+1} set to ${t.value} DPI`);return}
+  const m=S.macros[S.macroOpen];
+  if(m&&t.dataset.chg==='mname'){m.name=t.value;render();return}
+  if(m&&t.dataset.chg==='mfixed'){m.fixed=Math.max(0,+t.value||0);render();return}
+  if(m&&t.dataset.stepw){m.steps[+t.dataset.stepw].w=Math.max(0,+t.value||0);if(m.delay==='recorded')m.delay='custom';render();return}
+});
+app.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.dpi){const lab=t.parentElement.querySelector('.mono');if(lab)lab.textContent=t.value+' DPI'}});
+document.getElementById('tray').addEventListener('click',ev=>{const el=ev.target.closest('[data-tray]');if(!el)return;const v=el.dataset.tray;if(v==='__pause')S.remap=!S.remap;else S.profile=v;render()});
+
+/* keyboard: key capture, press-to-find, macro recording */
+const MODS={ControlLeft:'Ctrl',ControlRight:'Ctrl',ShiftLeft:'Shift',ShiftRight:'Shift',AltLeft:'Alt',AltRight:'AltGr',MetaLeft:'Super',MetaRight:'Super'};
+function keyName(ev){const kk=KEYMAP[ev.code];if(MODS[ev.code])return MODS[ev.code];if(ev.code==='Space')return 'Space';if(ev.code==='Escape')return 'Escape';if(kk&&kk.label)return kk.label.length===1?kk.label.toUpperCase():kk.label;return ev.key.length===1?ev.key.toUpperCase():ev.key}
+let lastT=0;const down=new Set();
+function recPush(step){const m=S.macros[S.macroOpen];const now=performance.now();if(m.steps.length)m.steps[m.steps.length-1].w=Math.round(now-lastT);lastT=now;step.w=0;m.steps.push(step);render()}
+window.addEventListener('keydown',ev=>{
+  if(ev.target.tagName==='INPUT'||ev.target.tagName==='SELECT')return;
+  if(S.macroOpen){ if(S.rec){ev.preventDefault();if(ev.repeat)return;down.add(ev.code);recPush({t:'kd',v:keyName(ev)})} return; }
+  if(S.capture){
+    ev.preventDefault();
+    if(MODS[ev.code])return;
+    const parts=[];if(ev.ctrlKey)parts.push('Ctrl');if(ev.shiftKey)parts.push('Shift');if(ev.altKey)parts.push('Alt');if(ev.metaKey)parts.push('Super');
+    parts.push(keyName(ev));S.capture=false;setEntry(e=>{e.a={t:'key',v:parts.join('+')}});return;
+  }
+  // press-to-find
+  if(S.device==='g910'&&KEYMAP[ev.code]){ev.preventDefault();S.sel=ev.code;render();flash(ev.code);return}
+  if(S.device==='naga'){const i=SIDE_CODES.indexOf(ev.code);if(i>=0){ev.preventDefault();S.nagaTab='buttons';S.nagaView='side';S.panel=12;S.sel='s'+(i+1);render();flash('s'+(i+1));}}
+});
+window.addEventListener('keyup',ev=>{if(S.macroOpen&&S.rec&&down.has(ev.code)){down.delete(ev.code);recPush({t:'ku',v:keyName(ev)})}});
+let moveAcc=null;
+app.addEventListener('mousedown',ev=>{
+  if(!(S.macroOpen&&S.rec))return;const pad=ev.target.closest('.recpad');if(!pad)return;
+  flushMove();const r=pad.getBoundingClientRect();const name=['Left click','Middle click','Right click'][ev.button]||'Button '+ev.button;
+  recPush({t:'mbd',v:name.replace(' click',' button'),pos:S.recClickPos?`${Math.round(ev.screenX)}, ${Math.round(ev.screenY)}`:null});
+});
+app.addEventListener('mouseup',ev=>{
+  if(!(S.macroOpen&&S.rec))return;if(!ev.target.closest('.recpad'))return;
+  const name=['Left click','Middle click','Right click'][ev.button]||'Button '+ev.button;recPush({t:'mbu',v:name.replace(' click',' button')});
+});
+app.addEventListener('contextmenu',ev=>{if(S.macroOpen&&S.rec)ev.preventDefault()});
+app.addEventListener('mousemove',ev=>{
+  if(!(S.macroOpen&&S.rec&&S.recMove))return;if(!ev.target.closest('.recpad'))return;
+  if(!moveAcc)moveAcc={dx:0,dy:0};moveAcc.dx+=ev.movementX;moveAcc.dy+=ev.movementY;
+  clearTimeout(moveAcc.t);moveAcc.t=setTimeout(flushMove,120);
+});
+function flushMove(){if(!moveAcc)return;const {dx,dy}=moveAcc;moveAcc=null;if(Math.abs(dx)+Math.abs(dy)<3)return;
+  const f=n=>(n>=0?'+':'−')+Math.abs(Math.round(n));recPush({t:'rel',v:`${f(dx)}, ${f(dy)}`})}
+function testPlay(){
+  const m=S.macros[S.macroOpen];let i=0;
+  const step=()=>{document.querySelectorAll('.step').forEach(r=>r.classList.toggle('play',+r.dataset.step===i));
+    if(i>=m.steps.length){document.querySelectorAll('.step').forEach(r=>r.classList.remove('play'));return}
+    const w=m.delay==='fixed'?m.fixed:m.steps[i].w;i++;setTimeout(step,Math.max(120,w*3))};step();
+}
+// optional start state, e.g. #device=xbox&sel=A  or  #device=naga&view=side&sel=s4&macro=m1
+try{const p=new URLSearchParams(location.hash.slice(1));
+  if(p.get('device'))S.device=p.get('device');if(p.get('view'))S.nagaView=p.get('view');if(p.get('tab'))S.nagaTab=p.get('tab');
+  if(p.get('sel'))S.sel=p.get('sel');if(p.get('macro'))S.macroOpen=p.get('macro');}catch(e){}
+render();
+</script>
+</body>
+</html>

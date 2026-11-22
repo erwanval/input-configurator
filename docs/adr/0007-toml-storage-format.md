@@ -1,0 +1,31 @@
+# ADR 0007: TOML for configuration files and the `.icx` export
+
+- **Status:** Accepted (2026-11-22). Records a decision already applied in `SPEC.md` §6.5. The reasons for rejecting the other formats were written after the fact and confirmed by the author. The exact schema is fixed in roadmap item T4.
+- **Related:** `SPEC.md` §5.1 (Export, Import, Backups), §6.5; `ROADMAP.md` T4.
+
+## Context
+
+Presets, profiles, macros, device settings and app settings are stored as files under `~/.config/input-configurator/`. A full or partial export is a single `.icx` file that friends exchange. Requirements (`SPEC.md` §6.5):
+- human-readable, easy to back up and share;
+- users never *need* to edit the files, but they may. The service reloads hand edits live;
+- when the service rewrites a hand-edited file, it keeps comments and formatting where possible;
+- a `version` field and a migration rule (T4).
+
+## Decision
+
+**TOML**, through `serde` for reading and `toml_edit` for rewrites that keep comments and formatting. One file per preset, profile, macro and physical device, plus `settings.toml`. An `.icx` export is one TOML document that bundles the chosen items.
+
+## Rejected options
+
+| Option | Why not |
+|---|---|
+| JSON | No comments, and noisy to edit by hand. |
+| YAML | Indentation-sensitive and has implicit typing surprises (e.g. `no` read as false), so hand edits break easily. |
+| RON | Close to Rust, but unfamiliar to most users who would open the file. |
+| SQLite or another binary store | Not human-readable, can't be edited by hand, and harder to share as a single file. |
+
+## Consequences
+
+- The files are readable and editable in any text editor, with comments.
+- Deeply nested data (macro steps) is more verbose in TOML than in JSON. T4 must check that macro files stay readable.
+- Comment-preserving rewrites depend on `toml_edit`; a rewrite that can't keep the formatting falls back to a clean rewrite.
