@@ -15,6 +15,7 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 - If the author writes "clarify" on an item, explain it first (the options and a recommendation, with reasons) and leave that item unedited.
 - When the author answers with a combination ("a mix of both"), restate the exact combined rule and record it; do not collapse it to one of the offered options.
 - When the author mentions a future device or feature in passing, ask where it belongs (v1, post-v1, roadmap, or not at all) before writing it into the spec.
+- Before asking the author about a point, grep `SPEC.md`, `ROADMAP.md` and the ADRs for the topic words and read what they already say. A question the spec answers is a defect in the review: the author points out that the spec already covers it. Quote the existing rule with its § number in the reply, then ask only about what it leaves open.
 
 ## Review passes (asked to find gaps, no edits)
 - A review pass only reports. Do not edit SPEC.md, ROADMAP.md or ADRs until the author answers. Put every point in one numbered list, grouped (contradictions, gaps that block implementation, wording, later), each with a recommendation (**Rec**) and its reason. End by asking the author to answer by number, in any order. Record the answers one at a time, as in "Working through open points".
@@ -25,10 +26,12 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 
 ## Designing options
 - Stress-test each option for dead ends: ask "from this state, can a button still get the user back?" The "no preset" and profile-switch cases were only caught by walking the states, not by reading the rule.
+- When the author says an issue keeps coming back and needs rework before a decision (e.g. multi-controller identity, flagged at every review), do not edit SPEC.md for the redesign. Reply with the technical facts the author asked for: the concrete scenarios, the spec's current rule for each (with §), what the proposed structure changes, and the specific decisions still open. Edit only the answers the author gives back. Keep rough redesign ideas in the reply until the author chooses one.
 - Before proposing options for a control that emits nothing in some state, search SPEC.md for the same case already decided (e.g. the Naga 2-button panel, "not supported yet") and offer that treatment first.
 - Scope a setting to the physical object that owns the control (per device, next to the button in the Devices tab), not to a global list in Settings. Ask which devices lack a control before proposing a global one.
 - GUI labels describe what the app actually does to the device, not what it is meant to do. "Native" means the app does not touch the device at all; a state that interferes is labelled as interfering, even when it only interferes on some buttons.
 - No confirmation prompts on a clean exit (e.g. the tray's *Quit*). Before writing any confirmation step into the spec, check §7 "Safe by default" and ask.
+- When the author picks the simpler option and asks whether switching to the richer one later would be a big rework, answer with a table of what would change (identity, extra device nodes, game tests, GUI) and its effort, then name the one or two constraints that keep the switch cheap now (e.g. read a device's identity from its definition data, not from code). Record those constraints in the spec and in the ADR amendment, not only in the reply. A richer option that is a different, larger job (e.g. full HID emulation) goes to the post-v1 backlog as its own step.
 
 ## Spec, roadmap and mockup consistency
 - When a decision changes a topic, grep `ROADMAP.md` for the same topic and fix its references in the same pass (the tray appeared in T1 and M4.6 as well as §7.10).
@@ -36,6 +39,9 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 - When the author asks for one term everywhere (e.g. "Global button"), grep `SPEC.md` and `ROADMAP.md` for every variant (including "global", "every profile") and rename them in one pass. If a rename changes a label the author chose, say so and offer to revert it.
 - When the author's wording for a setting differs from the mockup's label for the same control, use the mockup's label, state the difference, and offer to switch to the author's wording.
 - When a decision needs a UI change that the mockup does not show, add a roadmap step to update the mockup before GUI code; do not patch the mockup from the spec alone.
+- A decision about a device's virtual identity or a control's placement touches several places. Before calling it recorded, list each one and grep it: the SPEC rule (and any other § that quotes it), the post-v1 backlog line, the roadmap item that owns it (e.g. T7), the mockup-update step's list (M4 step 0), and any ADR amendment. A rule goes in the section of the flow that performs the action (an import check belongs under Import, not under Backups, which only lists saved files); move it there and grep that the old section no longer carries it.
+- Reading `mockups/v3/index.html`: its JS is minified onto very long lines, so a plain grep returns whole lines. Strip tags first (`sed 's/<[^>]*>/ /g'`), grep for the visible text, and cap line width with `cut -c1-250` before reading a range with `sed -n`.
+- Button, action and behaviour labels are JS constants in the mockup (`ACTIONS`, `BEH`, `BEH_MACRO`, near line 555). Read them before reporting that a spec term differs from the UI label (e.g. the spec's "Turbo" or "Toggle-turbo" against the mockup's "Repeat while held" or "Toggle repeat"), and report the mismatch with the mockup's exact wording.
 - Mockup defaults can contradict the spec (e.g. a G-key "Default: Nothing" versus the spec's "emit F1–F9"). Check the mockup against the spec before using it as the reference for a rule.
 - When an answer removes the premise of a recorded rationale (e.g. "several GUI clients" once only one GUI is allowed), grep SPEC.md, ROADMAP.md and the ADRs for the premise words and rewrite the reason sentence as well as the rule. Accepted ADRs get a dated Amendments entry, not a body edit.
 
@@ -59,3 +65,4 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 - When you replace a spec line that lists several items (settings, options, buttons), carry every item of the old line into the new one. Check the mockup's matching card first (e.g. "Window & startup" in `mockups/v3/index.html`) and confirm each control is still in the spec.
 - When you insert into a numbered list in SPEC.md (e.g. the §7 UX principles), renumber it and check the sequence with grep before reporting.
 - After a batch, grep the key phrase of each new rule. A rule stated in two bullets (e.g. a "fewer stages" fallback repeated in the starting-stage bullet and in the new stage bullet) is a defect: keep it in one bullet and point to it from the other.
+- Report each file of a batch only as far as its own grep confirms. If the grep for an intended edit returns 0 hits (e.g. an ADR amendment's key phrase), that edit failed: fix it or report it as not done. Never list it as recorded in the reply.

@@ -14,6 +14,7 @@ An ADR records **why** a technical choice was made and which options were reject
 | [0006](0006-custom-remapping-engine.md) | Custom remapping engine on the `evdev` crate, rather than an existing engine as a backend | Accepted |
 | [0007](0007-toml-storage-format.md) | TOML for configuration files and for the `.icx` export | Accepted |
 | [0008](0008-user-service-with-udev-rules.md) | A systemd user service with udev `uaccess` rules, not a root system service | Accepted |
+| [0009](0009-devices-identified-by-type-and-slot.md) | Devices are identified by type and slot (connection order), never by unit; nothing unit-specific is stored or exported | Accepted |
 
 Roadmap item T (T1–T9) will add one ADR per technical decision.
 

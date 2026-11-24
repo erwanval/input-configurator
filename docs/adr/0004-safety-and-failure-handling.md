@@ -62,3 +62,12 @@ The kernel releases grabs only when the grabbing process dies, not when it hangs
   - crash tests: service killed, helper killed, watchdog firing;
   - an author checklist on real hardware before any keyboard is grabbed (M0).
 - Any new feature that holds keys, grabs devices or changes device state must fit these rules. The `CLAUDE.md` safety rules are the short version for agents.
+
+## Amendments
+
+### 2026-11-24
+- **Full release** is defined once in `SPEC.md` §5.2 (Presses, releases and grabs) and used by pause, the emergency stop, a clean exit and an inactive session.
+- **The emergency stop's forced exit** uses an error code. systemd restarts the service, which starts paused (the saved state), and the forced exit counts toward the crash-loop guard.
+- **Watchdog:** the engine reports every second, `WatchdogSec=5s`.
+- **Device state after a crash or forced exit:** at every start, the service puts the G910 back in hardware mode before applying the profile, and it keeps each mouse's own DPI in `$XDG_RUNTIME_DIR`, so a restart in the same session restores the real value (point 7 above only covered clean exits).
+- **Broken files** are never overwritten automatically; an unreadable `settings.toml` at start means starting paused with default settings (`SPEC.md` §5.2 Emergency stop and failures).

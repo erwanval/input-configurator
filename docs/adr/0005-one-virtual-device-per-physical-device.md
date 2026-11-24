@@ -42,3 +42,11 @@ Once the service grabs a device, the desktop no longer sees it. It sees the virt
 - **Names and ids must stay stable across versions**, otherwise users lose their KDE settings for those virtual devices.
 - The user configures pointer settings for each virtual mouse once. Copying them from the real device automatically is in the post-v1 backlog.
 - **To verify in M1:** how KDE classifies a virtual device that has both keys and pointer axes (e.g. the Naga's), and that LED forwarding works with the G910.
+
+## Amendments
+
+### 2026-11-24
+- **Which virtual device sends an output:** the one of the physical device whose input triggered it, macro key and button steps included; only macro mouse moves use the macro pointer.
+- **Controllers get a companion keyboard/mouse virtual device**, created the first time one of their buttons sends a key or mouse action. The virtual pad itself never sends keys or mouse events, because udev could then classify it as a keyboard too and games might stop treating it as a pad (`SPEC.md` §5.2 Virtual devices).
+- **Every virtual pad is an Xbox 360 pad in v1**, whatever the real pad's model; a pad of another model (e.g. a DualSense) gets a warning before it's virtualised. To keep a later "copy the real model" virtual pad cheap (post-v1 Sony support), the virtual pad's identity (name, VID:PID, version, button labels) comes from the device definition, not the code, and one real pad maps to a group of virtual nodes (e.g. pad, motion sensors, touchpad), even though v1 creates only one (`SPEC.md` §5.2 Controllers, §5.3).
+- **"Model" means device type** (ADR 0009): "every pad of that model is virtualised" applies to every pad of the same type, which can cover several VID:PIDs. Pads are told apart by slot (connection order), not by unit.

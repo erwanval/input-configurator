@@ -90,7 +90,7 @@ The reference test machine described in `AGENTS.md`. At the time of these spikes
 - Turbo rate: the game gives no visual cue fast enough to check 10/s. 100 ms may be faster than some games accept, which confirms the rate must be configurable per button (already in the spec).
 
 ### Device identity (sysfs `uniq`)
-Checked 2026-11-21 and 2026-11-22. Serial values are not recorded here; only whether they can identify a unit.
+Checked 2026-11-21 and 2026-11-22. Serial values are not recorded here; only whether they can identify a unit. Since ADR 0009 the app stores no serial: `uniq` is only used in memory, to send a pad waking from sleep back to its slot.
 - **Naga Trinity:** `00000000001A` on every node. A placeholder shared by the model, not usable as a serial.
 - **G910:** a non-placeholder value. Unique per unit: unverified (one unit only).
 - **Logitech wireless keyboard (`046d:4023`) and mouse (`046d:4091`):** `00-00-00-00`, a placeholder.
@@ -106,6 +106,8 @@ Each item names the roadmap item that will check it.
 - **G910 G-keys in hardware mode:** whether G1–G9 send `MSC_SCAN` values different from the real F1–F9 keys, so press to find can tell them apart under No preset (ROADMAP M2).
 - **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
+- **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way) (ROADMAP M2, ADR 0009).
+- **Absolute cursor with display scaling** other than 100 %: that KWin's logical coordinates match the absolute pointer's range (ROADMAP M3).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
 - **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).
 - **Steam Controller (newer model)**, once on hand: kernel driver and evdev nodes, hidraw use by Steam, back buttons, trackpad and gyro events, behaviour without the Steam client (ROADMAP, After v1).
