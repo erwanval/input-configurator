@@ -71,3 +71,4 @@ The kernel releases grabs only when the grabbing process dies, not when it hangs
 - **Watchdog:** the engine reports every second, `WatchdogSec=5s`.
 - **Device state after a crash or forced exit:** at every start, the service puts the G910 back in hardware mode before applying the profile, and it keeps each mouse's own DPI in `$XDG_RUNTIME_DIR`, so a restart in the same session restores the real value (point 7 above only covered clean exits).
 - **Broken files** are never overwritten automatically; an unreadable `settings.toml` at start means starting paused with default settings (`SPEC.md` §5.2 Emergency stop and failures).
+- **A profile or preset switch stops toggles, repeats and macros** (point 6), not a button physically held with a *Normal* mapping: its output stays until the button is released, since a release always goes to whatever handled the press (`SPEC.md` §5.2 Presses, releases and grabs).

@@ -44,3 +44,10 @@ The detailed rules are in `SPEC.md` §4.2 and §5.1.
 - Two identical pads share their presets with no conversion step.
 - One more GUI tab (Presets) and slot-based entries in the Profiles tab: mockup update, roadmap M4 step 0.
 - **To verify in M2:** that virtual pad creation order is the order games see, both for a game already running (hotplug) and for one started afterwards. The kernel reuses the lowest free `eventN` number, and each game library enumerates devices its own way.
+
+## Amendments
+
+### 2026-11-24
+- **Slots survive a service restart within the session.** The service keeps its slot map (which serial or USB port path filled which slot) in `$XDG_RUNTIME_DIR`: in RAM, readable only by the user, cleared at logout. This still counts as memory only: nothing unit-specific goes into the configuration or exports. Without it, an update or a crash mid-session could swap identical devices, and player order.
+- **Ties at service start:** devices that share a USB port path (several pads on one xone adapter) or have none (Bluetooth) are ordered by their sysfs input number (`inputN`), expected to follow connection order (to check in roadmap M0).
+- **The in-memory serial applies to every device with a usable serial**, not only controllers. A device whose slot was taken while it was away takes the lowest free slot (`SPEC.md` §4.2).

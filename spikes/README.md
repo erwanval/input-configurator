@@ -107,6 +107,8 @@ Each item names the roadmap item that will check it.
 - **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
 - **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way) (ROADMAP M2, ADR 0009).
+- **Slot order at service start:** that the sysfs input number (`inputN`) follows connection order, to order devices that share a USB port path (several pads on one xone adapter) or have none (Bluetooth) (ROADMAP M0, SPEC §4.2).
+- **Steam Input on** with the real pad hidden by the helper: whether games then work through Steam Input wrapping our virtual pad, or Steam Input must stay off (ROADMAP M2).
 - **Absolute cursor with display scaling** other than 100 %: that KWin's logical coordinates match the absolute pointer's range (ROADMAP M3).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
 - **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).

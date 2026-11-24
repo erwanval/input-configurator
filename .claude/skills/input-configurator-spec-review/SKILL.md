@@ -23,6 +23,10 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 - In a blind review, read only the files under review (no progress logs, no earlier review notes), and say so at the top of the reply.
 - Test every "behaves exactly like X" or "same as Y" claim by listing the side effects the non-default input adds (a preset that unlocks G-keys or sets a DPI stage can change the device's status label). Equivalence claims are the most common contradictions.
 - Where the spec is silent on a number, range or default, propose a value and mark it as a recommendation, not a fact.
+- For each rule that says a device or state "returns to" its old place (slot, serial memory), check what happens when another device has taken that place meanwhile. The spec needs a named fallback (e.g. lowest free slot) and a rule for which place the memory follows.
+- Check every delete, unbind and cleanup flow against the create and first-run defaults. A deletion should leave the same state that creating a new item gives (e.g. "No preset (except Global buttons)") unless the spec states why it differs.
+- For any virtual device whose capabilities (keys, axis ranges) are fixed when the kernel device is created, check every live-edit rule that adds an output later. Name a creation-time superset or a recreate step; "add it live" is a gap.
+- A tie-break that depends on enumeration order (two identical devices on one adapter, same port path) must survive a service restart, or the spec must say what swaps when it does not.
 
 ## Designing options
 - Stress-test each option for dead ends: ask "from this state, can a button still get the user back?" The "no preset" and profile-switch cases were only caught by walking the states, not by reading the rule.
@@ -59,6 +63,7 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 
 ## Wrap-up log
 - The progress log is committed with the work it closes, so its Next steps must not describe that commit's own git steps (e.g. "squash this branch and merge it into `main`"); those go stale on `main` as soon as it lands. Next steps name roadmap item IDs, as `docs/progress/README.md` requires.
+- Before committing a changed SKILL.md or any tracked spec file, show the author its full diff (AGENTS.md, Agent tooling files), not a summary. Then run the AGENTS.md Privacy check on the staged files (no verbatim quotes of the author, no `/home/` paths, no names) and fix every hit before asking to commit. A hook can add lines to a tracked skill during a session, so check `git diff` on it before the commit.
 
 ## Editing mechanics
 - For edits that touch several anchors in SPEC.md or ROADMAP.md, apply them in one script that asserts each old string occurs exactly once, so a stale anchor fails loudly. Collect every mismatch first, and write a file only when the whole batch passes. A script that writes partial results leaves the tree half-edited. Afterwards grep for `[OPEN]`, ignoring the status line that explains the marker.

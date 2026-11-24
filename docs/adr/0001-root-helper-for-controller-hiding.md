@@ -70,3 +70,6 @@ v1 includes a **small root helper**: a separate binary run by a systemd **system
 ### 2026-11-22
 - **Hidraw nodes:** the helper accepts a controller's joystick event and `js` nodes (`ID_INPUT_JOYSTICK`), plus the hidraw nodes of the **same HID device**. Hidraw nodes never carry `ID_INPUT_JOYSTICK`, so the joystick-only check alone would refuse them, and they are the nodes games read around a grab (Bluetooth pads, Sony pads, Steam Controller). Keyboards and mice stay out of scope.
 - **When it is installed:** not at first run. The GUI offers the helper (one `pkexec` prompt) the first time a controller is given a preset, so a user who only remaps a keyboard or mouse never sees a root prompt for it. Declining keeps the offer in the controller view. If the udev rule is needed at the same moment, one prompt covers both (`SPEC.md` §6.3).
+
+### 2026-11-24
+- **A profile switch no longer un-hides a pad.** A virtual pad now survives profile switches as pure pass-through, so its real pad stays hidden. The pad is restored on a full release (pause, emergency stop, clean exit, inactive session), and when its virtual pad is destroyed because the pad disconnected while the active profile doesn't need it. "Pad back to Native" and "profile switch that no longer needs the pad" in point 3 above now only happen through those (`SPEC.md` §5.2 Controllers, Ghost controller).
