@@ -73,3 +73,6 @@ v1 includes a **small root helper**: a separate binary run by a systemd **system
 
 ### 2026-11-24
 - **A profile switch no longer un-hides a pad.** A virtual pad now survives profile switches as pure pass-through, so its real pad stays hidden. The pad is restored on a full release (pause, emergency stop, clean exit, inactive session), and when its virtual pad is destroyed because the pad disconnected while the active profile doesn't need it. "Pad back to Native" and "profile switch that no longer needs the pad" in point 3 above now only happen through those (`SPEC.md` §5.2 Controllers, Ghost controller).
+
+### 2026-11-26
+- **When it is installed** (replaces the 2026-11-22 entry): **at first run**, in one `pkexec` prompt together with the udev rule when that is needed. The download contains the helper anyway, and installing it up front avoids a root prompt in the middle of a session. Accepted cost: a root prompt at every first run, including on distros where device access already works and keyboard-only machines, and every update that changes the helper asks for root. Declining skips only the helper; the controller view keeps offering it (`SPEC.md` §6.3, §5.2 Ghost controller).

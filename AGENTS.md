@@ -82,6 +82,7 @@ Tracked files must be safe to share. They never contain:
 ## Git
 
 - Commit only when asked, on a branch, never on `main`. Branches are squash-merged.
+- Once a branch is squash-merged into `main`, delete it, locally and on the remote if it was pushed. First check that the squash commit is on `main`: git doesn't see a squash-merged branch as merged, so `git branch -d` refuses it and `-D` is needed.
 - Stage files by name, never with `git add -A` or `git add .`.
 - When work changes a roadmap item's status, update its status in `ROADMAP.md` in the same commit.
 

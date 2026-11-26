@@ -72,3 +72,9 @@ The kernel releases grabs only when the grabbing process dies, not when it hangs
 - **Device state after a crash or forced exit:** at every start, the service puts the G910 back in hardware mode before applying the profile, and it keeps each mouse's own DPI in `$XDG_RUNTIME_DIR`, so a restart in the same session restores the real value (point 7 above only covered clean exits).
 - **Broken files** are never overwritten automatically; an unreadable `settings.toml` at start means starting paused with default settings (`SPEC.md` §5.2 Emergency stop and failures).
 - **A profile or preset switch stops toggles, repeats and macros** (point 6), not a button physically held with a *Normal* mapping: its output stays until the button is released, since a release always goes to whatever handled the press (`SPEC.md` §5.2 Presses, releases and grabs).
+
+### 2026-11-26
+- **Restart policy:** the user unit uses `Restart=on-failure`, with a systemd start limit loose enough that restarts never stop before the crash-loop guard applies. The emergency stop's forced exit and the watchdog both depend on that restart.
+- **The crash-loop guard's paused state is saved** like the others (point 5), so a reboot doesn't restart the loop.
+- **Suspend** (point on releases before a system suspend) is not a full release: macros and repeats stop and held outputs are released, but virtual devices are kept and hidden pads stay hidden, so games keep their controllers (`SPEC.md` §5.2 Profiles and state).
+- **A broken file during a session** keeps its last good version in use; "never grabs" applies at startup, when there is no good version yet (`SPEC.md` §5.2 Emergency stop and failures).
