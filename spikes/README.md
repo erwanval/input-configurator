@@ -99,9 +99,10 @@ Checked 2026-11-21 and 2026-11-22. Serial values are not recorded here; only whe
 
 ## Not verified yet
 Each item names the roadmap item that will check it.
-- **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden (ROADMAP M2, controller helper spike).
+- **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden, a new pad of a type that has virtual pads created hidden from the start (ROADMAP M2, controller helper spike).
 - **Ghost controller** in a game that gives player 1 to the first pad it finds, to confirm the helper fixes it. Needs such a game (ROADMAP M2).
 - **Rumble forwarding** from the virtual pad to the real one (ROADMAP M2).
+- **Xbox Wireless Adapter after suspend:** whether it re-enumerates on resume, so its pads reconnect (ROADMAP M2).
 - **Naga DPI** over the Razer protocol, with its allowed range and step (ROADMAP M2, DPI spike).
 - **G910 G-keys in hardware mode:** whether G1–G9 send `MSC_SCAN` values different from the real F1–F9 keys, so press to find can tell them apart under No preset (ROADMAP M2).
 - **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).

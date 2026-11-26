@@ -29,3 +29,9 @@ Presets, profiles, macros, device settings and app settings are stored as files 
 - The files are readable and editable in any text editor, with comments.
 - Deeply nested data (macro steps) is more verbose in TOML than in JSON. T4 must check that macro files stay readable.
 - Comment-preserving rewrites depend on `toml_edit`; a rewrite that can't keep the formatting falls back to a clean rewrite.
+
+## Amendments
+
+### 2026-11-26
+- **Files are named by item id**, in a folder per kind (per type for presets), so *Reset* of a broken file keeps its id and type. Device settings are one file per slot (ADR 0009), not per physical device.
+- **Runtime state** (last active profile, paused state, the Naga's panel in use, the pointer speed hint flag) is kept in `$XDG_STATE_HOME/input-configurator/state.toml`, outside the configuration folder. It isn't watched, exported or undone, and a profile switch no longer rewrites a configuration file (`SPEC.md` §6.5).

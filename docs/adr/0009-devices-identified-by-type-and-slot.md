@@ -51,3 +51,8 @@ The detailed rules are in `SPEC.md` §4.2 and §5.1.
 - **Slots survive a service restart within the session.** The service keeps its slot map (which serial or USB port path filled which slot) in `$XDG_RUNTIME_DIR`: in RAM, readable only by the user, cleared at logout. This still counts as memory only: nothing unit-specific goes into the configuration or exports. Without it, an update or a crash mid-session could swap identical devices, and player order.
 - **Ties at service start:** devices that share a USB port path (several pads on one xone adapter) or have none (Bluetooth) are ordered by their sysfs input number (`inputN`), expected to follow connection order (to check in roadmap M0).
 - **The in-memory serial applies to every device with a usable serial**, not only controllers. A device whose slot was taken while it was away takes the lowest free slot (`SPEC.md` §4.2).
+
+### 2026-11-26
+- **A kept virtual pad whose last pad had a usable serial waits for that serial:** another pad of the type no longer takes it over, and with it the sleeping pad's slot and player number. Takeover is left to kept pads whose last pad had no usable serial, and to the virtual pad created for keyboard or mouse output alone, which belongs to no slot (`SPEC.md` §4.2 rule 3, §5.2 Controllers).
+- **Device settings** no longer include the Naga's panel in use: it is state, kept outside the configuration (`SPEC.md` §6.5).
+- **Forget this slot** moves the known slots above it down one place when none of them is connected, so their settings don't wait for a second device (`SPEC.md` §4.2).
