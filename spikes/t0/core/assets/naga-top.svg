@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Razer Naga Trinity, top view. Spike T0 candidate drawing format (T7 decides the real one).
+     Elements in <g id="body"> are decoration. Each element in <g id="inputs"> is one clickable input:
+     id = input id, data-name = shown name, data-default = what it does with No preset,
+     data-anchor = where the leader line touches the input, data-label = where the callout sits,
+     data-side = left | right | center (which way the callout grows from data-label). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440">
+  <g id="body">
+    <path class="body" d="M320 40 C 392 40 412 110 414 180 C 418 280 402 402 320 412 C 238 402 222 280 226 180 C 228 110 248 40 320 40 Z"/>
+    <rect class="well" x="306" y="66" width="28" height="84" rx="12"/>
+  </g>
+  <g id="inputs">
+    <path id="left" data-name="Left button" data-default="Left click" data-anchor="262 128" data-label="196 110" data-side="left"
+          d="M316 44 C 262 48 238 108 234 196 L 302 196 L 302 44 Z"/>
+    <path id="right" data-name="Right button" data-default="Right click" data-anchor="380 150" data-label="448 206" data-side="right"
+          d="M324 44 C 378 48 402 108 406 196 L 338 196 L 338 44 Z"/>
+    <rect id="wup" data-name="Wheel up" data-default="Scroll up" data-anchor="334 78" data-label="448 64" data-side="right"
+          x="306" y="66" width="28" height="24" rx="5"/>
+    <rect id="wclick" data-name="Wheel click" data-default="Middle click" data-anchor="334 108" data-label="448 110" data-side="right"
+          x="306" y="92" width="28" height="32" rx="5"/>
+    <rect id="wdown" data-name="Wheel down" data-default="Scroll down" data-anchor="334 138" data-label="448 156" data-side="right"
+          x="306" y="126" width="28" height="24" rx="5"/>
+    <rect id="dpiup" data-name="DPI up (front)" data-default="Next DPI stage" data-anchor="309 167" data-label="196 166" data-side="left"
+          x="309" y="160" width="22" height="14" rx="5"/>
+    <rect id="dpidn" data-name="DPI down (back)" data-default="Previous DPI stage" data-anchor="309 187" data-label="196 212" data-side="left"
+          x="309" y="180" width="22" height="14" rx="5"/>
+  </g>
+</svg>

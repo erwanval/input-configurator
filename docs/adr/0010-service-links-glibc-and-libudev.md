@@ -30,3 +30,8 @@ ADR 0002 made the service a fully static (musl) binary, so it would run on any d
 - The release builds the service and the GUI on the same old glibc baseline; the helper is built for musl (ROADMAP T2, T9).
 - A distro without systemd's `libudev.so.1` isn't supported; none of the targets is one.
 - T0's hello-world service is built this way, so the build is checked on both test systems before M0.
+
+## Amendments
+
+### 2026-11-27
+- **Checked in spike T0:** the service built on AlmaLinux 8 (glibc 2.28) ran on the reference machine and on the Bazzite VM. Besides glibc (`libc`, `libm`, `libdl`, `libpthread`) and `libudev.so.1`, it also links **`libgcc_s.so.1`**. Rust's standard library needs it on every glibc target, and every glibc distro ships it. The GUI built the same way links the same glibc libraries and `libgcc_s.so.1`, and loads Wayland, xkbcommon and fontconfig at run time.

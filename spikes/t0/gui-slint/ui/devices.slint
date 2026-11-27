@@ -1,0 +1,696 @@
+// Devices tab: device list, stage (drawing with callouts, or the generic list) and the button editor.
+import { Theme, Icons, DeviceItem, ShapeItem, HotspotItem, InputItem, TileItem, BehItem } from "theme.slint";
+import { Icon, Caption, Keycap, Button, LinkButton, Combo, Field, PulseDot, KeyFocus, FocusRing } from "widgets.slint";
+
+export component DeviceList inherits Rectangle {
+    in property <[DeviceItem]> devices;
+    in property <int> current;
+    callback select(int);
+    // Arrow keys: the row whose index is focus-req takes the focus when focus-seq changes.
+    property <int> focus-req: -1;
+    property <int> focus-seq;
+    accessible-role: list;
+    accessible-label: "Devices";
+    background: Theme.panel;
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+        HorizontalLayout { padding-left: 8px; Caption { text: "DEVICES"; height: 22px; } }
+        for d[i] in devices: Rectangle {
+            accessible-role: list-item;
+            accessible-label: d.name;
+            accessible-description: d.preset + (d.changed > 0 ? ", \{d.changed} changed" : "");
+            accessible-item-selected: i == current;
+            accessible-action-default => { root.select(i); }
+            height: 52px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: i == current ? Theme.accent-border : transparent;
+            background: i == current ? Theme.accent-soft : ta.has-hover ? Theme.panel2 : transparent;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 10px;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 8px;
+                    background: Theme.panel3;
+                    Icon {
+                        d: d.kind == 1 ? Icons.keyboard : d.kind == 2 ? Icons.pad : Icons.mouse;
+                        color: i == current ? Theme.accent : Theme.muted;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: d.name; font-weight: 500; color: Theme.text; overflow: elide; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Text { text: d.preset; font-size: 11.5px; color: Theme.muted; }
+                        if d.changed > 0: Text { text: " · \{d.changed} changed"; font-size: 11.5px; color: Theme.mapped; }
+                    }
+                }
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select(i); }
+            }
+            dkf := KeyFocus {
+                label: "device " + d.name;
+                activate => { root.select(i); }
+                arrow(dir, alt) => {
+                    if (dir == 2 && i > 0) { root.focus-seq += 1; root.focus-req = i - 1; return true; }
+                    if (dir == 3 && i < devices.length - 1) { root.focus-seq += 1; root.focus-req = i + 1; return true; }
+                    return false;
+                }
+            }
+            property <int> seq: root.focus-seq;
+            changed seq => { if (root.focus-req == i) { dkf.focus(); } }
+            FocusRing { show: dkf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: "Plug a device in and it shows up here. Devices without a drawing still work: press their buttons to configure them.";
+            wrap: word-wrap;
+            font-size: 11.5px;
+            color: Theme.faint;
+        }
+    }
+}
+
+// Device drawing: body, leader lines, inputs and callouts, scaled to fit.
+component DrawingView inherits Rectangle {
+    in property <float> dw;
+    in property <float> dh;
+    in property <[ShapeItem]> body;
+    in property <[HotspotItem]> hotspots;
+    in property <bool> over-input;
+    callback hover(float, float);
+    callback click(float, float);
+    callback pick(string);
+    property <float> s: min(self.width / 1px / dw, self.height / 1px / dh, 1.1);
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: dw * s * 1px;
+        height: dh * s * 1px;
+        for b in body: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: dw;
+            viewbox-height: dh;
+            commands: b.d;
+            fill: b.well ? Theme.well : Theme.body-fill;
+            stroke: b.well ? transparent : Theme.body-stroke;
+            stroke-width: 1.5px;
+        }
+        for h in hotspots: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: dw;
+            viewbox-height: dh;
+            commands: h.lead;
+            fill: transparent;
+            stroke: h.selected ? Theme.accent : h.mapped ? Theme.lead-mapped : Theme.lead;
+            stroke-width: 1px;
+        }
+        for h in hotspots: Rectangle {
+            x: h.ax * s * 1px - 2px;
+            y: h.ay * s * 1px - 2px;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.anchor-dot;
+        }
+        for h in hotspots: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: dw;
+            viewbox-height: dh;
+            commands: h.d;
+            fill: h.selected ? Theme.hs-sel-fill : h.mapped ? Theme.hs-mapped-fill : h.hovered ? Theme.hs-hover-fill : Theme.hs-fill;
+            stroke: h.selected || h.hovered ? Theme.accent : h.mapped ? Theme.mapped : Theme.hs-stroke;
+            stroke-width: h.selected ? 2px : 1.2px;
+            animate fill { duration: 120ms; }
+        }
+        // One touch area over the drawing; the shapes aren't rectangles, so Rust hit-tests the point.
+        ta := TouchArea {
+            mouse-cursor: over-input ? pointer : default;
+            changed mouse-x => { if (self.has-hover) { root.hover(self.mouse-x / 1px / s, self.mouse-y / 1px / s); } }
+            changed mouse-y => { if (self.has-hover) { root.hover(self.mouse-x / 1px / s, self.mouse-y / 1px / s); } }
+            changed has-hover => { if (!self.has-hover) { root.hover(-1, -1); } }
+            clicked => { root.click(self.mouse-x / 1px / s, self.mouse-y / 1px / s); }
+        }
+        for h in hotspots: Rectangle {
+            property <length> px: h.lx * s * 1px;
+            x: h.side == 0 ? px - self.width : h.side == 1 ? px : px - self.width / 2;
+            y: h.ly * s * 1px - self.height / 2;
+            width: min(200px, cl.preferred-width);
+            height: cl.preferred-height;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: h.selected || cta.has-hover ? Theme.accent : h.mapped ? Theme.mapped-border : Theme.line2;
+            background: h.selected ? Theme.callout-sel-bg : Theme.panel;
+            cl := VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 3px;
+                padding-bottom: 4px;
+                Text { text: h.name; font-size: 10.5px; color: Theme.faint; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: h.value;
+                        font-size: 12px;
+                        overflow: elide;
+                        color: h.mapped ? Theme.mapped : Theme.muted;
+                        font-weight: h.mapped ? 500 : 400;
+                    }
+                    if h.badge != "": Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 15px;
+                        width: bt.preferred-width + 10px;
+                        border-radius: 4px;
+                        background: Theme.panel3;
+                        bt := Text { text: h.badge; font-size: 10px; color: Theme.text; }
+                    }
+                }
+            }
+            cta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.pick(h.id); }
+            }
+        }
+    }
+}
+
+component GenericView inherits Rectangle {
+    in property <[InputItem]> inputs;
+    callback pick(string);
+    VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        Rectangle {
+            border-radius: 14px;
+            border-width: 1.5px;
+            border-color: Theme.line2;
+            VerticalLayout {
+                padding: 26px;
+                spacing: 6px;
+                alignment: center;
+                HorizontalLayout { alignment: center; Icon { d: Icons.target; size: 40px; color: Theme.faint; } }
+                Text { text: "No drawing for this device yet"; font-size: 15px; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+                Text { text: "Press any button on it, or pick one below."; color: Theme.muted; horizontal-alignment: center; }
+            }
+        }
+        Rectangle {
+            height: ceil(inputs.length / 2) * 54px;
+            for it[i] in inputs: Rectangle {
+                x: mod(i, 2) * (parent.width + 8px) / 2;
+                y: floor(i / 2) * 54px;
+                width: (parent.width - 8px) / 2;
+                height: 46px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: it.selected || ta.has-hover ? Theme.accent : it.mapped ? Theme.mapped-border : Theme.line2;
+                background: it.selected ? Theme.callout-sel-bg : Theme.panel;
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    Text { text: it.name; font-size: 11px; color: Theme.faint; }
+                    Text { text: it.value + (it.badge != "" ? "  · " + it.badge : ""); color: it.mapped ? Theme.mapped : Theme.muted; }
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.pick(it.id); }
+                }
+            }
+        }
+    }
+}
+
+export component Center inherits Rectangle {
+    in property <string> name;
+    in property <string> connection;
+    in property <string> usb-id;
+    in property <string> preset;
+    in property <bool> capturing;
+    in property <bool> has-drawing;
+    in property <float> dw;
+    in property <float> dh;
+    in property <[ShapeItem]> body;
+    in property <[HotspotItem]> hotspots;
+    in property <[InputItem]> inputs;
+    in property <bool> over-input;
+    callback hover(float, float);
+    callback click(float, float);
+    callback pick(string);
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 18px;
+            padding-top: 14px;
+            padding-bottom: 10px;
+            VerticalLayout {
+                spacing: 3px;
+                Text { text: name; font-size: 17px; font-weight: 600; color: Theme.text; }
+                HorizontalLayout {
+                    alignment: start;
+                    Text { text: connection + " · "; font-size: 12px; color: Theme.muted; }
+                    Text { text: usb-id; font-size: 12px; font-family: "monospace"; color: Theme.muted; }
+                    Text { text: " · "; font-size: 12px; color: Theme.muted; }
+                    Text { text: "connected"; font-size: 12px; color: Theme.ok; }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                y: 0;
+                height: 32px;
+                width: pl.preferred-width;
+                background: Theme.panel2;
+                border-width: 1px;
+                border-color: Theme.line2;
+                border-radius: 8px;
+                pl := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text { text: "Preset"; color: Theme.muted; vertical-alignment: center; }
+                    Text { text: preset; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    Text { text: "▾"; color: Theme.faint; vertical-alignment: center; }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            alignment: end;
+            Rectangle {
+                height: 30px;
+                width: ll.preferred-width;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: capturing ? Theme.rec-border : Theme.line2;
+                background: capturing ? Theme.rec-soft : Theme.panel;
+                ll := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    PulseDot { y: 11px; dot-color: capturing ? Theme.rec : Theme.ok; period: capturing ? 1200ms : 1800ms; }
+                    Text {
+                        text: capturing ? "Key capture on: device buttons are not being selected" : "Press a button on the device to select it";
+                        font-size: 12px;
+                        color: capturing ? Theme.rec-text : Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if has-drawing: DrawingView {
+                x: 18px;
+                y: 10px;
+                width: parent.width - 36px;
+                height: parent.height - 26px;
+                dw: dw;
+                dh: dh;
+                body: body;
+                hotspots: hotspots;
+                over-input: over-input;
+                hover(x, y) => { root.hover(x, y); }
+                click(x, y) => { root.click(x, y); }
+                pick(id) => { root.pick(id); }
+            }
+            if !has-drawing: GenericView {
+                x: (parent.width - self.width) / 2;
+                width: min(520px, parent.width - 36px);
+                inputs: inputs;
+                pick(id) => { root.pick(id); }
+            }
+        }
+    }
+}
+
+component KeyField inherits Rectangle {
+    in property <[string]> caps;
+    in property <bool> capturing;
+    in property <[string]> mods;
+    callback begin;
+    callback cancel;
+    property <float> blink: (1 + sin(animation-tick() / 1000ms * 360deg)) / 2;
+    property <float> glow: (1 + sin(animation-tick() / 1400ms * 360deg)) / 2;
+    height: 42px;
+    border-radius: 8px;
+    background: capturing ? Theme.rec-soft : Theme.bg;
+    border-width: capturing ? 2px : 1px;
+    border-color: capturing ? Theme.rec : ta.has-hover ? Theme.accent : Theme.line2;
+    drop-shadow-blur: capturing ? 3px + 5px * glow : 0;
+    drop-shadow-color: capturing ? Theme.rec.with-alpha(0.12 + 0.25 * (1 - glow)) : transparent;
+    accessible-role: button;
+    accessible-label: capturing ? "Cancel key capture" : "Change key or shortcut";
+    accessible-description: caps.length > 0 ? "Current: " + caps[0] : "Not set";
+    accessible-action-default => { if (capturing) { root.cancel(); } else { root.begin(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if (capturing) { root.cancel(); } else { root.begin(); } }
+    }
+    // Enter or Space starts the capture; the capture scope then takes the focus (Rust side), so
+    // every key after that, Enter and Esc included, is captured.
+    kkf := KeyFocus { label: "key field"; activate => { if (capturing) { root.cancel(); } else { root.begin(); } } }
+    FocusRing { show: kkf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 6px;
+        spacing: 6px;
+        if capturing: Rectangle {
+            y: (parent.height - 12px) / 2;
+            width: 12px;
+            height: 12px;
+            Rectangle { width: 18px; height: 18px; border-radius: 9px; background: Theme.rec.with-alpha(0.25 * (0.25 + 0.75 * blink)); }
+            Rectangle { border-radius: 6px; background: Theme.rec; opacity: 0.25 + 0.75 * blink; }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 2px;
+            if !capturing && caps.length == 0: Text { text: "Not set"; color: Theme.faint; vertical-alignment: center; }
+            if capturing && mods.length == 0: Text { text: "Press a key or shortcut now"; color: Theme.rec-text; vertical-alignment: center; }
+            for c[i] in (capturing ? mods : caps): HorizontalLayout {
+                spacing: 2px;
+                if i > 0: Text { text: " + "; color: Theme.faint; vertical-alignment: center; }
+                VerticalLayout { alignment: center; Keycap { text: c; } }
+            }
+            if capturing && mods.length > 0: Text { text: " + …"; color: Theme.faint; vertical-alignment: center; }
+        }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 26px;
+            width: al.preferred-width;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: capturing ? Theme.rec-border : Theme.line2;
+            background: capturing ? transparent : Theme.panel3;
+            al := HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 5px;
+                if !capturing: Icon { y: 6px; d: Icons.kbsm; size: 13px; color: Theme.text; }
+                Text {
+                    text: capturing ? "✕ Cancel" : "Change";
+                    font-size: 11.5px;
+                    color: capturing ? Theme.rec-text : Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component Radio inherits Rectangle {
+    in property <bool> on;
+    callback clicked;
+    width: 15px;
+    height: 15px;
+    border-radius: 7.5px;
+    border-width: 1.5px;
+    border-color: on ? Theme.accent : Theme.line2;
+    if on: Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.accent; }
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { root.clicked(); }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    rkf := KeyFocus { label: "radio"; activate => { root.clicked(); } }
+    FocusRing { show: rkf.ring; radius: 7.5px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+component Num inherits Field {
+    width: 50px;
+    height: 26px;
+    font-size: 13px;
+    bg: Theme.panel2;
+    align: right;
+    input-type: InputType.number;
+}
+
+export component Editor inherits Rectangle {
+    in property <bool> has-selection;
+    in property <string> input-name;
+    in property <string> input-default;
+    in property <bool> changed;
+    in property <string> preset;
+    in property <[TileItem]> tiles;
+    in property <int> kind;
+    in property <[string]> caps;
+    in property <bool> capturing;
+    in property <[string]> mods;
+    in property <string> option-label;
+    in property <[string]> options;
+    in property <string> option;
+    in property <string> default-text;
+    in property <[BehItem]> behaviours;
+    in property <bool> normal-only;
+    in property <bool> show-interval;
+    in property <string> interval-title;
+    in property <bool> interval-fixed;
+    in property <string> every-ms;
+    in property <string> min-ms;
+    in property <string> max-ms;
+    in property <string> rate-hint;
+    callback choose-kind(int);
+    callback start-capture;
+    callback cancel-capture;
+    callback set-option(string);
+    callback set-behaviour(int);
+    callback set-interval-fixed(bool);
+    callback set-ms(int, string);
+    callback reset;
+    background: Theme.panel;
+    Rectangle { x: 0; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding-left: 1px;
+        if !has-selection: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout { alignment: center; Icon { d: Icons.target; size: 40px; color: Theme.faint; } }
+            Text { text: "Pick a button"; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+            Text { text: "Click it on the drawing,\nor just press it on the device."; color: Theme.muted; horizontal-alignment: center; }
+        }
+        if has-selection: Flickable {
+            vertical-stretch: 1;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 16px;
+                spacing: 0px;
+                HorizontalLayout {
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text { text: input-name; font-size: 15px; font-weight: 600; color: Theme.text; }
+                        Text { text: "Default: " + input-default; font-size: 12px; color: Theme.muted; }
+                    }
+                    if changed: LinkButton { text: "Reset"; vertical-alignment: top; clicked => { root.reset(); } }
+                }
+                Caption { text: "WHAT IT DOES"; height: 36px; vertical-alignment: bottom; }
+                Rectangle { height: 8px; }
+                tiles-box := Rectangle {
+                    property <length> tw: (self.width - 18px) / 4;
+                    // Arrow keys move between tiles (4 columns): see focus-req / focus-seq.
+                    property <int> focus-req: -1;
+                    property <int> focus-seq;
+                    accessible-role: radio-group;
+                    accessible-label: "What it does";
+                    height: ceil(tiles.length / 4) * 62px - 6px;
+                    for t[i] in tiles: Rectangle {
+                        x: mod(i, 4) * (tw + 6px);
+                        y: floor(i / 4) * 62px;
+                        width: tw;
+                        height: 56px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: t.on ? Theme.accent : tta.has-hover ? Theme.line2 : Theme.line;
+                        background: t.on ? Theme.accent-soft : Theme.panel2;
+                        VerticalLayout {
+                            padding-top: 8px;
+                            padding-bottom: 7px;
+                            spacing: 5px;
+                            alignment: center;
+                            HorizontalLayout { alignment: center; Icon { d: t.icon; color: t.on ? Theme.accent : Theme.muted; } }
+                            Text {
+                                text: t.label;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                                color: t.on || tta.has-hover ? Theme.text : Theme.muted;
+                            }
+                        }
+                        accessible-role: radio-button;
+                        accessible-label: t.label;
+                        accessible-checkable: true;
+                        accessible-checked: t.on;
+                        accessible-action-default => { root.choose-kind(t.kind); }
+                        tta := TouchArea { mouse-cursor: pointer; clicked => { root.choose-kind(t.kind); } }
+                        tkf := KeyFocus {
+                            label: "tile " + t.label;
+                            activate => { root.choose-kind(t.kind); }
+                            arrow(dir, alt) => {
+                                if (dir == 0 && i > 0) { tiles-box.focus-req = i - 1; }
+                                else if (dir == 1 && i < tiles.length - 1) { tiles-box.focus-req = i + 1; }
+                                else if (dir == 2 && i >= 4) { tiles-box.focus-req = i - 4; }
+                                else if (dir == 3 && i + 4 < tiles.length) { tiles-box.focus-req = i + 4; }
+                                else { return false; }
+                                tiles-box.focus-seq += 1;
+                                return true;
+                            }
+                        }
+                        property <int> seq: tiles-box.focus-seq;
+                        changed seq => { if (tiles-box.focus-req == i) { tkf.focus(); } }
+                        FocusRing { show: tkf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+                    }
+                }
+                // Detail for the chosen action kind.
+                if kind == 1: VerticalLayout {
+                    padding-top: 10px;
+                    spacing: 5px;
+                    Text { text: "Key or shortcut"; font-size: 12px; color: Theme.muted; }
+                    KeyField {
+                        caps: caps;
+                        capturing: capturing;
+                        mods: mods;
+                        begin => { root.start-capture(); }
+                        cancel => { root.cancel-capture(); }
+                    }
+                    if capturing: Text {
+                        text: "Every key you press now is captured, including Esc. Hold modifiers first for a shortcut.";
+                        wrap: word-wrap;
+                        font-size: 11.5px;
+                        color: Theme.rec-text;
+                    }
+                }
+                if option-label != "": VerticalLayout {
+                    padding-top: 10px;
+                    spacing: 5px;
+                    Text { text: option-label; font-size: 12px; color: Theme.muted; }
+                    Combo { options: options; current: option; selected(v) => { root.set-option(v); } }
+                }
+                if default-text != "": Text {
+                    text: default-text;
+                    wrap: word-wrap;
+                    font-size: 11.5px;
+                    color: Theme.faint;
+                    height: self.preferred-height + 8px;
+                    vertical-alignment: bottom;
+                }
+                Caption { text: "HOW IT TRIGGERS"; height: 36px; vertical-alignment: bottom; }
+                Rectangle { height: 8px; }
+                VerticalLayout {
+                    spacing: 6px;
+                    accessible-role: radio-group;
+                    accessible-label: "How it triggers";
+                    for b in behaviours: Rectangle {
+                        accessible-role: radio-button;
+                        accessible-label: b.name;
+                        accessible-description: b.desc;
+                        accessible-enabled: !b.disabled;
+                        accessible-checkable: true;
+                        accessible-checked: b.on;
+                        accessible-action-default => { if (!b.disabled) { root.set-behaviour(b.value); } }
+                        height: bl.preferred-height;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: b.on ? Theme.accent : bta.has-hover && !b.disabled ? Theme.line2 : Theme.line;
+                        background: b.on ? Theme.accent-soft : Theme.panel2;
+                        opacity: b.disabled ? 0.35 : 1;
+                        bl := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: b.name; font-weight: 500; color: Theme.text; }
+                                Text { text: b.desc; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; }
+                            }
+                            Rectangle {
+                                width: 112px;
+                                height: 34px;
+                                Path {
+                                    viewbox-width: 112;
+                                    viewbox-height: 34;
+                                    commands: b.tl-in;
+                                    stroke: Theme.timeline-in;
+                                    stroke-width: 1.4px;
+                                    fill: transparent;
+                                }
+                                Path {
+                                    viewbox-width: 112;
+                                    viewbox-height: 34;
+                                    commands: b.tl-out;
+                                    stroke: Theme.accent;
+                                    stroke-width: 1.4px;
+                                    fill: transparent;
+                                }
+                            }
+                        }
+                        bta := TouchArea {
+                            mouse-cursor: b.disabled ? not-allowed : pointer;
+                            clicked => { if (!b.disabled) { root.set-behaviour(b.value); } }
+                        }
+                        bkf := KeyFocus { label: "behaviour " + b.name; active: !b.disabled; activate => { root.set-behaviour(b.value); } }
+                        FocusRing { show: bkf.ring; radius: 9px; width: parent.width + 6px; height: parent.height + 6px; }
+                    }
+                }
+                if normal-only: Text { text: "Only “Normal” makes sense for this action."; font-size: 11.5px; color: Theme.faint; height: 26px; vertical-alignment: bottom; }
+                if show-interval: Rectangle {
+                    height: il.preferred-height + 10px;
+                    Rectangle {
+                        y: 10px;
+                        height: il.preferred-height;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: Theme.bg;
+                        il := VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            Text { text: interval-title; font-size: 12px; color: Theme.muted; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Radio { y: 5px; on: interval-fixed; clicked => { root.set-interval-fixed(true); } }
+                                Num { text: every-ms; edited(t) => { root.set-ms(0, t); } }
+                                Text { text: "ms"; color: Theme.muted; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Radio { y: 5px; on: !interval-fixed; clicked => { root.set-interval-fixed(false); } }
+                                Text { text: "Random between"; color: interval-fixed ? Theme.muted : Theme.text; vertical-alignment: center; }
+                                Num { text: min-ms; edited(t) => { root.set-ms(1, t); } }
+                                Text { text: "and"; color: Theme.muted; vertical-alignment: center; }
+                                Num { text: max-ms; edited(t) => { root.set-ms(2, t); } }
+                                Text { text: "ms"; color: Theme.muted; vertical-alignment: center; }
+                            }
+                            Text { text: rate-hint; font-size: 11px; color: Theme.faint; }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 40px;
+            Rectangle { y: 0; height: 1px; background: Theme.line; }
+            Text {
+                x: 16px;
+                text: "Changes apply instantly · preset “" + preset + "”";
+                font-size: 11.5px;
+                color: Theme.faint;
+            }
+        }
+    }
+}

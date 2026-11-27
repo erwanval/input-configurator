@@ -18,7 +18,7 @@ References:
 - Consequence: device coverage beyond our own hardware is best-effort; we don't build infrastructure (device database website, telemetry, update servers…) for a public audience. The in-app update (§6.3) only uses GitHub Releases.
 - **Who runs it:** the author and friends use **Fedora and Bazzite** (both Fedora-based; Bazzite is immutable). SteamOS is nice to have, not a priority.
 - **Updates:** either a one-click update from inside the app (it downloads and installs the new version itself, like Discord), or updates through the package manager. A link to a release page that needs manual download and copying is not enough.
-- **Distribution: a self-installing download with a one-click in-app updater** (§6.3, ADR 0002). Exact download form (single file or archive) is settled in roadmap item T0.
+- **Distribution: a self-installing download with a one-click in-app updater** (§6.3, ADR 0002). The download is a `.tar.gz` archive (decided in spike T0): the user extracts it and starts the app from the extracted folder.
 
 ## 3. Platform scope
 
@@ -532,12 +532,12 @@ These rules are normative: they settle cases the mockup doesn't show.
 **A user service with udev rules (ADR 0008), plus one small root helper** that only hides remapped controllers (below and ADR 0001). Everything else runs as the user. Verified: with uaccess rules, the user can access the Naga/G910 evdev and hidraw nodes and `/dev/uinput`. Virtual controllers get user access automatically (joystick uaccess rule). The app always installs its own udev rule (below).
 
 **Installation** (Fedora and Bazzite first; SteamOS nice to have):
-- A release is **one download containing three binaries**:
+- A release is **one `.tar.gz` archive** (spike T0), signed as a whole with minisign (a `.minisig` file next to it, whose trusted comment carries the version). It holds one folder, `input-configurator-<version>/`, with the executable bits set, containing the udev rule, the icon, the helper's and the rule's own signatures (for install mode, below), and **three binaries**:
   - the GUI: pure Rust, no WebKit (§6.4);
-  - the service: no GUI dependency, linked only against glibc and the system's `libudev.so.1`, built on an old glibc baseline so it runs on every target distro (ADR 0010);
+  - the service: no GUI dependency, linked only against glibc (plus `libgcc_s.so.1`, which every glibc distro ships) and the system's `libudev.so.1`, built on an old glibc baseline so it runs on every target distro (ADR 0010);
   - the controller helper: a **fully static** (musl) binary, installed root-owned at first run (below; ADR 0010).
 - **First run** (the downloaded GUI), with no root needed for these steps:
-  1. Copy the GUI and the service to `~/.local/share/input-configurator/versions/<version>/` and point a `current` symlink at it; the unit and the menu entry run what `current` points to. The downloaded file can then be deleted.
+  1. Copy the GUI and the service to `~/.local/share/input-configurator/versions/<version>/` and point a `current` symlink at it; the unit and the menu entry run what `current` points to. The downloaded archive and its extracted folder can then be deleted.
   2. Write a menu entry (`~/.local/share/applications/`, plus icon) pointing at the installed GUI, so the app is in the menu and the tray's *Open* always finds the GUI.
   3. Write a systemd **user** unit to `~/.config/systemd/user/input-configurator.service`, tied to the graphical session (`WantedBy=` and `PartOf=graphical-session.target`): a text-console or SSH login doesn't start it (no tray, notifications or KWin there), and logging out stops it.
   4. Run `systemctl --user enable --now` on it. "Start remapping when I log in" (Settings, default on) later enables or disables the unit.
@@ -565,7 +565,7 @@ These rules are normative: they settle cases the mockup doesn't show.
 - **Updates: one-click, in the app.**
   - The GUI checks GitHub Releases when it starts (setting **"Check for updates when the app starts"**, default on), and on demand from Settings. The service doesn't poll.
   - When a newer version exists, the GUI shows it with its release notes and an **Update** button.
-  - *Update* downloads the release and **verifies its signature** (minisign; the public key is built into the app) into a folder of its own (`versions/<version>/`). Then: the root step, if needed (below); the old service writes the before-update backup (§5.1 Backups); the service stops (clean exit), the helper restarts if it was replaced, `current` is switched to the new version in one rename, the unit, menu entry and icon are rewritten if they changed, `systemctl --user daemon-reload`, the service starts and the GUI relaunches. The update is kept only once the new service answers the version check within 10 s and keeps running; otherwise `current` goes back, the old service starts again (after restoring the before-update backup if the new one had migrated files), and the GUI reports the failure. If anything fails before the switch, nothing is replaced. The previous version's folder is kept until the next update. A GUI that starts with an incomplete `current` falls back to the newest complete version.
+  - *Update* downloads the release (the same archive as the download) and **verifies its signature** (minisign; the public key is built into the app) into a folder of its own (`versions/<version>/`). Then: the root step, if needed (below); the old service writes the before-update backup (§5.1 Backups); the service stops (clean exit), the helper restarts if it was replaced, `current` is switched to the new version in one rename, the unit, menu entry and icon are rewritten if they changed, `systemctl --user daemon-reload`, the service starts and the GUI relaunches. The update is kept only once the new service answers the version check within 10 s and keeps running; otherwise `current` goes back, the old service starts again (after restoring the before-update backup if the new one had migrated files), and the GUI reports the failure. If anything fails before the switch, nothing is replaced. The previous version's folder is kept until the next update. A GUI that starts with an incomplete `current` falls back to the newest complete version.
   - Updating is never automatic. The update dialog says that remapping stops for a moment while the service restarts and that controllers reconnect, so it's best done outside a game.
   - Root is needed only if the new version changes the udev rule or the helper (one `pkexec` prompt). If the user declines it, the **whole update is cancelled** and nothing is replaced: the GUI and the service always run the same version, and the helper always speaks the service's helper protocol. That root step runs the installed helper's install mode (Controller helper above), which checks the new files' signature itself.
   - **Helper version:** the helper has its own protocol version and embeds no app version, so it changes only when its code does. Its first message on the socket is a fixed hello (protocol version and build hash), checked by the service on every connect; on a mismatch the helper counts as missing (ghost pad visible) and the controller view offers to repair it. The signed release lists the helper's and the udev rule's checksums, and an update asks for root only when the installed ones differ.
@@ -586,8 +586,7 @@ Note: Xbox One pads over **USB** (`xpad`) or the **Xbox Wireless Adapter** (`xon
 ### 6.4 GUI toolkit
 
 **A pure-Rust toolkit (no WebKit)** (ADR 0002): the GUI is a self-installed binary that must run on Fedora and Bazzite without extra system packages. The UI is rebuilt from the mockups; what must be kept is their feel and UX, not their HTML.
-- Candidates: **iced** (MIT; the author's slight preference) and **Slint** (its royalty-free licence requires a visible "Made with Slint" credit; check current terms).
-- Chosen by the comparison spike, roadmap item T0, then recorded as ADR T1.
+- **Slint**, chosen by spike T0 (ADR 0011): its own widgets drawn in the app's palette, each reachable from the keyboard (§7.2) and labelled for screen readers. Its royalty-free licence requires the *About Slint* credit in the Settings tab's About card.
 
 ### 6.5 Data model (conceptual)
 

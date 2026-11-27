@@ -1,0 +1,28 @@
+[package]
+name = "t0-slint"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike T0: the Devices tab and button editor in Slint"
+
+[workspace]
+
+[dependencies]
+t0-core = { path = "../core" }
+# Software renderer instead of the default femtovg (OpenGL): same look here, smaller binary, less
+# memory, and it redraws only what changed (see the T0 report for the numbers).
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "accessibility"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+# Slint does not expose it: turns on fontconfig dlopen in fontique, so the build needs no
+# fontconfig-devel and the binary loads libfontconfig.so.1 at run time.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+# Spike-only: writes the window snapshots used for screenshots.
+png = "0.18"
+t0-install = { path = "../install" }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+strip = true

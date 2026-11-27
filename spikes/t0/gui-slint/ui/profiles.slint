@@ -1,0 +1,218 @@
+// Profiles tab: filterable, sortable list with drag-to-reorder, and an export card with the portal folder picker.
+import { Theme, Icons, ProfileItem } from "theme.slint";
+import { Icon, Caption, Button, Field, Seg, KeyFocus, FocusRing } from "widgets.slint";
+
+export component ProfileList inherits Rectangle {
+    in property <[ProfileItem]> profiles;
+    in property <int> total;
+    in property <bool> custom;
+    callback filter-edited(string);
+    callback sort(bool);
+    callback select(int);
+    // from and to are indexes in the custom order (to = insertion point before the move)
+    callback move(int, int);
+    property <length> row-h: 31px;
+    property <int> drag-from: -1;
+    property <int> drop-at: -1;
+    // Keyboard: arrows move the focus, Alt+Up/Down moves the profile (Custom order), as an
+    // alternative to dragging. The row at focus-req takes the focus on focus-seq changes, or when
+    // it is created after the list was rebuilt (focus-pending).
+    property <int> focus-req: -1;
+    property <int> focus-seq;
+    property <bool> focus-pending;
+    background: Theme.panel;
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            padding-left: 8px;
+            Caption { text: "PROFILES · \{total}"; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: "+ New"; height: 26px; font-size: 12px; }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            Field { placeholder: "Filter…"; edited(t) => { root.filter-edited(t); } }
+        }
+        HorizontalLayout {
+            padding-left: 6px;
+            spacing: 8px;
+            alignment: start;
+            Text { text: "Order"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+            Seg {
+                small: true;
+                items: ["A–Z", "Custom"];
+                current: custom ? 1 : 0;
+                select(i) => { root.sort(i == 1); }
+            }
+        }
+        list := Rectangle {
+            height: profiles.length * row-h;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Profiles";
+            for p[i] in profiles: Rectangle {
+                accessible-role: list-item;
+                accessible-label: p.name + (p.active ? ", active" : "");
+                accessible-item-selected: p.selected;
+                accessible-action-default => { root.select(p.id); }
+                y: i * row-h;
+                height: 30px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: p.selected ? Theme.accent-border : transparent;
+                background: p.selected ? Theme.accent-soft : ta.has-hover && drag-from < 0 ? Theme.panel2 : transparent;
+                opacity: drag-from == i ? 0.4 : 1;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    if custom: Text {
+                        text: "⋮⋮";
+                        font-size: 11px;
+                        letter-spacing: -2px;
+                        color: Theme.faint;
+                        opacity: ta.has-hover ? 1 : 0.45;
+                        vertical-alignment: center;
+                    }
+                    Text { text: p.name; color: Theme.text; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    if p.active: Rectangle {
+                        y: (parent.height - 7px) / 2;
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: Theme.ok;
+                    }
+                }
+                ta := TouchArea {
+                    mouse-cursor: custom ? (drag-from >= 0 ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.pointer;
+                    moved => {
+                        if (custom && (drag-from >= 0 || abs(self.mouse-y - self.pressed-y) > 4px)) {
+                            drag-from = i;
+                            drop-at = clamp(round((i * row-h + self.mouse-y) / row-h), 0, profiles.length);
+                        }
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.up && drag-from >= 0) {
+                            if (drop-at != drag-from && drop-at != drag-from + 1) {
+                                root.move(
+                                    profiles[drag-from].index,
+                                    drop-at < profiles.length ? profiles[drop-at].index : profiles[profiles.length - 1].index + 1);
+                            }
+                            drag-from = -1;
+                            drop-at = -1;
+                        }
+                    }
+                    clicked => { if (drag-from < 0) { root.select(p.id); } }
+                }
+                pkf := KeyFocus {
+                    label: "profile " + p.name;
+                    init => { if (root.focus-pending && root.focus-req == i) { root.focus-pending = false; self.focus(); } }
+                    activate => { root.select(p.id); }
+                    arrow(dir, alt) => {
+                        if (dir != 2 && dir != 3) { return false; }
+                        let to = (dir == 2) ? i - 1 : i + 1;
+                        if (to < 0 || to >= profiles.length) { return true; }
+                        if (alt && custom) {
+                            root.focus-req = to;
+                            root.focus-pending = true;
+                            root.move(p.index, dir == 2 ? profiles[to].index : profiles[to].index + 1);
+                        } else {
+                            root.focus-req = to;
+                        }
+                        root.focus-seq += 1;
+                        return true;
+                    }
+                }
+                property <int> seq: root.focus-seq;
+                changed seq => { if (root.focus-req == i) { root.focus-pending = false; pkf.focus(); } }
+                FocusRing { show: pkf.ring; radius: 7px; width: parent.width + 6px; height: parent.height + 6px; }
+            }
+            if drag-from >= 0: Rectangle {
+                y: drop-at * row-h - 1.5px;
+                height: 2px;
+                background: Theme.accent;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text { text: custom ? "Drag ⋮⋮ to reorder." : "Choose “Custom” to reorder by dragging."; font-size: 11.5px; color: Theme.faint; }
+    }
+}
+
+export component ProfilePage inherits Rectangle {
+    in property <string> name;
+    in property <bool> active;
+    in property <string> folder;
+    callback choose-folder;
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 18px;
+            padding-top: 12px;
+            padding-bottom: 10px;
+            spacing: 10px;
+            Text { text: name; font-size: 17px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+            if active: Rectangle {
+                y: (parent.height - 20px) / 2;
+                height: 20px;
+                width: at.preferred-width + 16px;
+                border-radius: 5px;
+                background: Theme.ok.with-alpha(0.14);
+                at := Text { text: "Active"; font-size: 11px; font-weight: 600; color: Theme.ok; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Rectangle {
+                height: cl.preferred-height;
+                background: Theme.panel;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.line;
+                cl := VerticalLayout {
+                    padding: 16px;
+                    padding-top: 14px;
+                    spacing: 6px;
+                    Text { text: "Export"; font-size: 14px; font-weight: 700; color: Theme.text; }
+                    Text {
+                        text: "Saves this profile, with the presets and macros it uses, as an .icx file you can send to a friend.";
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Theme.muted;
+                    }
+                    HorizontalLayout {
+                        padding-top: 6px;
+                        spacing: 8px;
+                        Text { width: 70px; text: "Save to"; color: Theme.muted; vertical-alignment: center; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            background: Theme.bg;
+                            border-radius: 7px;
+                            border-width: 1px;
+                            border-color: Theme.line2;
+                            Text {
+                                x: 9px;
+                                width: parent.width - 18px;
+                                text: folder == "" ? "No folder chosen" : folder;
+                                color: folder == "" ? Theme.faint : Theme.text;
+                                overflow: elide;
+                            }
+                        }
+                        Button { text: "Choose…"; clicked => { root.choose-folder(); } }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        padding-top: 6px;
+                        Button { text: "Export"; primary: true; enabled: folder != ""; }
+                    }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}

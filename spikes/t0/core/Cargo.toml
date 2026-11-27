@@ -1,0 +1,11 @@
+[package]
+name = "t0-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike T0: toolkit-neutral model, drawings and hit-testing shared by both GUI builds"
+
+[dependencies]
+kurbo = "0.13"
+roxmltree = "0.21"

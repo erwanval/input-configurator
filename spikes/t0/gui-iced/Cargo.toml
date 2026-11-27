@@ -1,0 +1,22 @@
+[package]
+name = "t0-iced"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike T0: the Devices tab and button editor in iced"
+
+[workspace]
+
+[dependencies]
+t0-core = { path = "../core" }
+iced = { version = "0.14", features = ["canvas", "svg", "tokio", "advanced"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "file_chooser", "settings"] }
+kurbo = "0.13"
+png = "0.17"
+t0-install = { path = "../install" }
+tokio = { version = "1", features = ["rt"] }
+
+[profile.release]
+opt-level = 3
+strip = true

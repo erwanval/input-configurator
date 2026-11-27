@@ -1,0 +1,17 @@
+[package]
+name = "t0-service"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Spike T0: hello-world service built as ADR 0010 says (glibc + system libudev only), with tray and IPC hello"
+
+[[bin]]
+name = "input-configurator-service"
+path = "src/main.rs"
+
+[dependencies]
+udev = "0.9"
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+sd-notify = "0.5"
+signal-hook = "0.3"

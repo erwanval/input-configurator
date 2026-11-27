@@ -16,6 +16,7 @@ An ADR records **why** a technical choice was made and which options were reject
 | [0008](0008-user-service-with-udev-rules.md) | A systemd user service with udev `uaccess` rules, not a root system service | Accepted |
 | [0009](0009-devices-identified-by-type-and-slot.md) | Devices are identified by type and slot (connection order), never by unit; nothing unit-specific is stored or exported | Accepted |
 | [0010](0010-service-links-glibc-and-libudev.md) | The service links glibc and the system libudev; the controller helper is a static musl binary | Accepted |
+| [0011](0011-t1-gui-toolkit-slint.md) | T1: the GUI is built with Slint (software renderer, own widgets with keyboard focus, royalty-free licence with the *About Slint* credit) | Accepted |
 
 Roadmap item T (T1–T9) will add one ADR per technical decision, numbered in sequence like the others; each one's title names its T item, and "ADR Tn" in `ROADMAP.md` means that ADR.
 

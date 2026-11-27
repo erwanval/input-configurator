@@ -97,6 +97,16 @@ Checked 2026-11-21 and 2026-11-22. Serial values are not recorded here; only whe
 - **Xbox pad (xone):** a real per-unit value, unchanged after a power cycle and after moving the adapter to another USB port (2026-11-22). `phys` stays `gip0.0`: it identifies the adapter slot, not the pad. Two identical pads: supported in theory, untested (no second identical pad); whether their serials differ may depend on the brand.
 - **KDE pointer settings** are stored per device in `~/.config/kcminputrc`, in sections keyed by vendor, product (in decimal) and name, with no bus, e.g. `[Libinput][5426][103][Razer Razer Naga Trinity]` (5426 = 0x1532, 103 = 0x67). See ADR 0005.
 
+### Install and system facts (spike T0, 2026-11-27)
+Checked with the T0 builds (`spikes/t0/README.md`) on the reference machine and on a Bazzite 42 VM (KDE, glibc 2.41, SELinux enforcing).
+- **Bazzite: `/usr/local` is a symlink to `/var/usrlocal`.** It is writable and survives reboots (that it survives an OS update is still M5's check). A program that compares its own path with `/usr/local/...` sees the `/var/usrlocal/...` path instead: the helper's first no-downgrade check missed this.
+- **SELinux:** after the root step's `restorecon`, the files get the expected labels: helper `usr_t`, units `systemd_unit_file_t`, udev rule `udev_rules_t`, `modules-load.d` entry `etc_t`. The socket-activated helper ran with no AVC denial, and the user service ran from `$HOME`.
+- **Access after the rule is installed:** on the VM the user got ACLs on `/dev/uinput` and the input event nodes at once (`udevadm trigger`, no replug).
+- **Running a downloaded program from Dolphin:**
+  - With KDE's default settings, double-clicking a program that isn't executable (as a browser saves it) asks "Would you like to launch this file?". *Launch* sets its executable bit and runs it. A program extracted from a `.tar.gz` gets the same question.
+  - Dolphin's "open executables" setting (`~/.config/kiorc`, `[Executable scripts] behaviourOnLaunch=open`) instead shows "Choose Application" for both. The reference machine has this setting.
+- **Test VM:** with Secure Boot on, Bazzite stops at a `grub>` prompt ("bad shim signature") until Universal Blue's key is enrolled (MOK). The test VM runs without Secure Boot.
+
 ## Not verified yet
 Each item names the roadmap item that will check it.
 - **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden, a new pad of a type that has virtual pads created hidden from the start (ROADMAP M2, controller helper spike).

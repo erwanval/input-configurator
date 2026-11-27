@@ -1,0 +1,27 @@
+[package]
+name = "t0-install"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Spike T0: self-install, signed update with rollback, and the release tools"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "t0-app"
+path = "src/bin/t0-app.rs"
+
+[[bin]]
+name = "t0-release"
+path = "src/bin/t0-release.rs"
+
+[dependencies]
+minisign-verify = "0.3"
+minisign = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
+sha2 = "0.10"

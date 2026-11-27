@@ -68,3 +68,6 @@ AppImage was chosen before the spec was clear. Since then, the requirements have
 - **The udev rule is installed at every first run**, in the same prompt as the helper, instead of only when access doesn't already work: on the reference machine, access came from rules that OpenRGB and Steam happen to ship.
 - **One installing user per computer** in v1, since the udev rule and the helper are shared.
 - **The service is no longer a fully static musl binary:** ADR 0010 replaces that point (glibc and the system `libudev.so.1`; the helper stays static musl).
+- **Download form** (settled by spike T0): a `.tar.gz` archive, signed as a whole with minisign; the in-app update downloads the same archive (`SPEC.md` §2, §6.3). A single executable file also worked on KDE (Dolphin offers to launch a downloaded program and sets its executable bit), but the archive was chosen: it is the usual form for a Linux download, and half the size (about 10 MB against 22 MB in the spike).
+- **Install folder:** the `bin/` folder named in the "three binaries" bullet above is the `versions/<version>/` folder with its `current` symlink, as the "Install layout" bullet says.
+- **GUI toolkit:** Slint, chosen by spike T0 (ADR 0011).

@@ -1,0 +1,53 @@
+// Colours come from t0_core::palette (set from Rust); the choice System/Light/Dark is resolved here.
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // 0 = follow the system, 1 = light, 2 = dark
+    in-out property <int> choice: 0;
+    // Spike-only switch to measure idle CPU without the pulsing dots (T0_SLINT_NO_ANIM).
+    in property <bool> motion: true;
+    out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
+    out property <bool> dark: choice == 0 ? system-dark : choice == 2;
+
+    in property <color> bg; in property <color> panel; in property <color> panel2; in property <color> panel3;
+    in property <color> line; in property <color> line2;
+    in property <color> text; in property <color> muted; in property <color> faint;
+    in property <color> accent; in property <color> accent-soft; in property <color> on-accent;
+    in property <color> mapped; in property <color> mapped-soft;
+    in property <color> rec; in property <color> rec-soft; in property <color> rec-text; in property <color> ok;
+    in property <color> body-fill; in property <color> body-stroke; in property <color> well;
+    in property <color> hs-fill; in property <color> hs-stroke; in property <color> hs-hover-fill;
+    in property <color> hs-mapped-fill; in property <color> hs-sel-fill;
+    in property <color> lead; in property <color> lead-mapped; in property <color> anchor-dot;
+    in property <color> callout-sel-bg;
+    // Derived shades used by the mockup with alpha.
+    out property <color> accent-border: accent.with-alpha(0.35);
+    out property <color> mapped-border: mapped.with-alpha(0.55);
+    out property <color> rec-border: rec.with-alpha(0.55);
+    out property <color> timeline-in: dark ? #8a93a8 : #8a92a3;
+    out property <color> toast-bg: dark ? #2b3140 : #ffffff;
+}
+
+export global Icons {
+    out property <string> logo: "M5 3h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM15 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM15 7h4m0 0-2-2m2 2-2 2M9 17H5m0 0 2-2m-2 2 2 2";
+    out property <string> mouse: "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v4";
+    out property <string> keyboard: "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
+    out property <string> pad: "M7 7h10a5 5 0 0 1 4.8 6.4l-1 3.4a2.5 2.5 0 0 1-4.3.9L14.5 15h-5l-2 2.7a2.5 2.5 0 0 1-4.3-.9l-1-3.4A5 5 0 0 1 7 7zM8 10v3M6.5 11.5h3";
+    out property <string> target: "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 1v4M12 19v4M1 12h4M19 12h4";
+    out property <string> kbsm: "M5 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM7 14h10";
+    out property <string> folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+}
+
+export struct DeviceItem { name: string, preset: string, changed: int, kind: int }
+export struct ShapeItem { d: string, well: bool }
+export struct HotspotItem {
+    id: string, d: string, lead: string,
+    name: string, value: string, badge: string,
+    mapped: bool, selected: bool, hovered: bool,
+    // label point and anchor point, in drawing units; side 0 = left, 1 = right, 2 = center
+    lx: float, ly: float, ax: float, ay: float, side: int,
+}
+export struct InputItem { id: string, name: string, value: string, badge: string, mapped: bool, selected: bool }
+export struct TileItem { label: string, icon: string, on: bool, kind: int }
+export struct BehItem { name: string, desc: string, on: bool, disabled: bool, tl-in: string, tl-out: string, value: int }
+export struct ProfileItem { id: int, index: int, name: string, active: bool, selected: bool }

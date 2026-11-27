@@ -1,0 +1,418 @@
+import { Theme, Icons, DeviceItem, ShapeItem, HotspotItem, InputItem, TileItem, BehItem, ProfileItem } from "theme.slint";
+import { Icon, Button, Keycap, Seg, Switch, Field, LinkButton, KeyFocus, FocusRing } from "widgets.slint";
+import { DeviceList, Center, Editor } from "devices.slint";
+import { ProfileList, ProfilePage } from "profiles.slint";
+import { SettingsPage } from "settings.slint";
+
+export { Theme }
+export { FocusLog } from "widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "Input Configurator (Slint spike)";
+    preferred-width: 1320px;
+    preferred-height: 780px;
+    min-width: 1100px;
+    min-height: 640px;
+    default-font-size: 13px;
+    background: Theme.bg;
+
+    // Title bar
+    in-out property <int> tab: 0;
+    in property <string> active-profile;
+    in property <[ProfileItem]> menu-profiles;
+    in property <bool> remapping: true;
+    in property <bool> can-undo;
+    // Devices tab
+    in property <[DeviceItem]> devices;
+    in property <int> device;
+    in property <string> dev-name;
+    in property <string> dev-connection;
+    in property <string> dev-usb;
+    in property <string> preset;
+    in property <bool> has-drawing;
+    in property <float> dw: 640;
+    in property <float> dh: 440;
+    in property <[ShapeItem]> body;
+    in property <[HotspotItem]> hotspots;
+    in property <[InputItem]> inputs;
+    in property <bool> over-input;
+    // Editor
+    in property <bool> has-selection;
+    in property <string> input-name;
+    in property <string> input-default;
+    in property <bool> changed;
+    in property <[TileItem]> tiles;
+    in property <int> kind;
+    in property <[string]> caps;
+    in property <bool> capturing;
+    in property <[string]> mods;
+    in property <string> option-label;
+    in property <[string]> options;
+    in property <string> option;
+    in property <string> default-text;
+    in property <[BehItem]> behaviours;
+    in property <bool> normal-only;
+    in property <bool> show-interval;
+    in property <string> interval-title;
+    in property <bool> interval-fixed;
+    in property <string> every-ms;
+    in property <string> min-ms;
+    in property <string> max-ms;
+    in property <string> rate-hint;
+    // Profiles tab
+    in property <[ProfileItem]> profiles;
+    in property <int> profile-total;
+    in property <bool> custom-order;
+    in property <string> profile-name;
+    in property <bool> profile-active;
+    in property <string> folder;
+    // Toast
+    in property <string> toast;
+    // Settings: install and updates
+    in property <string> upd-info;
+    in property <string> upd-message;
+    in property <string> upd-note;
+    in property <string> upd-primary;
+    in property <string> upd-secondary;
+    in property <string> upd-busy;
+    in property <string> upd-error;
+    in property <string> upd-log;
+    callback upd-primary-clicked();
+    callback upd-secondary-clicked();
+
+    // Theme.dark follows the system scheme (portal) or the manual choice; Rust swaps the palette.
+    callback dark-changed;
+    property <bool> dark: Theme.dark;
+    changed dark => { root.dark-changed(); }
+
+    callback set-tab(int);
+    callback set-theme(int);
+    callback menu-filter(string);
+    callback activate-profile(int);
+    callback toggle-remap;
+    callback undo;
+    callback select-device(int);
+    callback hover(float, float);
+    callback click(float, float);
+    callback pick(string);
+    callback choose-kind(int);
+    callback start-capture;
+    callback cancel-capture;
+    // key name, ctrl, shift, alt, meta → handled
+    callback key-down(string, bool, bool, bool, bool) -> bool;
+    callback key-up(string) -> bool;
+    callback set-option(string);
+    callback set-behaviour(int);
+    callback set-interval-fixed(bool);
+    callback set-ms(int, string);
+    callback reset;
+    callback plist-filter(string);
+    callback set-custom-order(bool);
+    callback select-profile(int);
+    callback move-profile(int, int);
+    callback choose-folder;
+
+    // Gives the key focus to the capture scope (called from Rust when capture starts).
+    public function focus-capture() { keys.focus(); }
+
+    keys := FocusScope {
+        // Only focused from Rust when key capture starts; never a Tab stop.
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if (!capturing) { return reject; }
+            return root.key-down(ev.text, ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.meta) ? accept : reject;
+        }
+        key-released(ev) => {
+            if (!capturing) { return reject; }
+            return root.key-up(ev.text) ? accept : reject;
+        }
+
+        VerticalLayout {
+            // ---- title bar ----
+            Rectangle {
+                height: 48px;
+                background: Theme.panel;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 8px;
+                        Icon { y: 14px; d: Icons.logo; size: 20px; color: Theme.accent; }
+                        Text { text: "Input Configurator"; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        padding-left: 8px;
+                        spacing: 2px;
+                        for t[i] in ["Devices", "Macros", "Profiles", "Settings"]: Rectangle {
+                            y: 8px;
+                            height: 32px;
+                            width: tt.preferred-width + 24px;
+                            border-radius: 7px;
+                            background: tab == i ? Theme.panel3 : tta.has-hover ? Theme.panel2 : transparent;
+                            tt := Text { text: t; font-weight: 500; color: tab == i || tta.has-hover ? Theme.text : Theme.muted; }
+                            accessible-role: AccessibleRole.tab;
+                            accessible-label: t;
+                            accessible-item-selected: tab == i;
+                            accessible-action-default => { root.set-tab(i); }
+                            tta := TouchArea { mouse-cursor: pointer; clicked => { root.set-tab(i); } }
+                            tkf := KeyFocus { label: "tab " + t; activate => { root.set-tab(i); } }
+                            FocusRing { show: tkf.ring; radius: 7px; width: parent.width + 6px; height: parent.height + 6px; }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    profile-btn := Rectangle {
+                        y: 8px;
+                        height: 32px;
+                        width: pbl.preferred-width;
+                        background: Theme.panel2;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: pta.has-hover ? Theme.accent : Theme.line2;
+                        pbl := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            Text { text: "Profile"; color: Theme.muted; vertical-alignment: center; }
+                            Text { text: active-profile; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                            Text { text: "▾"; color: Theme.faint; vertical-alignment: center; }
+                        }
+                        accessible-role: combobox;
+                        accessible-label: "Profile";
+                        accessible-value: active-profile;
+                        accessible-action-default => { root.menu-filter(""); menu.show(); }
+                        pta := TouchArea { mouse-cursor: pointer; clicked => { root.menu-filter(""); menu.show(); } }
+                        pkf := KeyFocus { label: "title profile menu"; activate => { root.menu-filter(""); menu.show(); } }
+                        FocusRing { show: pkf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+                        menu := PopupWindow {
+                            x: profile-btn.width - 270px;
+                            y: profile-btn.height + 6px;
+                            width: 270px;
+                            close-policy: close-on-click-outside;
+                            Rectangle {
+                                background: Theme.panel2;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: Theme.line2;
+                                drop-shadow-blur: 24px;
+                                drop-shadow-color: #00000066;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    mf := Field {
+                                        placeholder: "Find a profile…";
+                                        edited(t) => { root.menu-filter(t); }
+                                        init => { self.focus-input(); }
+                                    }
+                                    Rectangle { height: 4px; }
+                                    for p in menu-profiles: Rectangle {
+                                        height: 30px;
+                                        border-radius: 6px;
+                                        background: mta.has-hover ? Theme.panel3 : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            spacing: 8px;
+                                            Text { width: 14px; text: p.active ? "✓" : ""; color: Theme.accent; vertical-alignment: center; }
+                                            Text { text: p.name; color: Theme.text; vertical-alignment: center; }
+                                        }
+                                        accessible-role: list-item;
+                                        accessible-label: p.name;
+                                        accessible-item-selected: p.active;
+                                        accessible-action-default => { root.activate-profile(p.id); menu.close(); }
+                                        mta := TouchArea { clicked => { root.activate-profile(p.id); menu.close(); } }
+                                        mkf := KeyFocus { label: "menu " + p.name; activate => { root.activate-profile(p.id); menu.close(); } }
+                                        FocusRing { show: mkf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
+                                    }
+                                    if menu-profiles.length == 0: Text { text: "   No profile matches"; color: Theme.faint; height: 30px; vertical-alignment: center; }
+                                    Rectangle { height: 1px; background: Theme.line; }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 6px;
+                                        background: gta.has-hover ? Theme.panel3 : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            spacing: 8px;
+                                            Text { width: 14px; text: "⚙"; color: Theme.accent; vertical-alignment: center; }
+                                            Text { text: "Manage profiles…"; color: Theme.text; vertical-alignment: center; }
+                                        }
+                                        gta := TouchArea { clicked => { root.set-tab(2); menu.close(); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Switch {
+                        on: remapping;
+                        on-text: "Remapping on";
+                        off-text: "Remapping paused";
+                        toggled => { root.toggle-remap(); }
+                    }
+                    if tab == 0: Button {
+                        y: 8px;
+                        text: "↶ Undo";
+                        ghost: true;
+                        enabled: can-undo;
+                        clicked => { root.undo(); }
+                    }
+                    Seg {
+                        y: 9px;
+                        small: true;
+                        items: ["System", "Light", "Dark"];
+                        current: Theme.choice;
+                        select(i) => { root.set-theme(i); }
+                    }
+                }
+            }
+            // ---- main ----
+            if tab == 0: HorizontalLayout {
+                vertical-stretch: 1;
+                DeviceList {
+                    width: 220px;
+                    devices: devices;
+                    current: device;
+                    select(i) => { root.select-device(i); }
+                }
+                Center {
+                    horizontal-stretch: 1;
+                    name: dev-name;
+                    connection: dev-connection;
+                    usb-id: dev-usb;
+                    preset: preset;
+                    capturing: capturing;
+                    has-drawing: has-drawing;
+                    dw: dw;
+                    dh: dh;
+                    body: body;
+                    hotspots: hotspots;
+                    inputs: inputs;
+                    over-input: over-input;
+                    hover(x, y) => { root.hover(x, y); }
+                    click(x, y) => { root.click(x, y); }
+                    pick(id) => { root.pick(id); }
+                }
+                Editor {
+                    width: 350px;
+                    has-selection: has-selection;
+                    input-name: input-name;
+                    input-default: input-default;
+                    changed: changed;
+                    preset: preset;
+                    tiles: tiles;
+                    kind: kind;
+                    caps: caps;
+                    capturing: capturing;
+                    mods: mods;
+                    option-label: option-label;
+                    options: options;
+                    option: option;
+                    default-text: default-text;
+                    behaviours: behaviours;
+                    normal-only: normal-only;
+                    show-interval: show-interval;
+                    interval-title: interval-title;
+                    interval-fixed: interval-fixed;
+                    every-ms: every-ms;
+                    min-ms: min-ms;
+                    max-ms: max-ms;
+                    rate-hint: rate-hint;
+                    choose-kind(k) => { root.choose-kind(k); }
+                    start-capture => { root.start-capture(); }
+                    cancel-capture => { root.cancel-capture(); }
+                    set-option(v) => { root.set-option(v); }
+                    set-behaviour(b) => { root.set-behaviour(b); }
+                    set-interval-fixed(f) => { root.set-interval-fixed(f); }
+                    set-ms(w, t) => { root.set-ms(w, t); }
+                    reset => { root.reset(); }
+                }
+            }
+            if tab == 2: HorizontalLayout {
+                vertical-stretch: 1;
+                ProfileList {
+                    width: 220px;
+                    profiles: profiles;
+                    total: profile-total;
+                    custom: custom-order;
+                    filter-edited(t) => { root.plist-filter(t); }
+                    sort(c) => { root.set-custom-order(c); }
+                    select(id) => { root.select-profile(id); }
+                    move(a, b) => { root.move-profile(a, b); }
+                }
+                ProfilePage {
+                    horizontal-stretch: 1;
+                    name: profile-name;
+                    active: profile-active;
+                    folder: folder;
+                    choose-folder => { root.choose-folder(); }
+                }
+            }
+            if tab == 3: SettingsPage {
+                vertical-stretch: 1;
+                info: upd-info;
+                message: upd-message;
+                note: upd-note;
+                primary-label: upd-primary;
+                secondary-label: upd-secondary;
+                busy: upd-busy;
+                error: upd-error;
+                log: upd-log;
+                primary => { root.upd-primary-clicked(); }
+                secondary => { root.upd-secondary-clicked(); }
+            }
+            if tab == 1: Rectangle {
+                vertical-stretch: 1;
+                Text { text: "Not part of the spike."; color: Theme.faint; }
+            }
+            // ---- status bar ----
+            Rectangle {
+                height: 30px;
+                background: Theme.panel;
+                Rectangle { y: 0; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 16px;
+                    Text { text: "● Service running"; font-size: 11.5px; color: Theme.ok; vertical-alignment: center; }
+                    Text { text: "3 devices"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text { text: "Emergency stop: hold"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                        for k[i] in ["Ctrl", "Alt", "Backspace"]: HorizontalLayout {
+                            spacing: 4px;
+                            if i > 0: Text { text: "+"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Keycap { text: k; font-size: 10.5px; } }
+                        }
+                        Text { text: "for 2 s"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- toast ----
+    if toast != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 44px - self.height;
+        width: tl.preferred-width;
+        height: tl.preferred-height;
+        background: Theme.toast-bg;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Theme.line2;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000066;
+        tl := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 14px;
+            Text { text: toast; color: Theme.text; }
+            if toast != "Undone": LinkButton { text: "Undo"; clicked => { root.undo(); } }
+        }
+    }
+}
