@@ -47,3 +47,7 @@ On Linux, a tray icon is a StatusNotifierItem published over the **D-Bus session
 
 ### 2026-11-22
 - **Closing the GUI window** now follows a setting, "Closing the window keeps remapping running in the tray" (default on). Checked: as decided above, the GUI quits and the service keeps running, with its tray, until the tray's *Quit*. Unchecked: closing the window also stops the service, as *Quit* does, so remapping stops and the tray icon disappears. The tray stays owned by the service in both cases; the GUI never stays resident. "Start minimized" stays dropped. The setting applies whether the tray icon is shown or hidden (`SPEC.md` §7.10).
+
+### 2026-11-27
+- **Opening the GUI:** the tray's *Open* launches the GUI in a systemd unit of its own (`systemd-run --user`), never as a child of the service: a child would live in the service's cgroup, so a service restart, an update or a watchdog kill would take the GUI with it (`SPEC.md` §7.10).
+- **Build:** the service still has no GUI libraries, but it now links glibc and the system `libudev.so.1` instead of being a static binary (ADR 0010).

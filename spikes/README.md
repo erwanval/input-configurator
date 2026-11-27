@@ -16,11 +16,11 @@ The reference test machine described in `AGENTS.md`. At the time of these spikes
 ## Results (2026-11-21)
 
 ### Permissions
-- **The desktop user (not in the `input` group)** already has rw ACLs on the Naga/G910 evdev nodes, their hidraw nodes and `/dev/uinput`. These come from rules shipped by Nobara or other installed packages (e.g. `60-inputplumber-uaccess.rules` gives `/dev/uinput` uaccess).
+- **The desktop user (not in the `input` group)** already has rw ACLs on the Naga/G910 evdev nodes, their hidraw nodes and `/dev/uinput`. These come from rules that other installed packages happen to ship, not from a generic rule (rechecked 2026-11-27): the Naga and G910 nodes from OpenRGB's `60-openrgb.rules` (every `046d:*` device, and the Naga by its VID:PID), `/dev/uinput` from Steam's `60-steam-input.rules` (`static_node=uinput`). `60-inputplumber-uaccess.rules` only covers Valve and Sony hidraw nodes.
   - On other distros, the app must install its own udev rule (uaccess on the supported devices' event/hidraw nodes + uinput).
-  - That's spec §6.3 model A, so no root daemon is needed for keyboard/mouse.
+  - That's the user-service model of ADR 0008, so no root daemon is needed for keyboard/mouse.
 - **Nodes created through uinput** are `root:input 0660` **without** a user ACL, so the user can't read back their own virtual keyboard. That doesn't matter: the app never needs to.
-- **Exception: joystick nodes.** systemd's `70-uaccess.rules` tags `ID_INPUT_JOYSTICK` devices with uaccess, so a virtual controller *will* be readable by games running as the user. This is required for controller output. To be confirmed in the controller spike.
+- **Exception: joystick nodes.** systemd's `70-uaccess.rules` tags `ID_INPUT_JOYSTICK` devices with uaccess, so a virtual controller *will* be readable by games running as the user. This is required for controller output. Confirmed in the controller spike (below).
 
 ### Razer Naga Trinity (`1532:0067`) — `probe.py`, `naga_remap.py`
 | USB interface | evdev name | What it emits |
@@ -95,7 +95,7 @@ Checked 2026-11-21 and 2026-11-22. Serial values are not recorded here; only whe
 - **G910:** a non-placeholder value. Unique per unit: unverified (one unit only).
 - **Logitech wireless keyboard (`046d:4023`) and mouse (`046d:4091`):** `00-00-00-00`, a placeholder.
 - **Xbox pad (xone):** a real per-unit value, unchanged after a power cycle and after moving the adapter to another USB port (2026-11-22). `phys` stays `gip0.0`: it identifies the adapter slot, not the pad. Two identical pads: supported in theory, untested (no second identical pad); whether their serials differ may depend on the brand.
-- **KDE pointer settings** are stored per device in `~/.config/kcminputrc`, in sections keyed by bus, vendor, product and name, e.g. `[Libinput][5426][103][Razer Razer Naga Trinity]` (5426 = 0x1532, 103 = 0x67). See ADR 0005.
+- **KDE pointer settings** are stored per device in `~/.config/kcminputrc`, in sections keyed by vendor, product (in decimal) and name, with no bus, e.g. `[Libinput][5426][103][Razer Razer Naga Trinity]` (5426 = 0x1532, 103 = 0x67). See ADR 0005.
 
 ## Not verified yet
 Each item names the roadmap item that will check it.
@@ -107,8 +107,13 @@ Each item names the roadmap item that will check it.
 - **G910 G-keys in hardware mode:** whether G1–G9 send `MSC_SCAN` values different from the real F1–F9 keys, so press to find can tell them apart under No preset (ROADMAP M2).
 - **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
-- **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way) (ROADMAP M2, ADR 0009).
+- **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way: by sysfs path as text, physical pads would come before `/devices/virtual/` ones) (ROADMAP M2, ADR 0009).
 - **Slot order at service start:** that the sysfs input number (`inputN`) follows connection order, to order devices that share a USB port path (several pads on one xone adapter) or have none (Bluetooth) (ROADMAP M0, SPEC §4.2).
+- **KWin settle delay:** how long KWin takes to start reading a new uinput device, so the first events aren't lost (ROADMAP M1).
+- **G910 mode change with a G-key held:** what the keyboard sends when the G-key mode changes while a G-key is held, in both directions (ROADMAP M2).
+- **Udev properties of xone pads:** which carry the adapter's `045e:02fe` and which the pad's `045e:02ea` (ROADMAP M2).
+- **Helper hide rules across a session switch:** that the pad's ACL stays removed after a VT switch, also on Bazzite with InputPlumber (ROADMAP M2).
+- **ACLs after the access rule is installed or removed:** whether `/dev/uinput` and the input nodes get or lose their ACL without a replug (ROADMAP M5).
 - **Steam Input on** with the real pad hidden by the helper: whether games then work through Steam Input wrapping our virtual pad, or Steam Input must stay off (ROADMAP M2).
 - **Absolute cursor with display scaling** other than 100 %: that KWin's logical coordinates match the absolute pointer's range (ROADMAP M3).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).

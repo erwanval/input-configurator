@@ -57,3 +57,9 @@ Once the service grabs a device, the desktop no longer sees it. It sees the virt
 ### 2026-11-26
 - **Identical devices:** from slot 2 on, a virtual device's name carries the slot number ("Razer Naga Trinity 2 (Input Configurator)"), so two identical mice keep separate KDE settings. The name follows the slot (ADR 0009).
 - **Lifetime of the macro pointer and the absolute pointer:** each is created when an active preset or Global button uses a macro with relative moves (macro pointer) or absolute positions (absolute pointer), and kept until a full release, never created per run (`SPEC.md` §5.2 Virtual devices).
+
+### 2026-11-27
+- **LEDs in the fixed set:** the fixed capability set of a virtual keyboard or mouse includes the keyboard LEDs (`EV_LED`), since uinput passes LED changes back only if they were declared at creation. M1 checks that this doesn't change how KDE classifies a mouse's virtual device (`SPEC.md` §5.2 Virtual devices).
+- **Correction:** KDE's per-device section is keyed by vendor, product and name, with no bus, as the verified example shows; names are what keep two virtual devices with the same ids apart.
+- **Creation before the grab:** a virtual keyboard or mouse is created as soon as the configuration may emit through it, and the real node is grabbed only once KWin has had time to open it (settle delay measured in M1), so the first keys after a hotplug or resume aren't lost.
+- **Capability allow-list:** keys, mouse buttons, every relative axis (horizontal wheel included) and LEDs; `BTN_MISC`, joystick, gamepad, tablet, `BTN_WHEEL`, `BTN_DPAD_*` and `BTN_TRIGGER_HAPPY*` codes stay out. The macro and absolute pointers have mouse buttons so udev tags them as mice. Virtual pads always have rumble and a USB bus type (`SPEC.md` §5.2 Virtual devices, Controllers).

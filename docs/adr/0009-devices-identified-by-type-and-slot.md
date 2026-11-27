@@ -56,3 +56,10 @@ The detailed rules are in `SPEC.md` §4.2 and §5.1.
 - **A kept virtual pad whose last pad had a usable serial waits for that serial:** another pad of the type no longer takes it over, and with it the sleeping pad's slot and player number. Takeover is left to kept pads whose last pad had no usable serial, and to the virtual pad created for keyboard or mouse output alone, which belongs to no slot (`SPEC.md` §4.2 rule 3, §5.2 Controllers).
 - **Device settings** no longer include the Naga's panel in use: it is state, kept outside the configuration (`SPEC.md` §6.5).
 - **Forget this slot** moves the known slots above it down one place when none of them is connected, so their settings don't wait for a second device (`SPEC.md` §4.2).
+
+### 2026-11-27
+- **Known slots** include slots a device fills and slots with a kept virtual pad.
+- **Player order** is the order the existing virtual pads were created; Controller 1 is the oldest. It follows slot order as long as each pad was virtualised when it connected. *Release this controller* drops a kept virtual pad whose pad doesn't come back.
+- **The keyboard-only Controller 1 pad is taken over first**, before any serial or port-path match.
+- **Serials:** one seen on two devices of the same type in a session is unusable for that type.
+- **`$XDG_RUNTIME_DIR`** is cleared when the user's last session ends (not at every logout) and at reboot; its files carry a version and a session tag (`SPEC.md` §4.2).

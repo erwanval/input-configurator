@@ -35,3 +35,9 @@ Presets, profiles, macros, device settings and app settings are stored as files 
 ### 2026-11-26
 - **Files are named by item id**, in a folder per kind (per type for presets), so *Reset* of a broken file keeps its id and type. Device settings are one file per slot (ADR 0009), not per physical device.
 - **Runtime state** (last active profile, paused state, the Naga's panel in use, the pointer speed hint flag) is kept in `$XDG_STATE_HOME/input-configurator/state.toml`, outside the configuration folder. It isn't watched, exported or undone, and a profile switch no longer rewrites a configuration file (`SPEC.md` §6.5).
+
+### 2026-11-27
+- **Files:** generic type files are stored too, one per type (`SPEC.md` §6.5), and deleted once the type has nothing left.
+- **The path is the only source** of an item's id, type and slot; item files don't contain them. Only `<id>.toml` files with a valid id are loaded.
+- **Unknown keys make a file broken** (strict), since every schema change bumps `version`; missing keys take their defaults.
+- **Safe writes:** fsync before and after the rename, and multi-file changes ordered so no file ever refers to a missing item; an interrupted Restore runs again at start.

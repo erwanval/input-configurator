@@ -40,7 +40,7 @@ If the spec doesn't answer a question, **ask the author**, then record the answe
 ## Safety rules for real input devices
 
 Breaking these can leave the author without a working keyboard.
-- Grab **one evdev node at a time**, chosen by VID:PID + USB interface (`phys` suffix `/inputN`), **never by name**.
+- Each grab targets **one evdev node**, chosen by VID:PID + USB interface (`phys` suffix `/inputN`), **never by name** and never a whole device at once. Experimental tools grab one node at a time.
 - Every grab is released on every exit path. Experimental tools also get a hard timeout and stop on the **Pause** key.
 - Never grab a keyboard unless the emergency stop (hold Ctrl+Alt+Backspace for 2 s) works.
 - Device state changes (G910 G-key software mode) are undone on exit.
@@ -67,7 +67,7 @@ Tracked files must be safe to share. They never contain:
 - **Behaviour** goes in `SPEC.md` (§5.2 is normative). Unresolved points stay as inline **[OPEN]** markers.
 - **Technical choices:** when a decision is a choice between alternatives that a future session might undo without knowing why, propose an ADR with a one-line reason. Write it only after the author agrees. Procedure and template: `docs/adr/README.md`.
 - **ADRs are immutable once accepted.** A *Proposed* ADR can be edited freely. Once *Accepted*, its body is frozen, and the only changes allowed are:
-  - the Status line gets "Superseded by ADR NNNN (date)";
+  - the Status line gets "Superseded by ADR NNNN (date)", or "Partly superseded by ADR NNNN (date)" naming the point it replaces;
   - a dated `## Amendments` section at the end;
   - fixing broken links.
 

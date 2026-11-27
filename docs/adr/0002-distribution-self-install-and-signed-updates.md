@@ -1,6 +1,6 @@
 # ADR 0002: Distribution as a self-installing download with signed in-app updates
 
-- **Status:** Accepted (2026-11-21). Replaces the earlier AppImage choice. The exact download form (single file or archive) is settled by spike T0.
+- **Status:** Accepted (2026-11-21). Partly superseded by ADR 0010 (2026-11-27): the service is no longer a fully static musl binary; the rest stands. Replaces the earlier AppImage choice. The exact download form (single file or archive) is settled by spike T0.
 - **Related:** `SPEC.md` §2, §6.3, §6.4; `ROADMAP.md` T0, T1, T9, M5; ADR 0001 (root helper).
 
 ## Context
@@ -58,3 +58,13 @@ AppImage was chosen before the spec was clear. Since then, the requirements have
 
 ### 2026-11-24
 - **An update is all or nothing.** When it needs the root prompt (the udev rule or the helper changed) and the user declines it, the whole update is cancelled and nothing is replaced, so the GUI, the service and the helper never run different versions (`SPEC.md` §6.3).
+
+### 2026-11-27
+- **When the helper is installed** (replaces the helper half of the 2026-11-22 entry): at first run, per ADR 0001's 2026-11-26 amendment.
+- **A release contains three binaries:** the GUI, the service and the controller helper. First run copies the GUI and the service to `~/.local/share/input-configurator/bin/`; the helper is installed root-owned (`SPEC.md` §6.3).
+- **The before-update backup** is written before every update by the running (old) service, before the binaries are replaced, so it is in the old file format (`SPEC.md` §5.1 Backups).
+- **Install layout:** each version goes in `versions/<version>/`, with a `current` symlink that the unit and the menu entry use. An update switches `current` in one rename and is kept only once the new service answers within 10 s; otherwise it rolls back by itself (`SPEC.md` §6.3).
+- **Versions** (replaces the 2026-11-24 "never run different versions"): the GUI and the service always run the same version; the helper has its own protocol version and may stay on an older build while the protocol matches, so most updates need no root prompt.
+- **The udev rule is installed at every first run**, in the same prompt as the helper, instead of only when access doesn't already work: on the reference machine, access came from rules that OpenRGB and Steam happen to ship.
+- **One installing user per computer** in v1, since the udev rule and the helper are shared.
+- **The service is no longer a fully static musl binary:** ADR 0010 replaces that point (glibc and the system `libudev.so.1`; the helper stays static musl).

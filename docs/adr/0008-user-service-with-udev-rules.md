@@ -28,3 +28,9 @@ Verified on the reference machine (`spikes/README.md`, Permissions):
 - Any program run by the user can read the input devices covered by the rule: the same exposure as being in the `input` group. That's acceptable for this audience, and the setup dialog says so.
 - The app must ship and install its own udev rule on distros that don't already grant this access (`SPEC.md` §6.3).
 - The service only has device access while its session is the active local one. It must wait quietly while the session is inactive (`SPEC.md` §5.2, Suspend, resume, user switching).
+
+## Amendments
+
+### 2026-11-27
+- **An inactive session closes the device files.** logind removes access for new opens but doesn't revoke files already open. When its session becomes inactive, the service does a full release and closes every evdev and hidraw file it has open, and reopens them when the session is active again; otherwise it would go on reading the other user's keys (`SPEC.md` §5.2 Suspend, resume, user switching).
+- **The udev rule is always installed** (no "already works" check), leaves out virtual devices so the app's own virtual keyboards and mice stay unreadable, and gives `/dev/uinput` `static_node=uinput`. The root step reloads udev and loads `uinput`; *Fix device access* repeats it later (`SPEC.md` §6.3).

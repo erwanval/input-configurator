@@ -7,7 +7,7 @@ An ADR records **why** a technical choice was made and which options were reject
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](0001-root-helper-for-controller-hiding.md) | A small root helper hides remapped controllers from games and restores them on every exit path | Accepted |
-| [0002](0002-distribution-self-install-and-signed-updates.md) | A self-installing download into `$HOME` with one-click signed in-app updates; pure-Rust GUI (no WebKit) | Accepted |
+| [0002](0002-distribution-self-install-and-signed-updates.md) | A self-installing download into `$HOME` with one-click signed in-app updates; pure-Rust GUI (no WebKit) | Accepted; partly superseded by 0010 |
 | [0003](0003-tray-owned-by-the-service.md) | The tray icon belongs to the service (StatusNotifierItem over D-Bus), not to the GUI | Accepted |
 | [0004](0004-safety-and-failure-handling.md) | Emergency stop independent of the engine, watchdog, crash-loop guard, saved paused state | Accepted |
 | [0005](0005-one-virtual-device-per-physical-device.md) | One virtual device per physical device, with stable names; our own devices are recognised by sysfs path | Accepted |
@@ -15,8 +15,9 @@ An ADR records **why** a technical choice was made and which options were reject
 | [0007](0007-toml-storage-format.md) | TOML for configuration files and for the `.icx` export | Accepted |
 | [0008](0008-user-service-with-udev-rules.md) | A systemd user service with udev `uaccess` rules, not a root system service | Accepted |
 | [0009](0009-devices-identified-by-type-and-slot.md) | Devices are identified by type and slot (connection order), never by unit; nothing unit-specific is stored or exported | Accepted |
+| [0010](0010-service-links-glibc-and-libudev.md) | The service links glibc and the system libudev; the controller helper is a static musl binary | Accepted |
 
-Roadmap item T (T1–T9) will add one ADR per technical decision.
+Roadmap item T (T1–T9) will add one ADR per technical decision, numbered in sequence like the others; each one's title names its T item, and "ADR Tn" in `ROADMAP.md` means that ADR.
 
 ## When to write one
 
@@ -28,10 +29,10 @@ The agent proposes candidates, each with a one-line reason, and writes a file on
 
 - **Proposed:** a draft. It can be edited freely until the author accepts it.
 - **Accepted:** the body is frozen. The only changes allowed are:
-  - the Status line gets "Superseded by ADR NNNN (date)";
+  - the Status line gets "Superseded by ADR NNNN (date)", or "Partly superseded by ADR NNNN (date)" naming the point it replaces;
   - a dated `## Amendments` section at the end;
   - fixing broken links.
-- **Amend** to add detail or to resolve an [OPEN] point without reversing the decision. **Supersede** with a new ADR when the decision itself changes; the new ADR says what it replaces in its Status line.
+- **Amend** to add detail or to resolve an [OPEN] point without reversing the decision. **Supersede** with a new ADR when the decision itself changes; the new ADR says what it replaces in its Status line, and the old ADR's Status line says it is superseded, or partly superseded when only one point is replaced (the index shows it too).
 
 ## Writing one
 

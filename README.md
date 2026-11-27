@@ -2,7 +2,7 @@
 
 Remap keyboard, mouse and game-controller buttons on Linux, with ease of use as the top priority: see your device, click the button, choose what it does.
 
-**Status:** work in progress, no code yet. The specification and the UX mockup are done; the roadmap is in `ROADMAP.md`.
+**Status:** work in progress, no code yet. The specification is done; the UX mockup (v3) gets an update to v4 before GUI work starts (ROADMAP M4, step 0). The roadmap is in `ROADMAP.md`.
 
 MIT licence.
 
