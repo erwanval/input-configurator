@@ -299,7 +299,7 @@ These rules are normative: they settle cases the mockup doesn't show.
 - **Keys held elsewhere combine with remapped output.** The service never releases or hides what the user holds on other inputs: Shift held on the keyboard plus a mouse button mapped to Ctrl+C gives Ctrl+Shift+C, and a macro played while the user holds a key plays with that key held. Games rely on this (Shift + a remapped key).
 - **Kernel key repeat** (events with value 2) is never a press: it doesn't toggle, start a turbo or restart anything. It is dropped on grabbed nodes, since the desktop does its own key repeat, and virtual keyboards don't turn on kernel repeat.
 - **Lost events:** if the kernel reports lost events on a node (`SYN_DROPPED`), the service re-reads its key and axis state and treats every difference as a press or release (a release still goes to whatever handled the press).
-- **The service never opens or grabs its own virtual devices' event nodes** (LED and rumble requests reach it on the uinput file it created them with). It recognises them by their sysfs path (under `/devices/virtual/`) plus a `phys` string of its own, never by name. This matters most for virtual pads: the user can read them, and they look exactly like a real Xbox 360 pad.
+- **The service never opens or grabs its own virtual devices' event nodes** (LED and rumble requests reach it on the uinput file it created them with). It recognises them by their sysfs path (under `/devices/virtual/`) plus a `phys` string of its own, never by name. A test build also accepts simulated devices, marked by another `phys` prefix (§6.2). This matters most for virtual pads: the user can read them, and they look exactly like a real Xbox 360 pad.
 
 **Behaviours.**
 - Turbo interval = one full press+release period: 100 ms means 10 presses/s, held for 50 ms and released for 50 ms. The first press is emitted **immediately** on the physical press.
@@ -526,6 +526,7 @@ These rules are normative: they settle cases the mockup doesn't show.
 - "Press to find", live feedback and the Test view get their events from the service over IPC. The GUI never opens input devices: it couldn't see a grabbed device's events anyway.
 - **The engine core is testable without devices:** a pure state machine, events in → events out with timestamps. Most behaviour (turbo, toggle, macros, profile switching) is covered by unit tests.
 - A normal user can create uinput devices but **can't read them back** (`spikes/README.md`; our udev rule leaves virtual devices out, §6.3), so tests use an injectable output sink rather than a loopback.
+- **Test mode for simulated devices** (ADR 0012): a test build of the service (Cargo feature `simulated-devices`, never in release builds) treats a node under `/devices/virtual/` as a physical device when its `phys` starts with `ic-sim/`. The test harness creates such devices with uinput (and uhid for the vendor protocols), from device descriptions recorded on the real hardware, and only in the test VMs: on the author's desktop their events would reach the desktop as real input. Every other virtual node stays ignored (§5.2 Virtual devices).
 
 ### 6.3 Permissions and installation
 

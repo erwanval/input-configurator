@@ -4,6 +4,7 @@
 > Each item is meant to be picked up by an agent **with no memory of the design discussions**: everything it needs is in the files listed under "Read first". If something is missing or ambiguous, ask the author instead of guessing.
 > Milestones are ordered; each ends with something usable on the reference test machine. No dates (personal project).
 > **Status** is the marker at the end of each item's heading: `[todo]`, `[in progress]` or `[done]`. Update it in the same commit as the work.
+> **Checks** in each "Done when" run through the test harness (T10, ADR 0012) wherever possible; the author's checklist covers only what needs a person (real hardware, games, look and feel, acceptance).
 
 ## T0 — GUI toolkit and packaging spike (before the T ADRs) [done]
 **Read first:** SPEC §2, §6.3, §6.4, §7; `mockups/v3/index.html` (button editor and Profiles tab).
@@ -28,15 +29,17 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 | T6 | **KDE integration** | KWin script ↔ service channel for reading the cursor position (spike used the journal; the app should use `callDBus` back to the service; the service loads the script over D-Bus at start and unloads it on exit, SPEC §5.1 Macros), and detection of screen-layout changes for the absolute pointer. |
 | T7 | **Device definition files and drawings** | Format of the shipped device definition files and SVGs (inputs, positions, variants, and each input's **standard role** where one exists, for preset conversion, SPEC §5.1 Profiles), the **virtual pad identity** for controllers (name, VID:PID, version, button labels; default Xbox 360, SPEC §5.2 Controllers), how nodes are grouped into one device and the input-id roles of generic devices (USB interface, and other buses; SPEC §4.2, §6.5), sibling nodes on one interface (checked on the Naga's and G910's interface 1 with M0's `--list`), and a generic type whose vendor and product are both 0 (keyed by bus and name), and how the GUI renders them. Uses the mockup's drawings as placeholders until M6. |
 | T8 | **Logging & diagnostics** | Log location, levels, and a "copy diagnostics" button for friends' bug reports (device list, versions, no keystrokes). |
-| T9 | **CI and releases** | GitHub Actions (or local only): build, `clippy`, tests, release artefact (a `.tar.gz` with the GUI, service and static controller helper, SPEC §6.3) signed with minisign, published to GitHub Releases for the in-app updater (SPEC §6.3). Keep the private signing key off CI if practical. |
+| T9 | **CI and releases** | GitHub Actions (or local only): build, `clippy`, tests, release artefact (a `.tar.gz` with the GUI, service and static controller helper, SPEC §6.3) signed with minisign, published to GitHub Releases for the in-app updater (SPEC §6.3). Keep the private signing key off CI if practical. The release job checks that no test feature (`simulated-devices`, `slint/mcp`) is built in (ADR 0012). |
+| T10 | **Test harness** | **Decided: ADR 0012.** Layers that run without the author: engine unit tests; service tests with simulated devices (uinput, uhid) in the test VMs through the service's test mode; headless GUI tests through Slint's testing API; desktop integration in a virtual KWin; system tests in test VMs (Nobara KDE and Bazzite KDE every run, Fedora KDE per milestone, Fedora GNOME per release; clean snapshot per run, `pkexec` without a password there only, release mock inside the VM); and short batched author checklists for real hardware, games, look and feel and acceptance. Recorded fixtures are reviewed by the author before they're tracked. |
 
-**Done when:** spike T0 is done and ADRs T1–T9 are approved by the author.
+**Done when:** spike T0 is done and ADRs T1–T10 are approved by the author.
 
 ---
 
 ## M0 — Project skeleton [todo]
-**Read first:** SPEC §4.2, §5.1 Safety, §5.2, §6; ADRs 0004, 0006, 0008, 0009, 0010 and T1–T9; `spikes/README.md`.
+**Read first:** SPEC §4.2, §5.1 Safety, §5.2, §6; ADRs 0004, 0006, 0008, 0009, 0010 and T1–T10; `spikes/README.md`.
 - Workspace per T2, CI per T9, `LICENSE` (MIT) already present.
+- **Test harness per T10 (ADR 0012)**, built first so later checks run without the author: the service's `simulated-devices` test mode, the device simulator (uinput, then uhid), the recorder for device descriptions, the test VM runner (snapshot revert, polkit rule, release mock, SSH), the headless GUI helpers, and one entry point. The author installs the Nobara, Fedora KDE and Fedora GNOME VMs once and records each device once (checklists provided).
 - Device discovery: list physical devices with their type and slot (SPEC §4.2, ADR 0009), their nodes' USB interfaces and capabilities. Slot map kept in `$XDG_RUNTIME_DIR` across service restarts; ties in USB port path broken by `inputN`, after checking that `inputN` follows connection order (SPEC §4.2).
 - Safety foundations, in place before any remapping:
   - per-node grabs (each grab targets one node, chosen by VID:PID + USB interface, never by name);

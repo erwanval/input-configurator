@@ -17,8 +17,9 @@ An ADR records **why** a technical choice was made and which options were reject
 | [0009](0009-devices-identified-by-type-and-slot.md) | Devices are identified by type and slot (connection order), never by unit; nothing unit-specific is stored or exported | Accepted |
 | [0010](0010-service-links-glibc-and-libudev.md) | The service links glibc and the system libudev; the controller helper is a static musl binary | Accepted |
 | [0011](0011-t1-gui-toolkit-slint.md) | T1: the GUI is built with Slint (software renderer, own widgets with keyboard focus, royalty-free licence with the *About Slint* credit) | Accepted |
+| [0012](0012-t10-test-harness.md) | T10: tests run without the author: simulated devices in a test VM through the service's test mode, a headless GUI, author checklists only for what needs a person | Accepted |
 
-Roadmap item T (T1–T9) will add one ADR per technical decision, numbered in sequence like the others; each one's title names its T item, and "ADR Tn" in `ROADMAP.md` means that ADR.
+Roadmap item T (T1–T10) will add one ADR per technical decision, numbered in sequence like the others; each one's title names its T item, and "ADR Tn" in `ROADMAP.md` means that ADR.
 
 ## When to write one
 

@@ -36,6 +36,7 @@ If the spec doesn't answer a question, **ask the author**, then record the answe
 - Nobara (Fedora-based), KDE Plasma 6 Wayland, two 1920×1080 screens (3840×1080 layout), **AZERTY** keyboard layout (catches keycode-vs-keysym bugs).
 - Razer Naga Trinity (`1532:0067`), Logitech G910 (`046d:c335`), Xbox One controller through the Xbox Wireless Adapter (`xone` driver, pad `045e:02ea`).
 - Test game for controllers: Ember Knights (Steam, Proton, Steam Input disabled).
+- **Test VMs** under libvirt on the reference machine, for system tests and simulated devices (ADR 0012): Nobara KDE and Bazzite KDE on every run, Fedora KDE at each milestone's end, Fedora GNOME before a release. How to drive them: the `test-vm` skill. Start only the ones a run needs, and shut them down after use.
 
 ## Safety rules for real input devices
 
@@ -46,6 +47,7 @@ Breaking these can leave the author without a working keyboard.
 - Device state changes (G910 G-key software mode) are undone on exit.
 - Controllers hidden by the root helper are restored on every exit path, including a crash of the service or the helper (ADR 0001).
 - Never write to device firmware or onboard memory (Razer/Logitech) unless the roadmap item explicitly says so, and then only after reading the current value first, with the author present.
+- Simulated input devices (uinput, uhid) and root steps run only in the test VMs, never on the author's desktop: the desktop would receive simulated keys as real input (ADR 0012).
 
 ## Privacy
 
@@ -60,7 +62,8 @@ Tracked files must be safe to share. They never contain:
 
 - Challenge the author: point out wrong assumptions and propose better options, with reasons. The author makes the final call.
 - Restate an answer you read as ambiguous before acting on it. A terse "yes" to your own paraphrase is not a confirmation.
-- Agents can't press buttons. Hardware verification means a short checklist for the author: what to run, what to press, what to report.
+- **Don't wait on the author when a tool can check it.** Run checks through the test harness (ADR 0012) first. If a check could be automated but the tool doesn't exist yet, propose building it. The author's checklist covers only what needs a person: real hardware, games, look and feel, acceptance. Keep it short, batched, and give exact commands: what to run, what to press, what to report.
+- **Never show windows on the author's desktop.** Run GUIs headless (Slint's testing backend), in a virtual KWin (`kwin_wayland --virtual`, own D-Bus session) or in a test VM. Desktop screenshot tools are off limits: they capture the author's other windows. Ask first if a visible window is unavoidable.
 
 ## Recording decisions
 
@@ -91,3 +94,4 @@ Tracked files must be safe to share. They never contain:
 - Under `.claude/`, only the `SKILL.md` files in `.claude/skills/` are tracked. Everything else (autoharness state, skill `references/`, ledgers, sidecars) is git-ignored.
 - Before staging a new or changed `SKILL.md`, show its diff to the author and check it against the Privacy rules.
 - Project rules belong in this file, not in a skill. A skill holds only how-to lessons, and links here for the rules.
+- No tool writes skills on its own. When a session teaches a reusable how-to, the agent proposes a new skill or an update (one line of reason each), checks every claim in it against what actually happened, and writes it after the author agrees.

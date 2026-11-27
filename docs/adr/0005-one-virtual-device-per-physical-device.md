@@ -63,3 +63,6 @@ Once the service grabs a device, the desktop no longer sees it. It sees the virt
 - **Correction:** KDE's per-device section is keyed by vendor, product and name, with no bus, as the verified example shows; names are what keep two virtual devices with the same ids apart.
 - **Creation before the grab:** a virtual keyboard or mouse is created as soon as the configuration may emit through it, and the real node is grabbed only once KWin has had time to open it (settle delay measured in M1), so the first keys after a hotplug or resume aren't lost.
 - **Capability allow-list:** keys, mouse buttons, every relative axis (horizontal wheel included) and LEDs; `BTN_MISC`, joystick, gamepad, tablet, `BTN_WHEEL`, `BTN_DPAD_*` and `BTN_TRIGGER_HAPPY*` codes stay out. The macro and absolute pointers have mouse buttons so udev tags them as mice. Virtual pads always have rumble and a USB bus type (`SPEC.md` §5.2 Virtual devices, Controllers).
+
+### 2026-11-28
+- **Simulated devices in test builds** (ADR 0012): a test build of the service (Cargo feature `simulated-devices`, never in release builds) treats a virtual node whose `phys` starts with `ic-sim/` as a physical device, so the test harness can feed it simulated keyboards, mice and pads. The service's own virtual devices keep their own `phys` prefix and stay ignored (`SPEC.md` §5.2 Virtual devices, §6.2).
