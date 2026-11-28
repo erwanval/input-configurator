@@ -1,0 +1,131 @@
+//! `ic-sim`: records device descriptions and plays simulated devices (ADR 0012).
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use ic_sim::description::Description;
+use ic_sim::{guard, record, scenario, watch};
+
+const HELP: &str = "\
+ic-sim <command>
+
+  record <vid>:<pid> [--phys-prefix <p>] [--out <file>]
+      Write a device description of a connected device. Read-only: no event is read and
+      the serial isn't recorded. Safe on a desktop.
+  play <scenario.toml>
+      Create simulated devices and play the scenario's steps.            (test VMs only)
+  create <description.toml> [--port <usb port path>] [--seconds <n>]
+      Create one simulated device until killed or for n seconds.        (test VMs only)
+  watch <phys prefix> [--for-ms <n>]
+      Print the key events of simulated nodes (ic-sim/…) or of the service's own virtual
+      devices (input-configurator/…) for n ms (default 2000).          (test VMs only)
+  check-vm
+      Say whether this machine counts as a test VM.
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["record", ids, rest @ ..] => cmd_record(ids, rest),
+        ["play", path] => in_vm().and_then(|()| scenario::Scenario::load(Path::new(path))?.play()),
+        ["create", path, rest @ ..] => in_vm().and_then(|()| cmd_create(path, rest)),
+        ["watch", prefix, rest @ ..] => in_vm().and_then(|()| {
+            let ms = option(rest, "--for-ms")?
+                .map(|s| s.parse::<u64>().map_err(|_| format!("bad --for-ms {s}")))
+                .transpose()?
+                .unwrap_or(2000);
+            watch::watch(prefix, ms)
+        }),
+        ["check-vm"] => guard::check().map(|why| println!("{why}")),
+        [] | ["help"] | ["--help"] | ["-h"] => {
+            print!("{HELP}");
+            Ok(())
+        }
+        _ => Err(format!("unknown command\n\n{HELP}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ic-sim: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn in_vm() -> Result<(), String> {
+    guard::check().map(|_| ())
+}
+
+/// `--name value` pairs after the positional arguments.
+fn option<'a>(rest: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
+    let mut it = rest.iter();
+    let mut found = None;
+    while let Some(a) = it.next() {
+        let value = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+        if !a.starts_with("--") {
+            return Err(format!("unexpected `{a}`"));
+        }
+        if *a == name {
+            found = Some(*value);
+        }
+    }
+    Ok(found)
+}
+
+fn cmd_record(ids: &str, rest: &[&str]) -> Result<(), String> {
+    let (vid, pid) = ids
+        .split_once(':')
+        .and_then(|(v, p)| {
+            Some((
+                u16::from_str_radix(v, 16).ok()?,
+                u16::from_str_radix(p, 16).ok()?,
+            ))
+        })
+        .ok_or("expected <vid>:<pid> in hex, e.g. 1532:0067")?;
+    let desc = record::record(vid, pid, option(rest, "--phys-prefix")?)?;
+    let text = desc.to_toml(&format!(
+        "Device description recorded with `ic-sim record {ids}` from a real device (ADR 0012).\n\
+         Serials are never recorded. Reviewed by the author before it's tracked."
+    ));
+    Description::parse(&text)
+        .map_err(|e| format!("the recorded description doesn't parse: {e}"))?;
+    match option(rest, "--out")? {
+        Some(out) => std::fs::write(out, text).map_err(|e| format!("{out}: {e}")),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
+    }
+}
+
+fn cmd_create(path: &str, rest: &[&str]) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let desc = Description::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+    let port = option(rest, "--port")?.unwrap_or("1-9");
+    let seconds = option(rest, "--seconds")?
+        .map(|s| s.parse::<u64>().map_err(|_| format!("bad --seconds {s}")))
+        .transpose()?;
+    let mut devices = Vec::new();
+    for (i, n) in desc.nodes.iter().enumerate() {
+        let dev =
+            ic_uinput::Device::create(&n.spec(port, i)?).map_err(|e| format!("node {i}: {e}"))?;
+        println!(
+            "{} node {i}: {} (phys ic-sim/{port}/…)",
+            desc.name,
+            dev.sysname()
+        );
+        devices.push(dev);
+    }
+    if !desc.hidraw.is_empty() {
+        println!("hidraw nodes aren't simulated yet (uhid, ROADMAP M2)");
+    }
+    match seconds {
+        Some(s) => std::thread::sleep(Duration::from_secs(s)),
+        None => loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        },
+    }
+    Ok(())
+}

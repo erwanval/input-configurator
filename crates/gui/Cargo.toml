@@ -1,0 +1,36 @@
+[package]
+name = "input-configurator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The Slint GUI (ADR 0011). A stub until ROADMAP M4."
+
+[lib]
+name = "ic_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "input-configurator"
+path = "src/main.rs"
+
+[features]
+# Test feature: Slint's MCP server for exploratory checks by an agent; never in releases (ADR 0012, 0020).
+mcp = ["slint/mcp"]
+
+[dependencies]
+# Software renderer, as chosen in spike T0 (ADR 0011).
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "accessibility"] }
+# Slint doesn't expose it: loads libfontconfig.so.1 at run time, so the build needs no fontconfig-devel
+# and the binary's NEEDED list stays as ADR 0020 checks it.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[dev-dependencies]
+# Must match the slint version exactly (ADR 0012, layer 3).
+i-slint-backend-testing = "=1.19.1"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[lints]
+workspace = true

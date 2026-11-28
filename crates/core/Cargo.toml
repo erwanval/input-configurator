@@ -1,0 +1,15 @@
+[package]
+name = "ic-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The remapping engine: a pure state machine, events and time in, outputs out (ADR 0013, 0016)"
+
+[dependencies]
+
+[dev-dependencies]
+ic-codes = { path = "../codes" }
+
+[lints]
+workspace = true

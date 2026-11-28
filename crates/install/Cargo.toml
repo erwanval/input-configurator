@@ -1,0 +1,12 @@
+[package]
+name = "ic-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "First run, update, rollback, uninstall (SPEC §6.3, ADR 0013)"
+
+[dependencies]
+
+[lints]
+workspace = true

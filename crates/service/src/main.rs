@@ -1,0 +1,121 @@
+//! `input-configurator-service`: the user service (SPEC §6.1, ADR 0016).
+
+mod cli;
+mod control;
+mod devices;
+mod engine_thread;
+mod evdev;
+mod guard;
+mod list;
+mod log;
+mod nodes;
+mod notify;
+mod paths;
+mod reader;
+mod registry;
+mod safety;
+mod slots;
+mod test_grab;
+#[cfg(feature = "test-hooks")]
+mod test_hooks;
+
+use std::process::ExitCode;
+
+/// Test features built into this binary; release builds have none (ADR 0012, 0020).
+const BUILD_FEATURES: &[(&str, bool)] = &[
+    ("simulated-devices", cfg!(feature = "simulated-devices")),
+    ("trace-input", cfg!(feature = "trace-input")),
+    ("test-hooks", cfg!(feature = "test-hooks")),
+];
+
+const HELP: &str = "\
+input-configurator-service [command]
+
+  (no command)    run the service (normally started by its systemd user unit)
+  status          say whether remapping is paused, and list the devices
+  pause           pause remapping: a full release, saved across restarts
+  resume          resume remapping
+  --test-grab <VID:PID> <interface> [--seconds <1-60>]
+                  debug: pass one node through to a virtual device, with the emergency stop;
+                  stops on Pause, Ctrl+C or after 60 s (the hardware checklist)
+  --restore-devices
+                  after any exit (the unit's ExecStopPost): put devices back as they are
+                  without the app; never grabs
+  --list [--all]  list keyboards, mice and controllers with their nodes, roles and slots;
+                  --all adds virtual devices and nodes that aren't listed (read-only)
+  --version       print the version and the test features built in
+  --help          print this help
+";
+
+fn version() -> String {
+    let features: Vec<&str> = BUILD_FEATURES
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| *name)
+        .collect();
+    let mut s = format!("input-configurator-service {}", env!("CARGO_PKG_VERSION"));
+    if !features.is_empty() {
+        s.push_str(&format!("\nbuild features: {}", features.join(", ")));
+    }
+    s
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => {
+            log::init();
+            control::run()
+        }
+        [cmd @ ("status" | "pause" | "resume")] => cli::run(cmd),
+        ["--test-grab", rest @ ..] => test_grab::run(rest),
+        ["--restore-devices"] => {
+            // The G910's hardware mode and each mouse's own DPI come with ROADMAP M2.
+            ExitCode::SUCCESS
+        }
+        ["--version"] => {
+            println!("{}", version());
+            ExitCode::SUCCESS
+        }
+        ["--list"] | ["--list", "--all"] => match list::run(args.len() == 2) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("input-configurator-service: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        ["--help"] | ["-h"] => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprint!("{HELP}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_lists_only_enabled_features() {
+        let v = super::version();
+        assert!(v.starts_with("input-configurator-service "));
+        assert_eq!(
+            v.contains("build features"),
+            cfg!(any(
+                feature = "simulated-devices",
+                feature = "trace-input",
+                feature = "test-hooks"
+            ))
+        );
+    }
+}

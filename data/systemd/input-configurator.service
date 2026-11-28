@@ -1,0 +1,26 @@
+# The service's systemd user unit (SPEC §5.2 Emergency stop and failures, §6.3; ADR 0016).
+# @EXEC@ is the service binary's path, filled in by the installer (ROADMAP M5) or the test VM
+# runner. Installed as ~/.config/systemd/user/input-configurator.service.
+[Unit]
+Description=Input Configurator remapping service
+PartOf=graphical-session.target
+After=graphical-session.target
+# Loose enough that restarts never stop before the crash-loop guard (3 in 5 min) applies.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=@EXEC@
+# Puts the G910 back in hardware mode and restores the mice's own DPI after every exit.
+ExecStopPost=@EXEC@ --restore-devices
+WatchdogSec=5s
+Restart=on-failure
+RestartSec=1s
+TimeoutStartSec=30s
+# A hung stop is killed quickly, which releases the grabs.
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=graphical-session.target

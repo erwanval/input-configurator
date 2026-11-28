@@ -1,0 +1,14 @@
+// Placeholder window until ROADMAP M4. Every control's accessible label is its test handle (ADR 0011, 0012).
+export component MainWindow inherits Window {
+    title: "Input Configurator";
+    preferred-width: 480px;
+    preferred-height: 240px;
+
+    Text {
+        text: "Input Configurator";
+        accessible-role: text;
+        accessible-label: "App name";
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

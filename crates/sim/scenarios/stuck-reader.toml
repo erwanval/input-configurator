@@ -1,0 +1,31 @@
+# M0 step 5: the watchdog with a stuck reader (ADR 0016, "to check in M0"). A test hook hangs
+# the reader 3 s after start; the service stops feeding the watchdog after 2 s, systemd kills
+# it (WatchdogSec=5s) and restarts it, and one abnormal exit doesn't pause. Run by
+# `cargo xtask test 2` (ADR 0012), with the test build (feature test-hooks).
+version = 1
+
+[devices]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["systemctl", "--user", "set-environment", "IC_TEST_STUCK_READER=1"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = [
+  "test hook: the reader hangs now",
+  "watchdog not fed: the reader hasn't woken up for 2 s",
+  "Watchdog timeout",
+]
+within-ms = 20000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["1 abnormal exits in the last 5 minutes"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

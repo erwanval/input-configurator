@@ -1,0 +1,41 @@
+[package]
+name = "input-configurator-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The user service: devices, engine thread, safety, IPC, tray (ADR 0013, 0016). Links only glibc and libudev (ADR 0010)."
+
+[features]
+# Test features: never in release builds (ADR 0012, 0020). `--version` lists those built in.
+# Treats virtual nodes whose `phys` starts with `ic-sim/` as physical devices (ADR 0012).
+simulated-devices = []
+# Lets input-carrying types print their contents, for debugging in the test VMs (ADR 0019).
+trace-input = []
+# Faults for the test VMs: a stuck engine or reader, once (ADR 0012, 0016).
+test-hooks = []
+
+[dependencies]
+async-channel = "2"
+async-executor = "1"
+async-io = "2"
+async-signal = "0.2"
+crossbeam-channel = "0.5"
+futures-lite = "2"
+libc = "0.2"
+ic-core = { path = "../core" }
+ic-ipc = { path = "../ipc" }
+ic-model = { path = "../model" }
+ic-uinput = { path = "../uinput" }
+rustix = { version = "1", features = ["net", "process", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+ic-codes = { path = "../codes" }
+ic-definitions = { path = "../definitions" }
+serde = { version = "1", features = ["derive"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display", "serde"] }
+# Links the system libudev.so.1 (ADR 0010).
+udev = "0.9"
+
+[lints]
+workspace = true

@@ -2,13 +2,20 @@
 
 Remap keyboard, mouse and game-controller buttons on Linux, with ease of use as the top priority: see your device, click the button, choose what it does.
 
-**Status:** work in progress, no code yet. The specification is done; the UX mockup (v3) gets an update to v4 before GUI work starts (ROADMAP M4, step 0). The roadmap is in `ROADMAP.md`.
+**Status:** work in progress. The specification is done and the code has started (ROADMAP M0: the workspace and device discovery); nothing remaps yet. The UX mockup (v3) gets an update to v4 before GUI work starts (ROADMAP M4, step 0). The roadmap is in `ROADMAP.md`.
 
 MIT licence.
 
 ## Contributing
 
 Start with `AGENTS.md`: it's the entry point for agents and humans alike, with the reading order, the safety rules for real input devices, and how work is recorded.
+
+### Building
+
+- **Rust** through rustup: `rust-toolchain.toml` pins the version (with the musl target for the helper). A distro's own `cargo` ignores that file, so put `~/.cargo/bin` first in `PATH`.
+- **libudev headers** for the service: `systemd-devel` (Fedora) or `libudev-dev` (Debian, Ubuntu).
+- **Checks:** `cargo xtask ci` runs what CI runs (format, clippy, test layers 1 and 3, the dependency rules, `cargo deny`; install `cargo-deny` with `cargo install cargo-deny --locked`). `cargo xtask help` lists the rest.
+- `input-configurator-service --list` shows the devices as the service sees them. It only reads udev and sysfs.
 
 ### Optional: privacy failsafe
 

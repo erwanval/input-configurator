@@ -1,0 +1,54 @@
+# M0 step 5: the emergency stop with a stuck engine (ADR 0016, "to check in M0"). A test hook
+# hangs the engine when the stop arrives; 200 ms later the safety thread saves the paused state
+# and exits with status 3, and systemd restarts the service paused. Run by
+# `cargo xtask test 2` (ADR 0012), with the test build (feature test-hooks).
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["systemctl", "--user", "set-environment", "IC_TEST_STUCK_ENGINE=1"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+create = "g910"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Logitech G910 (logitech-g910, slot 1): Native"]
+within-ms = 3000
+[[steps]]
+press = "g910/if0/KEY_LEFTCTRL"
+[[steps]]
+press = "g910/if0/KEY_LEFTALT"
+[[steps]]
+press = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+wait-ms = 2300
+[[steps]]
+release = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+release = "g910/if0/KEY_LEFTALT"
+[[steps]]
+release = "g910/if0/KEY_LEFTCTRL"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused (saved from an earlier session)"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = [
+  "emergency stop: the combo was held for 2 s",
+  "test hook: the engine hangs now",
+  "didn't release everything within 200 ms",
+  "status=3",
+  "1 abnormal exits in the last 5 minutes",
+  "starting paused (saved from an earlier session)",
+]
+[[steps]]
+exec = ["sh", "../run/forced-exit-delay.sh"]
+expect = ["forced exit"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

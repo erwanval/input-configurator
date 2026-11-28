@@ -107,6 +107,22 @@ Checked with the T0 builds (`spikes/t0/README.md`) on the reference machine and 
   - Dolphin's "open executables" setting (`~/.config/kiorc`, `[Executable scripts] behaviourOnLaunch=open`) instead shows "Choose Application" for both. The reference machine has this setting.
 - **Test VM:** with Secure Boot on, Bazzite stops at a `grub>` prompt ("bad shim signature") until Universal Blue's key is enrolled (MOK). The test VM runs without Secure Boot.
 
+### Device discovery (`--list`, ROADMAP M0, 2026-11-28)
+Read from udev and sysfs by `input-configurator-service --list`, which opens no node except to check access. Grouping and roles follow ADR 0018 and its 2026-11-28 amendment.
+- **Xbox pad over xone:** evdev bus type **`0x0006` (`BUS_VIRTUAL`)**, though its sysfs path is under the adapter (`…/1-5.3.2:1.0/gip0/gip0.0/input/…`), not `/devices/virtual/`. The adapter's GIP bus is the `xone-gip` subsystem. Capabilities: 11 buttons; `ABS_X Y Z RX RY RZ HAT0X HAT0Y` (sticks ±32768 with fuzz 16 and flat 128, triggers 0–1023, d-pad −1…1); version `0x0511`; force feedback `FF_RUMBLE`, `FF_PERIODIC` (square, triangle, sine) and `FF_GAIN`. Which physical buttons send `BTN_NORTH` and `BTN_WEST` still needs presses (ROADMAP M2).
+- **Naga Trinity:** interface 0 is classified mouse only (5 buttons, `REL_X Y WHEEL WHEEL_HI_RES`). Interface 1's two siblings: the "Keyboard" node is keyboard + keys (with `REL_HWHEEL` and `ABS_VOLUME`), the other has only `ABS_MISC` and **no udev class at all**. Interface 2 (side panel) is keyboard + keys and **declares Ctrl, Alt and Backspace**, like every node classified keyboard here.
+- **G910:** both evdev nodes (interfaces 0 and 1) are keyboard + keys and declare Ctrl, Alt and Backspace (163 and 152 key codes). Which node *sends* them: next section.
+- **Logitech receiver (`046d:c534`):** the paired mouse (`4091`) and keyboard (`4023`) are each one device with their own ids, both on the receiver's interface 1 (`phys` `…/input1:2` and `…/input1:1`); the receiver itself has only hidraw nodes, so it isn't listed. The paired mouse is classified mouse + keys.
+- **`inputN` follows connection order** (checked in the Nobara VM with simulated devices, ROADMAP M0 step 3): the input core numbers `inputN` in the order devices are created and never reuses a number (two Nagas got `input6–9` and `input10–13`; after removing the first, a G910 got `input14–15` and the recreated Naga `input16–19`). `eventN` numbers, by contrast, are reused (the G910 took the freed `event5`). Slot ties at service start (SPEC §4.2 rule 4) can rely on it.
+
+### Emergency stop on hardware (`--test-grab`, ROADMAP M0, 2026-11-28)
+Checked by the author with `input-configurator-service --test-grab`, which grabs one node, passes it through to "<device> (Input Configurator)" and reads every keyboard for the emergency stop.
+- **G910 with more than 6 keys held:** with 7–8 letters held, Ctrl and Alt still arrive on interface 0 (`keys`), and Backspace arrives on interface 1 (`extra`). Modifiers don't count toward the 6-key report; keys beyond it go to interface 1. So the combo can span both nodes of one keyboard (SPEC §5.2: the combo is checked per device). Which node the letters themselves went to wasn't noted.
+- **Grabs and pass-through:** G910 interface 0 and 1, Naga side panel (interface 2) and Naga pointer (interface 0) were each grabbed and passed through, then released by the emergency stop, Pause or the 60 s timeout, with no key stuck. Text typed through the virtual device came out in the AZERTY layout (the service passes key codes; the desktop applies the layout). The pointer felt the same through the virtual device.
+- **The stop from another device:** holding the combo on the G910 released the Naga side panel's grab.
+- **The combo on a keyboard that isn't grabbed**, held 2 s: Firefox (in a text field) and Kate do nothing and erase nothing. Konsole does nothing at an empty prompt; with text on the command line, each auto-repeat erases one word (a terminal's normal handling of Ctrl+Alt+Backspace), so 2 s clear the line.
+- **A security key's keyboard interface** (one-time passwords typed as keys) has no access for the user without the app's own udev rule, so it isn't read for the emergency stop yet.
+
 ## Not verified yet
 Each item names the roadmap item that will check it.
 - **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden, a new pad of a type that has virtual pads created hidden from the start (ROADMAP M2, controller helper spike).
@@ -118,7 +134,6 @@ Each item names the roadmap item that will check it.
 - **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
 - **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way: by sysfs path as text, physical pads would come before `/devices/virtual/` ones) (ROADMAP M2, ADR 0009).
-- **Slot order at service start:** that the sysfs input number (`inputN`) follows connection order, to order devices that share a USB port path (several pads on one xone adapter) or have none (Bluetooth) (ROADMAP M0, SPEC §4.2).
 - **KWin settle delay:** how long KWin takes to start reading a new uinput device, so the first events aren't lost (ROADMAP M1).
 - **G910 mode change with a G-key held:** what the keyboard sends when the G-key mode changes while a G-key is held, in both directions (ROADMAP M2).
 - **Udev properties of xone pads:** which carry the adapter's `045e:02fe` and which the pad's `045e:02ea` (ROADMAP M2).

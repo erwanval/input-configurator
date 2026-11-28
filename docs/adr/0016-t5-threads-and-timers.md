@@ -83,3 +83,15 @@ The reader never takes a lock the engine holds; the shared flag and the channel 
 - Adding a feature that needs a blocking call (a file, D-Bus, the helper) means putting it on the control thread and sending the engine a command, never calling it from the reader or the engine.
 - **To measure in M1:** added latency from the kernel timestamp to the uinput write (target < 1 ms, expected well below), turbo timing accuracy over a minute, idle CPU and memory.
 - **To check in M0:** the 200 ms forced exit with a deliberately stuck engine (a test build hook), and the watchdog with a stuck reader, in the test VM.
+
+## Amendments
+
+### 2026-11-28
+From building it (ROADMAP M0, step 5), with the author's choices:
+- **Exit status:** the emergency stop's forced exit is status **3**.
+- **Crash-loop guard:** an abnormal exit is timed when the next start finds its `running` marker, about a second after the exit with `RestartSec=1s`. The guard trips only at a start that follows an abnormal exit, so after the user resumes, a clean restart within the 5 minutes doesn't pause again.
+- **Lock-free as planned:** the reader, the engine and the safety thread share atomics (the deadline, the heartbeats) and wake the safety thread with `unpark`. The state file's contents sit behind a mutex the safety thread only `try_lock`s; if it's held, the forced exit writes a minimal state file that says paused.
+- **One open file per node**, shared by the reader (which reads it) and the engine thread (which grabs it), since a grab belongs to the open file. The engine thread waits for the virtual device's settle delay (a 500 ms placeholder until M1 measures it) and for no key held, and checks again after grabbing.
+- **Test hooks** (Cargo feature `test-hooks`, never in release builds; `--version` lists it): `IC_TEST_STUCK_ENGINE=1` hangs the engine when the stop arrives, `IC_TEST_STUCK_READER=1` hangs the reader 3 s after start. Each fires once per runtime folder, so the restarted service runs normally.
+- **Checked in the test VMs** (Nobara KDE, Bazzite KDE): with a stuck engine, the forced exit comes 200–201 ms after the stop and systemd restarts the service paused; with a stuck reader, the watchdog isn't fed and systemd kills the service about 9 s after start (3 s + 2 s + `WatchdogSec=5s`, rounded by the 1 s checks) and restarts it.
+- **The logind session** for the runtime files is read from `/run/systemd/users/<uid>` (`DISPLAY=`), a file logind marks as private. M1 replaces it with logind's D-Bus API, which arrives with suspend and session handling.

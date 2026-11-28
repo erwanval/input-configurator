@@ -1,0 +1,62 @@
+# M0 step 3: the service's test mode sees simulated devices with their shipped roles, slots
+# follow USB port order at start (SPEC §4.2 rule 4), and inputN follows creation order and is
+# never reused (ties at start are ordered by it). Run by `cargo xtask test 2` (ADR 0012), or in a
+# test VM: ic-sim play discovery.toml   (with both service builds on PATH, see the exec steps)
+version = 1
+
+[devices]
+naga-a = { description = "../devices/razer-naga-trinity.toml", port = "1-1.10" }
+naga-b = { description = "../devices/razer-naga-trinity.toml", port = "1-1.2" }
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+
+[[steps]]
+create = "naga-a"
+[[steps]]
+create = "naga-b"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+inputs = "naga-a"
+[[steps]]
+inputs = "naga-b"
+[[steps]]
+exec = ["input-configurator-service-sim", "--list"]
+# Same name, so sorted by slot; slot 1 is the lower port (1-1.2 sorts before 1-1.10 by number).
+expect = [
+  "Razer Naga Trinity [simulated]  (razer-naga-trinity, slot 1)",
+  "port 1-1.2,",
+  "ic-sim/1-1.2/input0",
+  "Razer Naga Trinity [simulated]  (razer-naga-trinity, slot 2)",
+  "port 1-1.10,",
+  "ic-sim/1-1.10/input0",
+]
+[[steps]]
+remove = "naga-a"
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga-a"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+inputs = "g910"
+[[steps]]
+inputs = "naga-a"
+[[steps]]
+exec = ["input-configurator-service-sim", "--list"]
+# A fresh start numbers by port again: re-creating naga-a (a new inputN) doesn't change its slot.
+expect = [
+  "Logitech G910 [simulated]  (logitech-g910, slot 1)",
+  "port 1-3,",
+  "Razer Naga Trinity [simulated]  (razer-naga-trinity, slot 1)",
+  "port 1-1.2,",
+  "Razer Naga Trinity [simulated]  (razer-naga-trinity, slot 2)",
+  "port 1-1.10,",
+]
+[[steps]]
+tap = "naga-b/if2/KEY_1"
+[[steps]]
+exec = ["input-configurator-service", "--list", "--all"]
+# The normal build sees simulated nodes as other programs' virtual devices only.
+expect = ["Logitech Gaming Keyboard G910  (another program's virtual device, read-only)"]
+expect-absent = ["[simulated]", "razer-naga-trinity, slot", "logitech-g910, slot"]

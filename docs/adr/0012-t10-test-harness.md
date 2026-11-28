@@ -96,3 +96,29 @@ Tests are organised in layers. Each layer runs without the author except the las
 - Each roadmap item's "Done when" is checked by the harness where possible; the author's checklist covers the rest.
 - The Nobara, Fedora KDE and Fedora GNOME VMs must be installed (the author clicks through each installer once). The Bazzite VM from spike T0 moves to the data-disk pool.
 - To verify while building it: the tray and portals inside a virtual KWin; which kernel driver binds to a simulated G910 or Naga (`hid-logitech-hidpp` or `hid-generic`), and what that changes; libvirt snapshots of the VMs (UEFI NVRAM included); that each VM's polkit rule covers exactly the app's actions.
+
+## Amendments
+
+### 2026-11-28
+From building the simulator and the test VMs (ROADMAP M0, steps 3 and 4 setup):
+- **Simulated nodes without a USB interface** (a pad behind the xone adapter) get the `phys` `ic-sim/<port path>/node<i>`; the service reads no interface from it, as for the real pad (ADR 0018, 2026-11-28 amendment).
+- **`ic-sim` refuses to create devices outside a test VM:** `systemd-detect-virt --vm` must find a hypervisor and the firmware vendor must be QEMU. There is no override.
+- **Device descriptions** live in `crates/sim/devices/<type-id>.toml`, recorded by `ic-sim record`, which reads sysfs and axis ranges only: no event, no serial. **Scenarios** (`crates/sim/scenarios/`) are written by hand as scripted steps; event sequences are recorded from the real devices only if a test needs real timings or `MSC_SCAN` values.
+- **Other packages' access rules are in almost every VM:** KDE Connect's (`/dev/uinput`) on every KDE VM, Steam's and OpenRGB's on Nobara KDE too, and several more on Bazzite. Only Fedora GNOME has none. So the Nobara row's reason ("no access rules from other packages") doesn't hold. Instead, **tests of the app's own access rule hide those rules for the run**: empty files with the same names in `/etc/udev/rules.d/` (which override `/usr/lib/udev/rules.d/`), then a udev reload and trigger; the snapshot revert undoes it. The VMs otherwise stay as users have them.
+- **Snapshots checked:** each VM has a `clean` snapshot (installed, updated, SSH, guest agent; no polkit rule yet). A snapshot of a VM that's shut off is an internal disk snapshot: the UEFI variables aren't included, which is harmless while boot entries don't change. Revert, boot and SSH work. The scripts are in `tools/test-vm/`.
+
+### 2026-11-28, the VM runner
+From building the runner (ROADMAP M0 step 4), with the author's choices:
+- **Two snapshots per VM.** `clean` stays as installed (updated, SSH, guest agent), for a real first-run `pkexec` click and for access tests. `cargo xtask` builds **`harness`** from it (`tools/test-vm/snapshot/`): the polkit rule, the test user's **autologin** and the SSH key, and rebuilds it by itself when those files or the key change (a fingerprint in the snapshot's description). Runs revert to `harness`. This replaces "a clean snapshot … with the polkit rule set up" above.
+- **Autologin** is needed: uaccess ACLs go to the user owning seat0's active session, and Bazzite (unlike Nobara) boots to the greeter. All three KDE VMs use Plasma Login Manager, Fedora GNOME uses GDM.
+- **The polkit rule allows any `pkexec` for the test user** for now: the app's root-step programs don't exist until M5, which narrows it to them.
+- **Layer 2** installs a test-only udev rule (`tools/test-vm/run/`) that gives the seat user's ACL to simulated nodes (`phys` `ic-sim/*`) and `/dev/uinput`, since the app's rule leaves virtual devices out, and loads `uinput` (not loaded at boot on Nobara). It plays every scenario in `crates/sim/scenarios/`. A scenario's `exec` step checks its output with `expect` (substrings, in order) and `expect-absent`; a failed step fails the scenario.
+- **Layer 5** runs the scripts in `tools/test-vm/system-tests/`. In M0 that's the harness's own check: `pkexec` runs unattended over SSH, the test user owns seat0, and hiding other packages' access rules works (`/dev/uinput`'s ACL, recomputed with `setfacl -b` and a change event, comes from other packages' rules before, KDE Connect's on every KDE VM, and from nothing after; Fedora GNOME has no such rule). A file is hidden when systemd doesn't ship it and it sets access (`uaccess`, `MODE`, `GROUP`, `OWNER`, `setfacl`); only input, hidraw and misc devices are re-triggered.
+- **VMs run one after the other**: two at 8 GiB each don't fit in the reference machine's free memory alongside the desktop.
+- **The SSH key** lives in `$XDG_STATE_HOME/input-configurator/test-vms/` (default `~/.local/state/…`), with its known-hosts file (host keys stored under the VM's name) and an ssh config for reaching the VMs by name. Never in the repository or a scratchpad. A missing key is regenerated and installed with the test password.
+
+### 2026-11-28, the service under test
+From the safety foundations (ROADMAP M0, step 5):
+- **The service runs under its real user unit** in layer 2: the runner installs `data/systemd/input-configurator.service` pointing at the test build (features `simulated-devices` and `test-hooks`). Scenarios start, kill and restart it with `systemctl --user`, and read its journal; helper scripts in `tools/test-vm/run/` reset it between scenarios.
+- **Scenario `exec` steps** also take `exit-code` (the status the command must end with) and `within-ms` (retry every 200 ms until every expectation holds), for state that settles asynchronously.
+- **`ic-sim watch <phys prefix>`** prints the key events of simulated nodes or of the service's own virtual devices, so a test checks what the service emits and that a grabbed node gives other readers nothing. It refuses any other prefix and runs only in a test VM. For it, the layer 2 udev rule also gives the test user the ACL of the service's own devices (`phys` `input-configurator/*`); the service itself still never opens them.

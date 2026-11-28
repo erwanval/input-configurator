@@ -1,0 +1,3 @@
+[alias]
+# The one entry point for tests and checks (ADR 0012, 0020): `cargo xtask help`.
+xtask = "run --quiet -p xtask --"

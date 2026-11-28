@@ -1,0 +1,462 @@
+//! Scenarios: simulated devices and scripted steps, played by `ic-sim play` in a test VM.
+//!
+//! ```toml
+//! version = 1
+//! [devices]
+//! naga = { description = "../devices/razer-naga-trinity.toml", port = "1-2" }
+//!
+//! [[steps]]
+//! create = "naga"
+//! [[steps]]
+//! wait-ms = 1500                       # let udev and the desktop see the device
+//! [[steps]]
+//! tap = "naga/if2/KEY_1"               # <device>/<node>/<code>; node = if<N> or #<index>
+//! hold-ms = 50
+//! [[steps]]
+//! emit = "naga/if0/REL_WHEEL"          # any event, with its value
+//! value = -1
+//! [[steps]]
+//! inputs = "naga"                      # prints the inputN of each node
+//! [[steps]]
+//! exec = ["input-configurator-service", "--list"]
+//! expect = ["slot 1", "port 1-2,"]      # substrings of its output (stdout and stderr), in order
+//! expect-absent = ["[simulated]"]       # substrings that must not appear
+//! exit-code = 0                         # the exit status it must end with (default 0)
+//! within-ms = 3000                      # retry every 200 ms until all the above hold
+//! [[steps]]
+//! remove = "naga"
+//! ```
+//! Description paths are relative to the scenario file. Devices left at the end are removed.
+//! A step that fails (a command's exit status, a missing or unwanted substring) stops the
+//! scenario with an error, so `ic-sim play` exits with a failure (test layer 2, ADR 0012).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use ic_codes::{Code, EventType};
+use ic_uinput::Event;
+use serde::Deserialize;
+
+use crate::description::Description;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceRef {
+    description: PathBuf,
+    port: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Step {
+    create: Option<String>,
+    remove: Option<String>,
+    wait_ms: Option<u64>,
+    press: Option<String>,
+    release: Option<String>,
+    tap: Option<String>,
+    hold_ms: Option<u64>,
+    emit: Option<String>,
+    value: Option<i32>,
+    inputs: Option<String>,
+    exec: Option<Vec<String>>,
+    expect: Option<Vec<String>>,
+    expect_absent: Option<Vec<String>>,
+    exit_code: Option<i32>,
+    within_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    version: u32,
+    devices: BTreeMap<String, DeviceRef>,
+    steps: Vec<Step>,
+}
+
+/// What a step does, checked before anything runs.
+#[derive(Debug, PartialEq)]
+enum Action {
+    Create(String),
+    Remove(String),
+    Wait(u64),
+    Emit(Target, Vec<i32>, u64),
+    Inputs(String),
+    Exec(Vec<String>, Expect),
+}
+
+/// What a command must end with: its exit status, what its output must contain (in order) and
+/// must not contain, and how long it may be retried until it does.
+#[derive(Debug, Default, PartialEq)]
+struct Expect {
+    in_order: Vec<String>,
+    absent: Vec<String>,
+    exit_code: i32,
+    within_ms: u64,
+}
+
+impl Expect {
+    fn is_empty(&self) -> bool {
+        self.in_order.is_empty() && self.absent.is_empty() && self.exit_code == 0
+    }
+
+    /// Checks `output`; the error names the first expectation that failed.
+    fn check(&self, output: &str) -> Result<(), String> {
+        let mut rest = output;
+        for want in &self.in_order {
+            match rest.find(want.as_str()) {
+                Some(at) => rest = &rest[at + want.len()..],
+                None if output.contains(want.as_str()) => {
+                    return Err(format!(
+                        "`{want}` appears, but not after the ones before it"
+                    ));
+                }
+                None => return Err(format!("`{want}` isn't in the output")),
+            }
+        }
+        match self.absent.iter().find(|a| output.contains(a.as_str())) {
+            Some(a) => Err(format!("`{a}` is in the output")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// An event source: a device, one of its nodes, and a code.
+#[derive(Debug, PartialEq)]
+struct Target {
+    device: String,
+    node: usize,
+    code: Code,
+}
+
+#[derive(Debug)]
+pub struct Scenario {
+    devices: BTreeMap<String, (Description, String)>,
+    actions: Vec<Action>,
+}
+
+impl Scenario {
+    pub fn load(path: &Path) -> Result<Scenario, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        Scenario::parse(&text, &|p| {
+            let full = base.join(p);
+            std::fs::read_to_string(&full).map_err(|e| format!("{}: {e}", full.display()))
+        })
+    }
+
+    fn parse(
+        text: &str,
+        read: &dyn Fn(&Path) -> Result<String, String>,
+    ) -> Result<Scenario, String> {
+        let file: File = toml_edit::de::from_str(text).map_err(|e| e.to_string())?;
+        if file.version != 1 {
+            return Err(format!("scenario format version {}", file.version));
+        }
+        let mut devices = BTreeMap::new();
+        for (name, d) in file.devices {
+            let desc = Description::parse(&read(&d.description)?)
+                .map_err(|e| format!("{}: {e}", d.description.display()))?;
+            devices.insert(name, (desc, d.port));
+        }
+        let actions = file
+            .steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| action(s, &devices).map_err(|e| format!("step {}: {e}", i + 1)))
+            .collect::<Result<_, _>>()?;
+        Ok(Scenario { devices, actions })
+    }
+
+    /// Plays the steps. Creating devices needs the VM check to have passed.
+    pub fn play(&self) -> Result<(), String> {
+        let mut live: BTreeMap<&str, Vec<ic_uinput::Device>> = BTreeMap::new();
+        for action in &self.actions {
+            match action {
+                Action::Create(name) => {
+                    let (desc, port) = &self.devices[name];
+                    let mut nodes = Vec::new();
+                    for (i, n) in desc.nodes.iter().enumerate() {
+                        let spec = n.spec(port, i)?;
+                        let dev = ic_uinput::Device::create(&spec)
+                            .map_err(|e| format!("creating {name} node {i}: {e}"))?;
+                        nodes.push(dev);
+                    }
+                    println!("created {name} ({}) on port {port}", desc.name);
+                    live.insert(name, nodes);
+                }
+                Action::Remove(name) => {
+                    live.remove(name.as_str());
+                    println!("removed {name}");
+                }
+                Action::Wait(ms) => std::thread::sleep(Duration::from_millis(*ms)),
+                Action::Emit(t, values, hold) => {
+                    let nodes = live
+                        .get_mut(t.device.as_str())
+                        .ok_or_else(|| format!("{} isn't created", t.device))?;
+                    for (k, v) in values.iter().enumerate() {
+                        if k > 0 {
+                            std::thread::sleep(Duration::from_millis(*hold));
+                        }
+                        nodes[t.node]
+                            .write(&[Event::new(t.code.ty as u16, t.code.code, *v), Event::syn()])
+                            .map_err(|e| format!("writing to {}: {e}", t.device))?;
+                    }
+                }
+                Action::Inputs(name) => {
+                    let nodes = live
+                        .get(name.as_str())
+                        .ok_or_else(|| format!("{name} isn't created"))?;
+                    let list: Vec<&str> = nodes.iter().map(|n| n.sysname()).collect();
+                    println!("{name}: {}", list.join(" "));
+                }
+                Action::Exec(cmd, expect) => {
+                    println!("$ {}", cmd.join(" "));
+                    let start = Instant::now();
+                    let mut tries = 0;
+                    loop {
+                        tries += 1;
+                        let out = Command::new(&cmd[0])
+                            .args(&cmd[1..])
+                            .output()
+                            .map_err(|e| format!("{}: {e}", cmd[0]))?;
+                        let text = format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr)
+                        );
+                        let result = match out.status.code() {
+                            Some(c) if c == expect.exit_code => expect.check(&text),
+                            _ => Err(format!(
+                                "ended with {} instead of exit status {}",
+                                out.status, expect.exit_code
+                            )),
+                        };
+                        let late = start.elapsed() >= Duration::from_millis(expect.within_ms);
+                        if result.is_ok() || late {
+                            print!("{text}");
+                            result.map_err(|e| format!("`{}`: {e}", cmd.join(" ")))?;
+                            if !expect.is_empty() || tries > 1 {
+                                println!(
+                                    "(expectations met after {tries} tries, {} ms)",
+                                    start.elapsed().as_millis()
+                                );
+                            }
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn action(s: Step, devices: &BTreeMap<String, (Description, String)>) -> Result<Action, String> {
+    let known = |name: &str| {
+        devices
+            .contains_key(name)
+            .then(|| name.to_owned())
+            .ok_or_else(|| format!("no device `{name}` in [devices]"))
+    };
+    let hold = s.hold_ms.unwrap_or(30);
+    let expect = Expect {
+        in_order: s.expect.clone().unwrap_or_default(),
+        absent: s.expect_absent.clone().unwrap_or_default(),
+        exit_code: s.exit_code.unwrap_or(0),
+        within_ms: s.within_ms.unwrap_or(0),
+    };
+    if (!expect.is_empty() || expect.within_ms > 0) && s.exec.is_none() {
+        return Err("`expect`, `expect-absent`, `exit-code` and `within-ms` go with `exec`".into());
+    }
+    let set = [
+        s.create.is_some(),
+        s.remove.is_some(),
+        s.wait_ms.is_some(),
+        s.press.is_some(),
+        s.release.is_some(),
+        s.tap.is_some(),
+        s.emit.is_some(),
+        s.inputs.is_some(),
+        s.exec.is_some(),
+    ];
+    if set.iter().filter(|b| **b).count() != 1 {
+        return Err("exactly one action per step".into());
+    }
+    Ok(match s {
+        Step {
+            create: Some(d), ..
+        } => Action::Create(known(&d)?),
+        Step {
+            remove: Some(d), ..
+        } => Action::Remove(known(&d)?),
+        Step {
+            wait_ms: Some(ms), ..
+        } => Action::Wait(ms),
+        Step { press: Some(t), .. } => Action::Emit(target(&t, devices)?, vec![1], 0),
+        Step {
+            release: Some(t), ..
+        } => Action::Emit(target(&t, devices)?, vec![0], 0),
+        Step { tap: Some(t), .. } => Action::Emit(target(&t, devices)?, vec![1, 0], hold),
+        Step {
+            emit: Some(t),
+            value,
+            ..
+        } => {
+            let value = value.ok_or("`emit` needs a `value`")?;
+            Action::Emit(target(&t, devices)?, vec![value], 0)
+        }
+        Step {
+            inputs: Some(d), ..
+        } => Action::Inputs(known(&d)?),
+        Step {
+            exec: Some(cmd), ..
+        } if !cmd.is_empty() => Action::Exec(cmd, expect),
+        _ => return Err("`exec` needs a command".into()),
+    })
+}
+
+/// `naga/if2/KEY_1` or `pad/#0/BTN_SOUTH`.
+fn target(s: &str, devices: &BTreeMap<String, (Description, String)>) -> Result<Target, String> {
+    let mut parts = s.splitn(3, '/');
+    let (Some(device), Some(node), Some(code)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("`{s}`: expected <device>/<node>/<code>"));
+    };
+    let (desc, _) = devices
+        .get(device)
+        .ok_or_else(|| format!("no device `{device}`"))?;
+    let code = Code::from_name(code).ok_or_else(|| format!("unknown code `{code}`"))?;
+    let node = if let Some(i) = node.strip_prefix('#') {
+        let i: usize = i.parse().map_err(|_| format!("`{node}`: bad node index"))?;
+        (i < desc.nodes.len())
+            .then_some(i)
+            .ok_or(format!("no node {node}"))?
+    } else if let Some(iface) = node.strip_prefix("if").and_then(|n| n.parse::<u8>().ok()) {
+        desc.nodes
+            .iter()
+            .position(|n| n.interface == Some(iface) && n.sends(code.ty, code.code))
+            .ok_or_else(|| format!("no node on interface {iface} sends {code}"))?
+    } else {
+        return Err(format!("`{node}`: a node is if<N> or #<index>"));
+    };
+    if !desc.nodes[node].sends(code.ty, code.code) && code.ty != EventType::Syn {
+        return Err(format!("node {node} of {device} doesn't send {code}"));
+    }
+    Ok(Target {
+        device: device.to_owned(),
+        node,
+        code,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DESC: &str = r#"
+version = 1
+name = "Test mouse"
+[[nodes]]
+interface = 0
+name = "Test mouse"
+bus = "usb"
+vid = 0x1234
+pid = 0x5678
+version = 1
+keys = ["BTN_LEFT"]
+rel = ["REL_X", "REL_WHEEL"]
+[[nodes]]
+interface = 2
+name = "Test mouse"
+bus = "usb"
+vid = 0x1234
+pid = 0x5678
+version = 1
+keys = ["KEY_1"]
+"#;
+
+    fn parse(steps: &str) -> Result<Scenario, String> {
+        let text = format!(
+            "version = 1\n[devices]\nm = {{ description = \"m.toml\", port = \"1-2\" }}\n{steps}"
+        );
+        Scenario::parse(&text, &|_| Ok(DESC.to_owned()))
+    }
+
+    #[test]
+    fn steps() {
+        let s = parse(
+            "[[steps]]\ncreate = \"m\"\n[[steps]]\ntap = \"m/if2/KEY_1\"\nhold-ms = 40\n\
+             [[steps]]\nemit = \"m/#0/REL_WHEEL\"\nvalue = -1\n[[steps]]\nremove = \"m\"\n",
+        )
+        .unwrap();
+        assert_eq!(s.actions.len(), 4);
+        assert_eq!(s.actions[0], Action::Create("m".into()));
+        let Action::Emit(t, values, hold) = &s.actions[1] else {
+            panic!()
+        };
+        assert_eq!((t.node, values.as_slice(), *hold), (1, &[1, 0][..], 40));
+        let Action::Emit(t, values, _) = &s.actions[2] else {
+            panic!()
+        };
+        assert_eq!((t.node, values.as_slice()), (0, &[-1][..]));
+    }
+
+    #[test]
+    fn expectations() {
+        let s = parse(
+            "[[steps]]\nexec = [\"true\"]\nexpect = [\"slot 1\", \"slot 2\"]\n\
+             expect-absent = [\"[simulated]\"]\n",
+        )
+        .unwrap();
+        let Action::Exec(_, e) = &s.actions[0] else {
+            panic!()
+        };
+        assert_eq!(e.check("a slot 1, b slot 2"), Ok(()));
+        assert!(
+            e.check("b slot 2, a slot 1")
+                .unwrap_err()
+                .contains("not after")
+        );
+        assert!(e.check("a slot 1").unwrap_err().contains("isn't in"));
+        assert!(
+            e.check("slot 1 slot 2 [simulated]")
+                .unwrap_err()
+                .contains("is in")
+        );
+        // The same substring twice must appear twice.
+        let twice = Expect {
+            in_order: vec!["naga".into(), "naga".into()],
+            ..Expect::default()
+        };
+        assert!(twice.check("one naga").is_err());
+        assert_eq!(twice.check("naga, naga"), Ok(()));
+    }
+
+    #[test]
+    fn mistakes_are_caught_before_anything_runs() {
+        for (steps, error) in [
+            ("[[steps]]\ncreate = \"x\"\n", "no device `x`"),
+            (
+                "[[steps]]\ntap = \"m/if2/KEY_2\"\n",
+                "no node on interface 2 sends KEY_2",
+            ),
+            ("[[steps]]\ntap = \"m/#0/KEY_1\"\n", "doesn't send KEY_1"),
+            ("[[steps]]\nemit = \"m/#0/REL_X\"\n", "needs a `value`"),
+            (
+                "[[steps]]\ncreate = \"m\"\nremove = \"m\"\n",
+                "exactly one action",
+            ),
+            ("[[steps]]\ntypo = 1\n", "typo"),
+            (
+                "[[steps]]\ncreate = \"m\"\nexpect = [\"x\"]\n",
+                "go with `exec`",
+            ),
+        ] {
+            let e = parse(steps).err().unwrap_or_default();
+            assert!(e.contains(error), "{steps}: {e}");
+        }
+    }
+}

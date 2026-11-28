@@ -1,0 +1,8 @@
+# Test VMs only, installed by `cargo xtask test 2` (ADR 0012): simulated nodes (phys ic-sim/…)
+# get the seat user's ACL, as the app's own rule gives real devices (it leaves virtual devices
+# out), and so does /dev/uinput, for ic-sim. The service's own virtual devices too, so that
+# `ic-sim watch` can check what it emits (the service itself never opens them).
+# Read before 73-seat-late.rules applies uaccess.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="ic-sim/*", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="input-configurator/*", TAG+="uaccess"
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

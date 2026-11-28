@@ -59,3 +59,13 @@ Spike T0 used one workspace for the service, helper and install library, and sep
 - New code must go where the dependency rules allow. The CI checks fail the build otherwise.
 - `cargo test --workspace` runs the pure tests of every crate without devices (ADR 0012, layer 1). The service's device tests need the test VMs.
 - `codes` is generated from kernel headers once and committed, so the build needs no kernel headers. A newer kernel's codes come with a regeneration and a commit.
+
+## Amendments
+
+### 2026-11-28
+- **A thirteenth crate, `uinput`** (lib, package `ic-uinput`): creates uinput devices with any capability set, LEDs included, writes events to them and reads back what the desktop sends (LED changes). Used by the service (its virtual devices) and `sim` (simulated devices). It does I/O, so it isn't one of the pure crates; it depends on `libc` only.
+  - Why: the `evdev` crate's uinput builder (0.13.2) can't declare LEDs, which the service's virtual keyboards need (`SPEC.md` §5.2 Virtual devices, LED forwarding) and simulated keyboards need to receive them.
+  - Rejected: adding LEDs to `evdev` upstream (a git dependency until it's released, which `cargo deny` refuses), and a copy of the ioctl code in the service and in `sim`.
+  - The service still uses `evdev` for reading nodes, and `sim` for reading axis ranges.
+- **Package names** are `ic-<folder>` (`ic-core`, `ic-codes`…), since a package named `core` would clash with Rust's own `core`; the binaries keep their names.
+- **The sysfs capability bitmap parser** (`Bits`) lives in `codes`: it's pure, and both the service and the recorder read those bitmaps.

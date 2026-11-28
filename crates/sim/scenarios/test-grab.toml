@@ -1,0 +1,133 @@
+# M0 step 5: `input-configurator-service --test-grab` (ROADMAP M0), the tool of the hardware
+# checklist. Run by `cargo xtask test 2` (ADR 0012). One node grabbed only once no key is held,
+# passed through to "<device> (Input Configurator)" and hidden from other readers; stopped by
+# Pause, the emergency stop (a full release: held keys released, Backspace never sent), the
+# timeout and SIGINT; ambiguous or missing targets refused.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+g910-b = { description = "../devices/logitech-g910.toml", port = "1-4" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+create = "g910"
+[[steps]]
+wait-ms = 1500
+
+# A key held at start: the grab waits for its release.
+[[steps]]
+press = "g910/if0/KEY_A"
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim --test-grab 046d:c335 0 --seconds 30 > ../tg1.log 2>&1 < /dev/null &"]
+[[steps]]
+exec = ["cat", "../tg1.log"]
+expect = ["Grabbing Logitech G910 /dev/input/", "(interface 0)", "waiting for you to release the keys"]
+within-ms = 3000
+[[steps]]
+release = "g910/if0/KEY_A"
+[[steps]]
+exec = ["cat", "../tg1.log"]
+expect = ["grabbed: its events now come from \"Logitech G910 (Input Configurator)\""]
+within-ms = 3000
+
+# Passed through to the virtual device; other readers of the node get nothing.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 2000 > ../virt1.log 2>&1 &"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch ic-sim/1-3/input0 --for-ms 2000 > ../raw1.log 2>&1 &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_B"
+[[steps]]
+tap = "g910/if0/KEY_C"
+[[steps]]
+wait-ms = 2200
+[[steps]]
+exec = ["cat", "../virt1.log"]
+expect = ["watching 1 nodes", "input-configurator/dev/logitech-g910/1 KEY_B 1", "KEY_B 0", "KEY_C 1", "KEY_C 0"]
+expect-absent = ["KEY_A"]
+[[steps]]
+exec = ["cat", "../raw1.log"]
+expect = ["watching 1 nodes"]
+expect-absent = ["KEY_B", "KEY_C"]
+
+# Pause stops it.
+[[steps]]
+tap = "g910/if0/KEY_PAUSE"
+[[steps]]
+exec = ["cat", "../tg1.log"]
+expect = ["Pause: stopping", "released"]
+within-ms = 3000
+
+# The emergency stop on the grabbed node: Ctrl and Alt went through and are released by the
+# full release; Backspace never reaches the virtual device.
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim --test-grab 046d:c335 0 --seconds 30 > ../tg2.log 2>&1 < /dev/null &"]
+[[steps]]
+exec = ["cat", "../tg2.log"]
+expect = ["grabbed"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 3500 > ../virt2.log 2>&1 &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+press = "g910/if0/KEY_LEFTCTRL"
+[[steps]]
+press = "g910/if0/KEY_LEFTALT"
+[[steps]]
+press = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+wait-ms = 2300
+[[steps]]
+exec = ["cat", "../tg2.log"]
+expect = ["emergency stop: everything released", "released"]
+within-ms = 2000
+[[steps]]
+release = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+release = "g910/if0/KEY_LEFTALT"
+[[steps]]
+release = "g910/if0/KEY_LEFTCTRL"
+[[steps]]
+wait-ms = 1200
+[[steps]]
+exec = ["cat", "../virt2.log"]
+expect = ["KEY_LEFTCTRL 1", "KEY_LEFTALT 1", "KEY_LEFTCTRL 0", "KEY_LEFTALT 0"]
+expect-absent = ["KEY_BACKSPACE"]
+
+# The timeout, and SIGINT.
+[[steps]]
+exec = ["input-configurator-service-sim", "--test-grab", "046d:c335", "0", "--seconds", "2"]
+expect = ["grabbed", "time's up (2 s): stopping", "released"]
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim --test-grab 046d:c335 0 --seconds 30 & sleep 1.5; kill -INT $!; wait $!"]
+expect = ["grabbed", "signal: stopping", "released"]
+
+# Refused: no such interface, no such device, sibling nodes, two identical devices.
+[[steps]]
+exec = ["input-configurator-service-sim", "--test-grab", "046d:c335", "5"]
+exit-code = 1
+expect = ["Logitech G910 has no event node on interface 5"]
+[[steps]]
+exec = ["input-configurator-service-sim", "--test-grab", "1532:0067", "0"]
+exit-code = 1
+expect = ["no device 1532:0067 is connected"]
+[[steps]]
+create = "naga"
+[[steps]]
+create = "g910-b"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["input-configurator-service-sim", "--test-grab", "1532:0067", "1"]
+exit-code = 1
+expect = ["has 2 event nodes on interface 1", "one node at a time only"]
+[[steps]]
+exec = ["input-configurator-service-sim", "--test-grab", "046d:c335", "0"]
+exit-code = 1
+expect = ["2 devices 046d:c335 are connected: unplug all but one"]

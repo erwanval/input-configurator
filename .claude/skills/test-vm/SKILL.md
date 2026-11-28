@@ -6,38 +6,85 @@ category: testing
 
 # Driving the test VMs (input-configurator)
 
-The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the author) and ADR 0012, which lists the VMs and when each runs. This skill holds only how-to lessons. They come from spike T0, which used only the Bazzite VM: lessons marked *Bazzite* may differ on the others, and lessons marked *planned* aren't tried yet.
+The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the author) and ADR 0012, which lists the VMs and when each runs. This skill holds only how-to lessons. They come from spike T0 (Bazzite only), the M0 setup of all four VMs and the VM runner (M0 step 4): lessons marked *Bazzite* or *Nobara* may differ on the others.
+
+## Run tests: `cargo xtask`
+- `cargo xtask test 2` (simulated devices) or `test 5` (system tests): Nobara KDE and Bazzite KDE by default, one after the other (two 8 GiB VMs don't fit in the host's free memory). `--vm <name>` (repeatable, `ic-` optional), `--all-vms`, `--keep-running`. Logs in `target/test-vm/<vm>/layer<N>/`; the run's exit status says whether everything passed.
+- Each VM: revert to `harness`, boot, wait for SSH and the autologin session, copy `target/test-vm/stage/` (builds, `crates/sim/devices/` and `scenarios/`, `tools/test-vm/run/` and `system-tests/`) to `~/ic-test`, run, shut down.
+- Layer 2 plays every `crates/sim/scenarios/*.toml`; layer 5 runs every `tools/test-vm/system-tests/*.sh` as the test user. A new test is a new file there.
+- `cargo xtask vm up <name>` reverts to `harness`, boots and prints the ssh command; `vm down <name>` shuts it down; `vm prepare <name>` only builds the snapshot.
+- A run shuts down a VM that was already running. An interrupted run leaves its VM up: `vm down`.
+
+## Write a layer 2 scenario that drives the service
+- The runner installs the service's real user unit (`data/systemd/`, `@EXEC@` → `~/ic-test/bin/input-configurator-service-sim`, the test build with `simulated-devices` and `test-hooks`). Drive it with `systemctl --user start | restart | stop | kill -s KILL input-configurator`.
+- Start and end every scenario with `exec = ["sh", "../run/reset-service.sh"]`: it stops the unit, clears the test hook variables, and removes the state and runtime folders, so scenarios don't affect each other. It also records the time for `../run/journal.sh`, which prints the service's journal (with systemd's own lines, e.g. `status=3`, `Watchdog timeout`) since that reset.
+- State that settles asynchronously (status after a restart, a journal line): `within-ms = <n>` retries the `exec` every 200 ms. A command expected to fail: `exit-code = 1`.
+- Test hooks go into the unit's environment: `systemctl --user set-environment IC_TEST_STUCK_ENGINE=1` (or `IC_TEST_STUCK_READER=1`); `reset-service.sh` unsets them. Each fires once per runtime folder.
+- A command that must keep running while the scenario goes on: `exec = ["sh", "-c", "<cmd> > ../x.log 2>&1 < /dev/null &"]`, then check `../x.log` with `within-ms`.
+- What the service emits: `ic-sim watch input-configurator/ --for-ms <n>` (its virtual devices), in the background like above; `ic-sim watch ic-sim/<port>/input<N>` on a grabbed node shows that other readers get nothing.
+
+## The VMs
+- `ic-nobara-kde`, `ic-bazzite-kde`, `ic-fedora-kde`, `ic-fedora-gnome`. Each user name is the distro's name (`nobara`, `bazzite`, `fedora`), and its password is the same as the user name.
+- Snapshots:
+  - `clean`: installed, updated, SSH and the guest agent on. Nothing else, ever: it's the base for a real first-run `pkexec` click and for access tests.
+  - `harness`, a child of `clean` built by `cargo xtask` from `tools/test-vm/snapshot/` (`provision.sh`, run with `sudo -S`): the polkit rule (any `pkexec` for the test user), autologin of the test user, the SSH key. Rebuilt by itself when those files or the key change: its description holds a fingerprint of them.
+- libvirt system connection: `virsh -c qemu:///system …`. The author's user can manage domains and pools without a prompt.
 
 ## Create or recover it
-- libvirt system connection: `virsh -c qemu:///system …`. The author's user can manage domains without a prompt.
-- *Planned:* create VM disks in a storage pool on the data disk, not in the default pool on the system disk (about 35 GB per installed VM, plus snapshots).
-- **Create without Secure Boot** (*Bazzite*; Fedora and Nobara kernels are signed with keys the default firmware trusts, to check). The Bazzite kernel is signed with Universal Blue's key. With Secure Boot on, the installed system stops at a `grub>` prompt ("bad shim signature") until that key is enrolled (MOK) on first boot. In `virt-install`: `--boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no`. For an existing VM, switch the loader to `OVMF_CODE_4M.qcow2` with `virt-xml --edit --boot …`, then `virsh start --reset-nvram`.
-- The installer itself needs the author's clicks. Ask the author to create a user and remember its password.
+- **Scripts** in `tools/test-vm/`:
+  - `setup-pool.sh <folder on a data disk>`, once: pools `ic-test-vms` (VM disks) and `ic-test-vms-iso` (its `iso/` folder, for installer ISOs). `virsh pool-dumpxml ic-test-vms` gives the folder.
+  - `install-vm.sh <nobara-kde | bazzite-kde | fedora-kde | fedora-gnome>`: downloads and checks the ISO, creates `ic-<name>` (64 GB disk, UEFI without Secure Boot, the guest agent channel) and boots the installer without opening a window. It prints the author's steps.
+- **virt-install defines a pool by itself** for the folder of any `--cdrom` file that isn't in a pool, even with `--dry-run`. Keep ISOs in `ic-test-vms-iso`, and never dry-run with an ISO from the scratchpad.
+- **Create without Secure Boot** (*Bazzite*; Fedora and Nobara kernels are signed with keys the default firmware trusts, to check). The Bazzite kernel is signed with Universal Blue's key. With Secure Boot on, the installed system stops at a `grub>` prompt ("bad shim signature") until that key is enrolled (MOK) on first boot. In `virt-install`: `--boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no`; libvirt then picks the 4M qcow2 firmware without Secure Boot. For an existing VM, switch the loader to `OVMF_CODE_4M.qcow2` with `virt-xml --edit --boot …`, then `virsh start --reset-nvram`.
+- The installer itself needs the author's clicks.
 - **See the VM's screen without the author's desktop:** `virsh screenshot <vm> file.ppm`, then convert to PNG and read it. It shows only the VM.
 - **Type on the VM console** (e.g. GRUB): `virsh send-key <vm> KEY_…`, one call per key, with US key names (`KEY_LEFTSHIFT KEY_9` for `(`). Useful for `ls (hd0,gpt2)/` or `configfile` at a `grub>` prompt.
-- **The guest agent** is in Bazzite. Add the channel live: `virsh attach-device <vm> <xml> --live --config` with `<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>`. Then:
+- **The guest agent** is in Bazzite. *Nobara* doesn't ship it: `sudo dnf install -y qemu-guest-agent && sudo systemctl enable --now qemu-guest-agent` (its warning about a non-existent `dev-virtio…device` unit is harmless). An older VM without the channel gets it live: `virsh attach-device <vm> <xml> --live --config` with `<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>`. Then:
   - `virsh qemu-agent-command <vm> '{"execute":"guest-ping"}'`;
   - read a file with `guest-file-open` / `guest-file-read` (base64), e.g. `/etc/passwd` to find the account name;
   - `virsh set-user-password <vm> <user> <password>` resets a forgotten password, with SELinux labels kept.
+- **Move or rename a VM** while it's shut off: `virsh vol-create-from <pool> <vol.xml> <vol> --inputpool <old pool>`, then `virt-xml <vm> --edit target=vda --disk path=<new path>`; boot it before deleting the old volume. `virsh domrename` keeps the old name on the NVRAM file in `/var/lib/libvirt/qemu/nvram/`, which still works.
+- **Grow a disk** (*Nobara*: its updater wants about 16.5 GiB free on `/`, and its installer puts an 8.8 GB swap partition after `/`, with `resume=` on the kernel command line):
+  1. VM running: `swapoff`, remove the swap line from `/etc/fstab`, `grubby --update-kernel=ALL --remove-args=resume=UUID=<uuid>`, remove it from `/etc/default/grub` and `/etc/kernel/cmdline` too, then `sfdisk --delete /dev/vda 4`. Zram swap stays.
+  2. VM off: `virsh vol-resize --pool ic-test-vms <vm>.qcow2 64G`.
+  3. VM running: `sfdisk --relocate gpt-bak-std /dev/vda`, `echo ', +' | sfdisk -N 3 --no-reread --force /dev/vda`, `partx -u /dev/vda`, `btrfs filesystem resize max /`.
 
 ## Reach it
-- The IP comes from `virsh domifaddr <vm>`. Wait for boot with a loop on it, not with sleeps.
-- **SSH with a dedicated key**, never the author's own:
-  - keep the key, an ssh `config` (with `IdentitiesOnly yes` and its own `UserKnownHostsFile`) and the known-hosts file in the scratchpad;
-  - install the key once with `SSH_ASKPASS=<script that echoes the password> SSH_ASKPASS_REQUIRE=force setsid -w ssh-copy-id -F <config> -i <key>.pub vm`.
+- The IP comes from `virsh domifaddr <vm>`. Wait for boot with a loop on it (and on port 22), not with sleeps. The DHCP lease kept each VM's address across boots.
+- **SSH with a dedicated key**, never the author's own, in `~/.local/state/input-configurator/test-vms/` (`$XDG_STATE_HOME`): the key, `known_hosts` (host keys stored under the VM's name with `HostKeyAlias`, so an address change doesn't matter) and `config`, rewritten with each VM's address whenever the runner boots it.
+  - **Connect by name:** `ssh -F ~/.local/state/input-configurator/test-vms/config ic-<name>`. A bare IP would fall back to the author's own ssh settings. The runner itself passes `-F /dev/null` and every option on the command line.
+  - **ssh reads a relative `Include` in a `-F` file from `~/.ssh`**, not from that file's folder: write absolute paths.
+  - A missing key is regenerated, and installed with the password through `SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force` (no terminal needed), when `harness` is rebuilt.
+  - **Once on Bazzite, right after port 22 opened, both the key and the password were refused**; the next try worked. Cause unknown: the runner retries the key for 30 s, and the password three times.
 - The author enables `sshd` in the VM once: `sudo systemctl enable --now sshd`.
 - **The VM can't reach the host:** the libvirt firewall zone blocks VM-to-host traffic, and the host firewall must not be changed. Serve test files *inside* the VM, e.g. the release mock: copy the folder over, then `systemd-run --user --unit=<name> python3 -m http.server -d <dir> --bind 127.0.0.1 8765`.
 
 ## Run tests in it
-- **Root over SSH:** `pkexec` finds no polkit agent in an SSH session. Until the VM's polkit rule exists (ADR 0012, *planned*), a scripted root step uses `sudo -S` with the VM password, and the report says this path differs from the clicked one. A first run with the real `pkexec` prompt is a click in the VM's desktop, by the author.
-- **The user's graphical session** (tray, `systemctl --user`) belongs to the user logged in on the VM's screen. SSH as the same user reaches the same user manager.
+- **Revert first** (the runner does it): with the VM shut off, `virsh snapshot-revert <vm> harness`. Snapshots of a VM that's off are internal disk snapshots: the UEFI variables (boot entries) aren't included. A new one: `virsh snapshot-create-as <vm> <name> "<description>"`, VM off.
+- **Root over SSH:** `pkexec` finds no polkit agent in an SSH session ("No authentication agent found"). In `harness`, the polkit rule makes it pass with no agent: use `pkexec … </dev/null`, with absolute paths. From `clean`, only `echo <password> | sudo -S -p "" …` works, and the report says this path differs from the clicked one. A first run with the real `pkexec` prompt is a click in the VM's desktop, by the author.
+- **The user's graphical session** (tray, `systemctl --user`) belongs to the user logged in on the VM's screen; in `harness` that's the test user (autologin). SSH as the same user reaches the same user manager. Check with `loginctl show-seat seat0 -p ActiveSession`, then that session's `Name`.
+- **Autologin:** the KDE VMs use Plasma Login Manager (`plasmalogin`, not SDDM): a drop-in `/etc/plasmalogin.conf.d/*.conf` with `[Autologin]`, `User=` and `Session=plasma`. Fedora GNOME: `AutomaticLoginEnable=True` and `AutomaticLogin=` under `[daemon]` in `/etc/gdm/custom.conf`. Nobara's installer had already turned it on; Bazzite's hadn't.
 - **Bazzite specifics** (*Bazzite*):
   - `/usr/local` is a symlink to `/var/usrlocal`. Never compare a program's own path with `/usr/local/…`.
+  - `df /` shows 0 free: the root is a read-only system image. Check free space on `/var`.
   - SELinux is enforcing. Check `ls -Z` after a root step, and look for denials with `journalctl -b | grep avc`.
   - A program from `~/Downloads` asks "Would you like to launch this file?" with KDE's default settings.
-- **Simulated devices** (uinput, uhid) go only in the test VMs, never on the author's desktop (`AGENTS.md` Safety).
-- *Planned* (ADR 0012): revert to a clean libvirt snapshot before each run; check the exact snapshot commands when first used, since snapshots with UEFI NVRAM may need care.
+- **Simulated devices** (uinput, uhid) go only in the test VMs, never on the author's desktop (`AGENTS.md` Safety); `ic-sim` refuses to create them elsewhere.
+  - `cargo xtask test 2` sets them up: `tools/test-vm/run/setup-layer2.sh` installs a udev rule giving the seat user's ACL to nodes whose `phys` is `ic-sim/*` and to `/dev/uinput` (the app's rule leaves virtual devices out), then plays each scenario as the test user, with both service builds on `PATH`.
+  - **`uinput` isn't loaded at boot on Nobara**: `/sys/devices/virtual/misc/uinput` is missing until `modprobe uinput`.
+  - `/dev/uinput`'s ACL goes to the user owning seat0, never to an SSH user: with nobody logged in, it's the greeter's user (`plasmalogin`). Hence autologin in `harness`.
+  - To recompute an ACL from the rules in effect: `setfacl -b <node>`, then `udevadm trigger --action=change <sysfs path>` and `udevadm settle`.
+- **Hiding other packages' access rules** (access tests): `pkexec sh ~/ic-test/run/hide-access-rules.sh`. It hid 30 files on Nobara, 56 on Bazzite, 15 on Fedora KDE and 12 on Fedora GNOME. The uinput ones: KDE Connect's on every KDE VM, plus linux-cec's and game-devices-udev's on Bazzite; none on GNOME, where nothing gives the user `/dev/uinput`.
+
+## Run the service on the author's desktop
+- Only commands that read: `--list`, or the service itself with no command, which reads keyboards for the emergency stop but grabs nothing. Simulated devices and grabs stay in the VMs; `--test-grab` on real hardware is the author's, on a checklist. Give it scratch folders: `XDG_STATE_HOME=<scratchpad>/state` and `XDG_RUNTIME_DIR=/run/user/<uid>/<name>` (mode 0700), and remove the runtime folder afterwards.
+- **A Unix socket path must be shorter than 108 bytes:** a scratchpad path is too long for `service.sock`, hence `/run/user/<uid>/<name>`.
+- **Anything that crashes on the desktop pops a crash-reporter notification** for the author: say right away what it was. (Piping the service's stderr into `head` once crashed it, which found a real bug, since fixed.)
+
+## Scripts that parse virsh
+- Set `LC_ALL=C`, so parsed output doesn't depend on the user's locale: here `LC_NUMERIC` changed its numbers (`64,00 GiB`).
+- With `set -o pipefail`, never `virsh … | grep -q`: grep exits at the first match, virsh gets a broken pipe and the pipeline fails. Capture the output first (`out=$(virsh …)`), then match it.
 
 ## After use
-- Shut it down: `virsh shutdown <vm>`, then loop on `virsh domstate <vm>` until `shut off`.
-- Report any change made to the VM's configuration (firmware, channels, passwords) to the author.
+- Shut it down: `virsh shutdown <vm>`, then loop on `virsh domstate <vm>` until `shut off`. *Nobara* ignores that ACPI request: use `virsh shutdown <vm> --mode agent` (also tried on Fedora KDE).
+- Report any change made to the VM's configuration (firmware, channels, passwords, disks) to the author.

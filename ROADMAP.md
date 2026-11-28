@@ -36,11 +36,18 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 
 ---
 
-## M0 — Project skeleton [todo]
-**Read first:** SPEC §4.2, §5.1 Safety, §5.2, §6; ADRs 0004, 0006, 0008, 0009, 0010 and T1–T10; `spikes/README.md`.
+## M0 — Project skeleton [done]
+**Read first:** SPEC §4.2, §5.1 Safety, §5.2, §6; ADRs 0004, 0006, 0008, 0009, 0010 and T1–T10; `spikes/README.md`; the latest `docs/progress/` entry for the M0 branch.
+**Steps** (agreed with the author; what each did and left open is in the progress log):
+1. Workspace, `codes`, `xtask`, CI. **Done.**
+2. Device discovery and `--list`. **Done.**
+3. Device simulator (uinput) and recorder, the service's `simulated-devices` mode. **Done.**
+4. Test VM runner: revert to a snapshot (`harness`, built from `clean`), copy the builds and fixtures, the polkit rule, access to simulated nodes for the user service, hiding other packages' access rules during access tests, a lasting place for the SSH key; `cargo xtask test 2` and `5` (ADR 0012, 2026-11-28 amendments). **Done.**
+5. Safety foundations (below), IPC and the CLI; the service loop that keeps the slot map. **Done**, with the author's hardware checklist (results in `spikes/README.md`). Desktop notifications moved to M1.
+
 - Workspace per T2, CI per T9, `LICENSE` (MIT) already present.
-- **Test harness per T10 (ADR 0012)**, built first so later checks run without the author: the service's `simulated-devices` test mode, the device simulator (uinput, then uhid), the recorder for device descriptions, the test VM runner (snapshot revert, polkit rule, release mock, SSH), the headless GUI helpers, and one entry point. The author installs the Nobara, Fedora KDE and Fedora GNOME VMs once and records each device once (checklists provided).
-- Device discovery: list physical devices with their type and slot (SPEC §4.2, ADR 0009), their nodes' USB interfaces and capabilities. Slot map kept in `$XDG_RUNTIME_DIR` across service restarts; ties in USB port path broken by `inputN`, after checking that `inputN` follows connection order (SPEC §4.2).
+- **Test harness per T10 (ADR 0012)**, built first so later checks run without the author: the service's `simulated-devices` test mode, the device simulator (uinput; uhid and force feedback come with M2), the recorder for device descriptions, the test VM runner (snapshot revert, polkit rule, release mock, SSH), a GUI stub with one headless test so that layer 3 exists (the GUI test helpers come with M4), and one entry point. The four test VMs are installed with `clean` snapshots, and the three reference devices are recorded (`crates/sim/devices/`).
+- Device discovery: list physical devices with their type and slot (SPEC §4.2, ADR 0009), their nodes' USB interfaces and capabilities. Slot map kept in `$XDG_RUNTIME_DIR` across service restarts; ties in USB port path broken by `inputN`, which follows connection order (checked in step 3, SPEC §4.2).
 - Safety foundations, in place before any remapping:
   - per-node grabs (each grab targets one node, chosen by VID:PID + USB interface, never by name);
   - release on any exit path;
@@ -58,8 +65,10 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
 - Actions: key/shortcut, mouse button, wheel, disabled, default, profile switch (whole profile: fixed, next / previous or a cycle list; this device's preset: fixed or a cycle list), with the behaviours allowed per action (SPEC §5.2 Behaviours).
 - Behaviours: normal, toggle, turbo, toggle-turbo; fixed or random interval (default 100 ms, minimum 40 ms, more for shortcuts), exactly as SPEC §5.2.
 - Engine rules (SPEC §5.2 Presses, releases and grabs): release goes to whatever handled the press, reference-counted outputs, grab only nodes with a changed mapping, and grab, ungrab or change the G-key mode only once none of the affected keys is held, kernel key repeat never counts as a press, keys held elsewhere combine with remapped output, hi-res wheel handling (including partial steps), tap and shortcut timings.
+- The `model` crate's tests parse every file in `docs/examples/config/` with the real code, so the examples can't drift from the schema (moved from M0).
 - Presets/profiles from TOML, an invalid config never grabbing (SPEC §5.2 Emergency stop and failures), and the service side of *Reset* for broken files (`.broken` copy, recovered item with the same id, over IPC); live reload with the hand-edit rules (watch, keep last good version, atomic writes, SPEC §6.5); last active profile restored at start.
 - Global buttons per device (priority over the preset, inactive on No preset) and the built-in *No preset (except Global buttons)* (SPEC §5.1 Profiles).
+- Desktop notifications (moved from M0, which only logs them): the emergency stop, the crash-loop guard, starting paused, an unreadable state file (SPEC §5.1 Safety, §5.2 Emergency stop and failures, Profiles and state). With logind over D-Bus, the service reads its graphical session from logind's API instead of `/run/systemd/users/<uid>` (ADR 0016, 2026-11-28 amendment).
 - Profiles as slot entries, a slot with no entry on No preset (SPEC §5.1 Profiles); first-run state: one empty "Default profile" (SPEC §5.2 Profiles and state).
 - Notifications for profile / preset switches made from a button (SPEC §5.2 Profiles and state).
 - IPC server: device list, live input events ("press to find") and emitted output events (live feedback, SPEC §5.1 Feedback and testing), apply/switch/pause.
@@ -78,12 +87,13 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
   - virtual pads survive the real pad disconnecting (sleep) and profile switches (kept as pass-through), player order = connection order;
   - keyboard or mouse output to "Controller 1", including virtualising an already connected Native pad (SPEC §5.2 Controllers);
   - check the pad over a USB cable (`xpad`): its VID:PID, and whether it sends the same inputs as over the adapter, so its definition can list both as one type (SPEC §4.2);
-  - check the values ADR 0018 leaves open: the xone pad's evdev bus type and its codes for X and Y, the Xbox 360 identity's stick and trigger ranges and version on a real pad, the Naga's DPI range and step;
+  - check the values ADR 0018 leaves open: the xone pad's codes for X and Y (its bus type was settled in M0: ADR 0018, 2026-11-28 amendment), the Xbox 360 identity's stick and trigger ranges and version on a real pad, the Naga's DPI range and step;
   - rumble forwarding;
   - check whether the xone adapter re-enumerates on resume from suspend, so pads reconnect (SPEC §5.2 Profiles and state);
   - **controller helper (root), ADR 0001.** Starts with a spike on the xone pad: hide and restore, programs that already had it open drop it, logind doesn't re-grant access on a session change, crash cases (service killed, helper killed, both), reconnect after sleep while hidden, a new pad of a type that has virtual pads created hidden from the start, while the app's own virtual pads (`045e:028e`, the same id as some real pads) are never hidden by that rule, and whether a hide changes the node's `inputN` (SPEC §5.2 Ghost controller; the helper's rules go in `72-input-configurator-hide.rules` (after `70-uaccess.rules` and every `71-*` rule that adds `uaccess`, before `73-seat-late.rules` applies it) with `TAG-="uaccess"`, `MODE:="0000"`, `GROUP:="root"`, `OWNER:="root"`, plus `99-zz-input-configurator-hide.rules` removing `uaccess` again after later rules (e.g. InputPlumber's `90-`), so logind doesn't grant it back on a session switch; check with `udevadm test`, `getfacl` before and after a VT switch, and on Bazzite with InputPlumber; record which udev properties carry the adapter's `045e:02fe` and which the pad's `045e:02ea`). Then the helper itself, with its strict scope, and un-hiding on a full release and whenever a virtual pad is destroyed (SPEC §5.2 Controllers). Author checklist with Ember Knights.
   - Detect an active `inputplumber.service` (SPEC §6.3).
   - Check Ember Knights with **Steam Input on** while the real pad is hidden. If it works, drop the "Steam Input off" requirement (SPEC §4.3); if not, the controller view says to turn it off.
+- **Simulator for these checks** (ADR 0012, moved from M0): uhid devices for the vendor protocols (G910 HID++, Naga reports) with a small fake firmware, and force feedback on simulated pads, for rumble forwarding.
 - **Done when:** the author's three devices are fully covered, each checked by the author.
 
 ## M3 — Macros [todo]
@@ -113,6 +123,7 @@ Order:
 5. Export / import dialogs: "Export a backup before import" checkbox, Backups list with Restore in Settings (SPEC §5.1 Import), device settings (name, Global buttons and DPI stages) section, slots and types instead of physical devices (no device targets, SPEC §5.1 Import), keyboard layout check on import (SPEC §5.1 Import), dependency inclusion, folder picker, conflicts (same id or same name, id-preserving Overwrite, redirecting Skip, SPEC §5.1 Import) with per-item and bulk resolution, abort.
 6. Tray (implemented in the **service**, SPEC §7.10): profiles (first 7 plus "More…"), pause / resume, record macro (wired to the M3 recorder), open GUI (in its own systemd unit, SPEC §7.10), quit (stops the service and the GUI, no confirmation, SPEC §7.10); left click opens the menu; icon states and the active profile in the tooltip.
 7. Test view (raw and emitted events side by side), placed as designed in step 0.
+- **Before step 1** (moved from M0): the GUI test helpers (ADR 0012 layer 3: find by accessible label, click, compare snapshots with reference images), and the mockup's device drawings converted to `data/devices/<type-id>.svg` in the ADR 0018 format (placeholders until M6).
 - Preset conversion test in v1: G910 → the author's Logitech wireless keyboard (`046d:4023`) and Naga → Logitech wireless mouse (`046d:4091`); controller → controller once a second controller model is on hand.
 - **Done when:** every interaction in the updated mockup (v4) works against the real service without hand-edited TOML, and the author has walked through it; a hand-broken preset, profile, macro, device-settings file and `settings.toml` each show the marker, stay read-only, and *Reset* (then undo) works.
 

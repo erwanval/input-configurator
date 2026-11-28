@@ -1,0 +1,33 @@
+# The service keeps running when its standard error breaks (journald restarted, a closed pipe):
+# a failed log write is dropped, never a panic (which `panic = "abort"` turns into a crash).
+# Found on the author's desktop with `input-configurator-service 2>&1 | head -3`. Run by
+# `cargo xtask test 2` (ADR 0012).
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+# Its stderr is a pipe that closes after the first line.
+[[steps]]
+exec = ["sh", "-c", "(input-configurator-service-sim 2>&1 | head -n 1 > ../head.log) > /dev/null 2>&1 &"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running"]
+within-ms = 3000
+# Hotplug logs more lines, now into the closed pipe.
+[[steps]]
+create = "g910"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Logitech G910 (logitech-g910, slot 1): Native"]
+within-ms = 3000
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+expect = ["remapping: paused by the user"]
+[[steps]]
+exec = ["sh", "-c", "cat ../head.log; pkill -TERM -x input-configurator-service-sim; sleep 1; pgrep -x input-configurator-service-sim || echo gone"]
+expect = ["input-configurator-service 0.1.0 starting", "gone"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

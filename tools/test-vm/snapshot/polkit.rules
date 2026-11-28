@@ -1,0 +1,8 @@
+// Test VMs only (ADR 0012), in the `harness` snapshot: the test user runs pkexec without a
+// password, so root steps run unattended over SSH, where pkexec finds no agent to ask.
+// Any program for now: narrow it to the app's own root steps once they exist (ROADMAP M5).
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" && subject.user == "@USER@") {
+        return polkit.Result.YES;
+    }
+});

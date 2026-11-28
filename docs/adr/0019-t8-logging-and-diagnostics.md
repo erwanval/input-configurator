@@ -54,3 +54,10 @@
 - Every new input-carrying type must use the redacting `Debug` implementation; a test checks the known types print `<input event>`.
 - Bug reports from friends are one paste: versions, devices, access, file errors and recent logs.
 - The report format is plain text, so it can grow without a version; it's for people, not tools.
+
+## Amendments
+
+### 2026-11-28
+From building the service's logging (ROADMAP M0, step 5):
+- **The `<N>` prefix only when standard error is the journal stream:** systemd sets `JOURNAL_STREAM=<device>:<inode>` for it, but child processes inherit the variable (Plasma passes it to every app it starts, terminals included). The service compares it with standard error's own device and inode, as systemd documents, and writes plain lines otherwise.
+- **A failed write is dropped:** `tracing-subscriber` reports a failed write with `eprintln!` on the same standard error, which panics when that stream is broken, and `panic = "abort"` makes the panic a crash (seen with the service's output piped into `head`). Its internal error reports are off. Only lines written while standard error is broken are lost, and they couldn't be written anyway. journald keeps services' streams in its file descriptor store across its own restarts (systemd 259), so only a reader that goes away (a closed pipe or terminal) breaks the stream.

@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The one entry point for tests, checks and code generation (ADR 0012, 0013, 0020). Never shipped."
+
+# Standard library only, so `cargo xtask` starts fast.
+[dependencies]
+
+[lints]
+workspace = true

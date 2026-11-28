@@ -1,0 +1,6 @@
+# Read by rustup's cargo only; Fedora's /usr/bin/cargo ignores it, so put ~/.cargo/bin first in PATH.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-unknown-linux-musl"]
+profile = "minimal"

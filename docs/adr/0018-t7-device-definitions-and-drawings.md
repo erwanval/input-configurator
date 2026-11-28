@@ -1,7 +1,7 @@
 # ADR 0018: T7 — device definitions are TOML files with an SVG drawing; nodes are grouped by their USB or HID parent
 
 - **Status:** Accepted (2026-11-28). To check in M0 with `--list` on the reference machine and in the test VMs: the grouping rule, the roles below and sibling nodes. To check in M1: how KDE classifies the virtual keyboards and mice with these ids. To check in M2: the xone pad's bus type and the Naga's DPI range.
-- **Related:** `SPEC.md` §4.2, §4.3, §5.1 Profiles (converting), §5.2 (Default action, Virtual devices, Controllers, Naga side panels), §6.5; `ROADMAP.md` T7, M0, M1, M2, M4, M6; ADRs 0005, 0009, 0013 (T2), 0015 (T4); `spikes/README.md`; spike T0's drawings (`spikes/t0/core/assets/`); examples in `docs/examples/devices/`.
+- **Related:** `SPEC.md` §4.2, §4.3, §5.1 Profiles (converting), §5.2 (Default action, Virtual devices, Controllers, Naga side panels), §6.5; `ROADMAP.md` T7, M0, M1, M2, M4, M6; ADRs 0005, 0009, 0013 (T2), 0015 (T4); `spikes/README.md`; spike T0's drawings (`spikes/t0/core/assets/`); the shipped files in `data/devices/` and `data/virtual-pads/`.
 
 ## Context
 
@@ -168,3 +168,11 @@ Checked against the kernel's `xpad.c` (2026-11-28): the name (its device table e
 - **To check in M0:** the grouping rule and roles with `--list` on the reference machine (Naga interface 1's siblings, the G910's two interfaces, the Logitech receiver's paired devices) and with simulated devices in the test VMs.
 - **To check in M1:** how KDE classifies a virtual device with `BUS_VIRTUAL` and the real vendor and product, and what its `kcminputrc` section looks like.
 - **To check in M2:** the xone pad's evdev bus type (it decides its `[[match]]`), the Xbox 360 stick and trigger ranges and the version against a real pad, the Naga's DPI range and step.
+
+## Amendments
+
+### 2026-11-28
+Found while implementing the grouping and `--list` (ROADMAP M0) on the reference machine:
+- **The xone pad's evdev bus type is `BUS_VIRTUAL` (0x06)**, although its sysfs path is under the USB adapter, not `/devices/virtual/` (so the virtual-device rule, which goes by sysfs path, is unaffected). This settles the M2 check on its bus type. **`virtual` joins the bus names** (`usb`, `bluetooth`, `virtual`, `i8042`, `i2c`, `host`, else `bus<hex>`), in `[[match]]` tables and generic type ids; the Xbox One controller's `[[match]]` uses `bus = "virtual"`.
+- **Bluetooth behind a USB adapter:** the walk up from a node stops below the first `bluetooth` subsystem ancestor (the HCI adapter and its connections). Otherwise every Bluetooth device on a USB Bluetooth adapter would reach the adapter's USB device, be grouped as one device and get the adapter's interface as its role. Bluetooth devices therefore fall to the "no such ancestor" case, as the decision intends: grouped by parent device, roles by capability, no port path.
+- **Devices on a controller transport bus** (rule 2, xone's `xone-gip`) have **no USB interface**: the interface above them is the adapter's. They keep the adapter's USB port path, which orders pads on one adapter by `inputN` (`SPEC.md` §4.2 rule 4).

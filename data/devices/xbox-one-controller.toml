@@ -26,10 +26,11 @@ inputs = [
   { id = "pad/ABS_RZ", name = "Right trigger" },
 ]
 
-# Over the Xbox Wireless Adapter (xone). The evdev bus type is to check in M2,
-# and so is the same pad over a USB cable (xpad), which may be added here as a second [[match]].
+# Over the Xbox Wireless Adapter (xone), which reports the evdev bus type BUS_VIRTUAL (0x06)
+# although the pad isn't under /devices/virtual/ (reference machine, 2026-11-28). The same pad
+# over a USB cable (xpad) is to check in M2, and may be added here as a second [[match]].
 [[match]]
-bus = "usb"
+bus = "virtual"
 vid = 0x045e
 pid = 0x02ea
 

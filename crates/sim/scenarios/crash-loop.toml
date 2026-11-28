@@ -1,0 +1,53 @@
+# M0 step 5: the crash-loop guard (SPEC §5.2 Emergency stop and failures, ADR 0016). The
+# service is killed three times; systemd restarts it each time (Restart=on-failure), and the
+# third restart within 5 minutes starts paused, saved like any other pause. Run by
+# `cargo xtask test 2` (ADR 0012).
+version = 1
+
+[devices]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running"]
+
+[[steps]]
+exec = ["systemctl", "--user", "kill", "-s", "KILL", "input-configurator"]
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running"]
+within-ms = 5000
+[[steps]]
+exec = ["systemctl", "--user", "kill", "-s", "KILL", "input-configurator"]
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running"]
+within-ms = 5000
+[[steps]]
+exec = ["systemctl", "--user", "kill", "-s", "KILL", "input-configurator"]
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused after 3 abnormal exits within 5 minutes"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = [
+  "1 abnormal exits in the last 5 minutes",
+  "2 abnormal exits in the last 5 minutes",
+  "3 abnormal exits in the last 5 minutes",
+  "starting paused after 3 abnormal exits",
+]
+[[steps]]
+exec = ["sh", "-c", "cat ~/.local/state/input-configurator/state.toml"]
+expect = ["paused = true"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

@@ -18,7 +18,8 @@ Each fact lives in one place. Elsewhere, link to it instead of copying it.
 | `spikes/README.md` | Verified hardware facts, and facts not verified yet | Status, to-do lists (→ ROADMAP) |
 | `docs/progress/` | What happened on each working day | Plans beyond the next steps |
 | `docs/research/` | Background studies. Not normative | |
-| `docs/examples/` | Example configuration and device definition files for the schema ADRs (0015, 0018) | The schema itself (→ those ADRs) |
+| `docs/examples/` | Example configuration files for the schema ADR (0015) | The schema itself (→ that ADR) |
+| `data/` | Shipped data: device definitions, virtual pad identities (ADR 0018), the systemd user unit (`systemd/`) | Their format (→ ADR 0018), the unit's settings (→ SPEC §5.2) |
 | `mockups/v3/` | The UX reference (open `index.html` in a browser). If it disagrees with SPEC, SPEC wins. `v1/` and `v2/` are superseded history | |
 
 ## Read before doing anything

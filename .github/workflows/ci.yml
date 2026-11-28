@@ -1,0 +1,33 @@
+# CI checks (ADR 0020): lints, test layers 1 and 3 (ADR 0012), the dependency rules (ADR 0013)
+# and licences. Device and system tests (layers 2, 4, 5) run locally in the test VMs.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain pinned in rust-toolchain.toml (auto-install is deprecated in rustup).
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev libxkbcommon-dev libfontconfig-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo xtask test 1
+      - run: cargo xtask test 3
+      - run: cargo xtask check-deps
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny --all-features check

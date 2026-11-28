@@ -1,0 +1,12 @@
+[package]
+name = "ic-codes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "evdev code names and numbers, and the input-id syntax (ADR 0013)"
+
+[dependencies]
+
+[lints]
+workspace = true

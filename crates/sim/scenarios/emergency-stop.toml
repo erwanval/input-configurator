@@ -1,0 +1,105 @@
+# M0 step 5: the emergency stop on a keyboard that isn't grabbed (SPEC §5.1 Safety, §5.2
+# Emergency stop and failures), under the service's systemd user unit. Run by
+# `cargo xtask test 2` (ADR 0012): the combo broken early does nothing, held 2 s it pauses
+# remapping, and the paused state survives a restart. Also: a device plugged in while the
+# service runs gets a slot (hotplug), and a clean stop leaves no crash-loop marker.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+create = "g910"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running", "Logitech G910 (logitech-g910, slot 1): Native"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["Logitech G910 (slot 1): reading 2 keyboard nodes"]
+within-ms = 2000
+
+# Broken after 1 s: nothing happens.
+[[steps]]
+press = "g910/if0/KEY_LEFTCTRL"
+[[steps]]
+press = "g910/if0/KEY_LEFTALT"
+[[steps]]
+press = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+release = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+release = "g910/if0/KEY_LEFTALT"
+[[steps]]
+release = "g910/if0/KEY_LEFTCTRL"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running"]
+
+# Held 2 s, with the modifiers on the other node (NKRO): the stop fires.
+[[steps]]
+press = "g910/if1/KEY_RIGHTCTRL"
+[[steps]]
+press = "g910/if1/KEY_RIGHTALT"
+[[steps]]
+press = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+wait-ms = 2300
+[[steps]]
+release = "g910/if0/KEY_BACKSPACE"
+[[steps]]
+release = "g910/if1/KEY_RIGHTALT"
+[[steps]]
+release = "g910/if1/KEY_RIGHTCTRL"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused by the emergency stop", "Logitech G910 (logitech-g910, slot 1): Paused"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "cat ~/.local/state/input-configurator/state.toml"]
+expect = ["paused = true"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["emergency stop: the combo was held for 2 s", "paused by the emergency stop"]
+expect-absent = ["within 200 ms"]
+# The journal reads each line's priority: the warning is filed as a warning, without its prefix.
+[[steps]]
+exec = ["sh", "-c", "journalctl --user -u input-configurator -p warning -o cat --no-pager --since @$(cat ../t0)"]
+expect = ["emergency stop: the combo was held for 2 s"]
+expect-absent = ["<4>", "<6>", "ready"]
+
+# Saved across a restart; resume clears it.
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused (saved from an earlier session)"]
+[[steps]]
+exec = ["input-configurator-service-sim", "resume"]
+expect = ["remapping: running", "Logitech G910 (logitech-g910, slot 1): Native"]
+[[steps]]
+exec = ["sh", "-c", "cat ~/.local/state/input-configurator/state.toml"]
+expect = ["paused = false"]
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+expect = ["remapping: paused by the user"]
+
+# A clean stop removes the crash-loop marker.
+[[steps]]
+exec = ["systemctl", "--user", "stop", "input-configurator"]
+[[steps]]
+exec = ["sh", "-c", "test ! -e \"$XDG_RUNTIME_DIR/input-configurator/running\" && echo no marker"]
+expect = ["no marker"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["SIGTERM: stopping", "stopped"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

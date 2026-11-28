@@ -1,0 +1,27 @@
+# One workspace for every crate (ADR 0013). Build each binary in its own Cargo command (`-p`),
+# so features never merge across binaries.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# A panic in any service thread ends the process at once, so the kernel releases every grab (ADR 0013).
+panic = "abort"
