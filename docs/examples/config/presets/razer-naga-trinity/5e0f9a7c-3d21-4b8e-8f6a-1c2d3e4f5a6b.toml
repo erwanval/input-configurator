@@ -1,0 +1,36 @@
+version = 1
+name = "Action games"
+start-dpi-stage = 2
+
+# 12-button panel
+[mappings."side12/KEY_1"]
+action = "key"
+keys = ["KEY_LEFTCTRL", "KEY_C"]
+behaviour = "turbo"
+interval-ms = [90, 110]        # random interval, drawn for each repetition
+
+[mappings."side12/KEY_2"]
+action = "macro"
+macro = "b9a2c4d6-e8f0-4a1b-8c3d-5e7f9a1b3c5d"   # Dash combo
+behaviour = "toggle-turbo"     # loop until pressed again
+interval-ms = 0                # pause between loops
+
+[mappings."side12/KEY_3"]
+action = "key"
+keys = ["KEY_R"]
+behaviour = "toggle"
+
+# 7-button panel: its own mappings
+[mappings."side7/KEY_1"]
+action = "mouse-button"
+button = "BTN_MIDDLE"
+
+# Main buttons
+[mappings."main/BTN_EXTRA"]
+action = "dpi"
+mode = "next"
+
+[mappings."main/REL_WHEEL+"]
+action = "preset"
+mode = "cycle"
+targets = ["5e0f9a7c-3d21-4b8e-8f6a-1c2d3e4f5a6b", "none-except-global-buttons"]

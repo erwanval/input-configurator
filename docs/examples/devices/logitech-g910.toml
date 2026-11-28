@@ -1,0 +1,34 @@
+version = 1
+name = "Logitech G910"
+kind = "keyboard"
+module = "logitech-g-keys"
+serial-unreliable = false         # one unit seen; unique per unit not verified
+
+# The main keys aren't listed: they get their names from the key tables and the keyboard layout.
+# G1-G9 emit F1-F9 natively once the service handles them (SPEC 5.2 Default action).
+# M1-M3 and MR send nothing on their own. None of them has a standard role.
+inputs = [
+  { id = "hidpp/G1", name = "G1", emits = ["KEY_F1"], standard = "" },
+  { id = "hidpp/G2", name = "G2", emits = ["KEY_F2"], standard = "" },
+  { id = "hidpp/G3", name = "G3", emits = ["KEY_F3"], standard = "" },
+  { id = "hidpp/G4", name = "G4", emits = ["KEY_F4"], standard = "" },
+  { id = "hidpp/G5", name = "G5", emits = ["KEY_F5"], standard = "" },
+  { id = "hidpp/G6", name = "G6", emits = ["KEY_F6"], standard = "" },
+  { id = "hidpp/G7", name = "G7", emits = ["KEY_F7"], standard = "" },
+  { id = "hidpp/G8", name = "G8", emits = ["KEY_F8"], standard = "" },
+  { id = "hidpp/G9", name = "G9", emits = ["KEY_F9"], standard = "" },
+  { id = "hidpp/M1", name = "M1", emits = [], standard = "" },
+  { id = "hidpp/M2", name = "M2", emits = [], standard = "" },
+  { id = "hidpp/M3", name = "M3", emits = [], standard = "" },
+  { id = "hidpp/MR", name = "MR", emits = [], standard = "" },
+]
+
+[[match]]
+bus = "usb"
+vid = 0x046d
+pid = 0xc335
+
+[roles]
+keys  = { interface = 0 }                       # the main keys, with LEDs
+extra = { interface = 1 }                       # second keyboard node ("...Keyboard")
+hidpp = { interface = 1, node = "hidraw" }      # HID++ 2.0: G-keys, M-keys, MR

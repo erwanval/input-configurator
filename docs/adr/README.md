@@ -18,6 +18,14 @@ An ADR records **why** a technical choice was made and which options were reject
 | [0010](0010-service-links-glibc-and-libudev.md) | The service links glibc and the system libudev; the controller helper is a static musl binary | Accepted |
 | [0011](0011-t1-gui-toolkit-slint.md) | T1: the GUI is built with Slint (software renderer, own widgets with keyboard focus, royalty-free licence with the *About Slint* credit) | Accepted |
 | [0012](0012-t10-test-harness.md) | T10: tests run without the author: simulated devices in a test VM through the service's test mode, a headless GUI, author checklists only for what needs a person | Accepted |
+| [0013](0013-t2-workspace-layout.md) | T2: one Cargo workspace; the pure engine, data model and definitions apart from all I/O; one Cargo command per binary | Accepted |
+| [0014](0014-t3-ipc-unix-socket.md) | T3: GUI ↔ service over a Unix socket: a fixed text hello, then length-prefixed JSON frames; one GUI, keystroke streams for it only | Accepted |
+| [0015](0015-t4-toml-schema.md) | T4: the configuration schema: one format version, kebab-case keys, item files whose path is their identity, comment-keeping rewrites | Accepted |
+| [0016](0016-t5-threads-and-timers.md) | T5: plain threads for input, engine and safety, a small async thread for D-Bus, IPC and files; absolute timer deadlines | Accepted |
+| [0017](0017-t6-kde-integration.md) | T6: a generated KWin script reports the cursor (long poll) and the screen layout to the service over D-Bus | Accepted |
+| [0018](0018-t7-device-definitions-and-drawings.md) | T7: device definitions in TOML with a restricted SVG drawing; nodes grouped by USB or HID parent; virtual device names and ids | Accepted |
+| [0019](0019-t8-logging-and-diagnostics.md) | T8: service logs to the journal, GUI to a file; input events can't be logged; diagnostics as a redacted text report | Accepted |
+| [0020](0020-t9-ci-and-releases.md) | T9: CI checks on GitHub Actions; releases built, checked and signed on the author's machine, published in a public releases-only repository | Accepted |
 
 Roadmap item T (T1–T10) will add one ADR per technical decision, numbered in sequence like the others; each one's title names its T item, and "ADR Tn" in `ROADMAP.md` means that ADR.
 

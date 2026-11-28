@@ -1,0 +1,57 @@
+version = 1
+name = "Razer Naga Trinity"
+kind = "mouse"
+module = "razer-naga-trinity"
+serial-unreliable = true          # uniq is 00000000001A on every unit (spikes/README.md)
+
+inputs = [
+  { id = "main/BTN_LEFT", name = "Left button" },
+  { id = "main/BTN_RIGHT", name = "Right button" },
+  { id = "main/BTN_MIDDLE", name = "Wheel click" },
+  { id = "main/REL_WHEEL+", name = "Wheel up" },
+  { id = "main/REL_WHEEL-", name = "Wheel down" },
+  { id = "main/BTN_SIDE", name = "Button behind wheel (front)" },
+  { id = "main/BTN_EXTRA", name = "Button behind wheel (back)" },
+
+  { id = "side12/KEY_1", name = "Side 1" },
+  { id = "side12/KEY_2", name = "Side 2" },
+  { id = "side12/KEY_3", name = "Side 3" },
+  { id = "side12/KEY_4", name = "Side 4" },
+  { id = "side12/KEY_5", name = "Side 5" },
+  { id = "side12/KEY_6", name = "Side 6" },
+  { id = "side12/KEY_7", name = "Side 7" },
+  { id = "side12/KEY_8", name = "Side 8" },
+  { id = "side12/KEY_9", name = "Side 9" },
+  { id = "side12/KEY_0", name = "Side 10" },
+  { id = "side12/KEY_MINUS", name = "Side 11" },
+  { id = "side12/KEY_EQUAL", name = "Side 12" },
+
+  { id = "side7/KEY_1", name = "Side 1" },
+  { id = "side7/KEY_2", name = "Side 2" },
+  { id = "side7/KEY_3", name = "Side 3" },
+  { id = "side7/KEY_4", name = "Side 4" },
+  { id = "side7/KEY_5", name = "Side 5" },
+  { id = "side7/KEY_6", name = "Side 6" },
+  { id = "side7/KEY_7", name = "Side 7" },
+]
+
+[[match]]
+bus = "usb"
+vid = 0x1532
+pid = 0x0067
+
+[roles]
+main  = { interface = 0 }                       # pointer, buttons, wheel
+extra = { interface = 1 }                       # two sibling nodes; nothing observed on them
+panel = { interface = 1, node = "hidraw" }      # side-panel swap reports (05 0e <panel>)
+side  = { interface = 2, variants = ["side12", "side7", "side2"] }
+
+[variants]
+side12 = { name = "12-button panel", default = true }
+side7  = { name = "7-button panel" }
+side2  = { name = "2-button panel", supported = false }   # its buttons emit nothing (Razer protocol, after v1)
+
+[dpi]
+min = 100      # to check in the M2 DPI spike
+max = 16000    # to check in the M2 DPI spike
+step = 50      # to check in the M2 DPI spike

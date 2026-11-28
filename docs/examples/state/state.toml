@@ -1,0 +1,7 @@
+version = 1
+last-profile = "8c1d3e2a-5b7f-4c1e-9a0d-2f6b7e8c9d10"
+paused = false
+
+[slots."razer-naga-trinity/1"]
+variant = "side12"
+pointer-hint-shown = true

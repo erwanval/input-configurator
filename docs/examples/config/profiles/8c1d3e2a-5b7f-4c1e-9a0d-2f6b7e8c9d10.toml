@@ -1,0 +1,9 @@
+version = 1
+name = "Ember Knights"
+
+# "<type-id>/<slot>" = preset id. Slots with no entry are on No preset.
+[entries]
+"razer-naga-trinity/1" = "5e0f9a7c-3d21-4b8e-8f6a-1c2d3e4f5a6b"   # Action games
+"logitech-g910/1" = "7a3b2c1d-9e8f-4a5b-b6c7-d8e9f0a1b2c3"        # Ember Knights
+"xbox-one-controller/1" = "1f4b6d8e-2a3c-4e5f-a6b7-c8d9e0f1a2b3"  # Turbo A / RB
+"xbox-one-controller/2" = "1f4b6d8e-2a3c-4e5f-a6b7-c8d9e0f1a2b3"  # same preset, co-op pad

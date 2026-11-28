@@ -1,0 +1,34 @@
+# The default virtual pad (SPEC 5.2 Controllers). Values are xpad's for a wired Xbox 360 pad (ADR 0018);
+# stick and trigger ranges and version-id to check on a real pad in M2.
+version = 1
+name = "Microsoft X-Box 360 pad"
+bus = "usb"
+vid = 0x045e
+pid = 0x028e
+version-id = 0x0114
+buttons = ["BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST", "BTN_TL", "BTN_TR",
+           "BTN_SELECT", "BTN_START", "BTN_MODE", "BTN_THUMBL", "BTN_THUMBR"]
+rumble-effects = 16
+
+[axes]
+ABS_X     = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_Y     = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_RX    = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_RY    = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_Z     = { min = 0, max = 255 }
+ABS_RZ    = { min = 0, max = 255 }
+ABS_HAT0X = { min = -1, max = 1 }
+ABS_HAT0Y = { min = -1, max = 1 }
+
+[labels]
+BTN_SOUTH = "A"
+BTN_EAST = "B"
+BTN_NORTH = "X"
+BTN_WEST = "Y"
+BTN_TL = "LB"
+BTN_TR = "RB"
+BTN_SELECT = "View"
+BTN_START = "Menu"
+BTN_MODE = "Xbox"
+BTN_THUMBL = "L3"
+BTN_THUMBR = "R3"

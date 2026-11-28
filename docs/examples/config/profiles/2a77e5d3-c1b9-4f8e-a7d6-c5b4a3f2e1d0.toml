@@ -1,0 +1,6 @@
+version = 1
+name = "Desktop"
+
+# The Naga keeps only its Global buttons; every other device is on No preset.
+[entries]
+"razer-naga-trinity/1" = "none-except-global-buttons"

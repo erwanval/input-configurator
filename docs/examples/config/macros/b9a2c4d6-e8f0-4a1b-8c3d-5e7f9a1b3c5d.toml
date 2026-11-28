@@ -1,0 +1,25 @@
+version = 1
+name = "Dash combo"
+allow-unsafe = false
+delay-mode = "per-step"
+same-delay-ms = 50             # used only with delay-mode = "same-for-all"
+
+steps = [
+  { type = "key-down", key = "KEY_LEFTSHIFT", delay-ms = 10 },
+  { type = "key-tap", key = "KEY_D", hold-ms = 80, delay-ms = [40, 60] },   # recorded tap, random delay
+  { type = "key-up", key = "KEY_LEFTSHIFT", delay-ms = 20 },
+  { type = "controller-press", button = "BTN_WEST", hold-ms = 30, delay-ms = 50 },
+  { type = "click", button = "BTN_LEFT", hold-ms = 30, position = [1200, 640], delay-ms = 100 },
+  { type = "move", dx = 120, dy = 0, delay-ms = 0 },
+  { type = "wheel", direction = "down", notches = 2, delay-ms = 0 },
+  { type = "delay", delay-ms = 250 },
+]
+
+# Stored because a step has an absolute position (the click above).
+[screen-layout]
+width = 3840
+height = 1080
+screens = [
+  { x = 0, y = 0, width = 1920, height = 1080, scale = 1.0 },
+  { x = 1920, y = 0, width = 1920, height = 1080, scale = 1.0 },
+]

@@ -1,0 +1,170 @@
+# ADR 0018: T7 — device definitions are TOML files with an SVG drawing; nodes are grouped by their USB or HID parent
+
+- **Status:** Accepted (2026-11-28). To check in M0 with `--list` on the reference machine and in the test VMs: the grouping rule, the roles below and sibling nodes. To check in M1: how KDE classifies the virtual keyboards and mice with these ids. To check in M2: the xone pad's bus type and the Naga's DPI range.
+- **Related:** `SPEC.md` §4.2, §4.3, §5.1 Profiles (converting), §5.2 (Default action, Virtual devices, Controllers, Naga side panels), §6.5; `ROADMAP.md` T7, M0, M1, M2, M4, M6; ADRs 0005, 0009, 0013 (T2), 0015 (T4); `spikes/README.md`; spike T0's drawings (`spikes/t0/core/assets/`); examples in `docs/examples/devices/`.
+
+## Context
+
+`SPEC.md` §6.5 lists what a device definition holds: its VID:PIDs, its kind, USB interface → node role, its inputs (id, name, default action, position on the drawing, standard role), variants (Naga panels) and its device module. ROADMAP T7 adds: the virtual pad identity, how nodes are grouped into one device, the roles of generic devices on every bus, sibling nodes on one interface, a generic type whose vendor and product are both 0, and how the GUI renders the drawings. ADR 0005 leaves the virtual devices' exact names and ids to item T.
+
+Facts from the reference machine (`/proc/bus/input/devices`, 2026-11-28; serials left out):
+- **Naga Trinity** (`1532:0067`, bus USB): interface 0 one node (pointer), interface 1 **two sibling nodes** (one named "…Keyboard", one other), interface 2 one node (side panel). Each interface has its own HID device under the one USB device.
+- **G910** (`046d:c335`): interface 0 one node (keys, LEDs), interface 1 one node ("…Keyboard"), plus HID++ on interface 1's hidraw.
+- **Logitech receiver** (`046d:c534`): each paired device is a HID device **under the receiver's HID device** (`…/0003:046D:C534.000D/0003:046D:4091.000F/…`), with its own VID:PID, and `phys` ending in `/input1:2`.
+- **Xbox pad over xone**: one evdev node `045e:02ea` under the adapter's GIP bus, `phys` `gip0.0/input0`, no hidraw (`spikes/README.md`). Its evdev bus type isn't recorded yet.
+- An unrelated USB receiver on the reference machine has joystick handlers on its mouse interfaces: udev classification is not always what the device is.
+
+Spike T0 drew devices from SVG files whose inputs carried `id`, `data-name`, `data-default`, `data-anchor`, `data-label` and `data-side`, parsed into paths for hit-testing. It worked in both toolkits.
+
+## Decision
+
+### Files
+- **Shipped definitions:** `data/devices/<type-id>.toml`, with an optional drawing `data/devices/<type-id>.svg`. Generic drawings: `generic-keyboard.svg`, `generic-mouse.svg`, `generic-controller.svg`. Virtual pad identities: `data/virtual-pads/<name>.toml`. All are embedded in the binaries (ADR 0013).
+- **Stored generic types:** `~/.config/input-configurator/types/<type-id>.toml` (ADR 0015), in the same format with `generic = true`, written only when the type has data (`SPEC.md` §6.5).
+- Like configuration files, the **file name is the id**: no `id` key inside. Every file has `version` (the format version, ADR 0015).
+
+### Type ids
+- **Shipped:** a readable fixed name, `razer-naga-trinity`, `logitech-g910`, `xbox-one-controller`. It never changes once released (`SPEC.md` §6.5).
+- **Generic:** `<bus>-<vid>-<pid>` in lowercase hex, `<bus>` one of `usb`, `bluetooth`, `i8042`, `i2c`, `host`, or `bus<hex>` for others. Example: `usb-046d-4091`.
+- **Generic with vendor and product both 0:** `<bus>-0000-0000-<name>`, where `<name>` is the evdev name in lowercase, with each run of other characters turned into `-`, cut so the id stays within 64 characters, and followed by `-` and 6 hex digits of its hash when cut.
+- Shipped ids never start with a bus prefix followed by hex, so the two kinds can't collide.
+
+### Definition content (shipped)
+```toml
+version = 1
+name = "Razer Naga Trinity"
+kind = "mouse"                    # mouse | keyboard | controller
+module = "razer-naga-trinity"     # optional device module
+serial-unreliable = true          # its `uniq` is a placeholder (SPEC §4.2 rule 3)
+
+# One inline table per input, one per line. It must come before the first [table] header,
+# or TOML would put it inside that table.
+inputs = [
+  { id = "main/BTN_SIDE", name = "Button behind wheel (front)" },
+  { id = "side12/KEY_1", name = "Side 1" },
+]
+# Optional per input: `emits` absent = the input emits its own code; `emits = []` = nothing;
+# `emits = ["KEY_F1"]` = what it sends natively when the service handles it (G-keys).
+# `standard` absent = its standard role is its own code; `standard = ""` = none.
+
+[[match]]                          # one or more; several when connections send the same inputs
+bus = "usb"
+vid = 0x1532
+pid = 0x0067
+
+[roles]                            # how each node gets its role
+main  = { interface = 0 }
+panel = { interface = 1, node = "hidraw" }
+side  = { interface = 2, variants = ["side12", "side7", "side2"] }
+
+[variants]
+side12 = { name = "12-button panel", default = true }
+side7  = { name = "7-button panel" }
+side2  = { name = "2-button panel", supported = false }
+
+[dpi]
+min = 100                          # to check in the M2 DPI spike
+max = 16000
+step = 50
+```
+- **Roles** are matched in this order: `interface = N` (the USB interface number), `capability = "joystick" | "mouse" | "keyboard" | "keys"` (for nodes with no interface, e.g. the xone pad: `pad = { capability = "joystick" }`), and `node = "hidraw"` for a vendor hidraw node. A node matching no role isn't part of the definition's inputs (it's passed through and never grabbed).
+- **Inputs** list every input the GUI shows by name. A node may also send codes not listed (e.g. a keyboard's whole key set): they get the generic name from the code tables and stay mappable, reached with press to find (§7.1).
+- **Variants:** a role with `variants` is never used bare; its inputs are written with the variant as the role (`side12/KEY_1`, `side7/KEY_1`, `SPEC.md` §6.5). `default = true` is the panel assumed with no saved selection; `supported = false` marks a variant shown as "not supported yet".
+- **Controllers** add `virtual-pad = "xbox360"` (the identity file) and `xbox-type = true` when no "seen as an Xbox pad" warning is needed (`SPEC.md` §5.2 Controllers).
+- **Renamed inputs:** if an input id ever has to change, the definition gains `[aliases] "old-id" = "new-id"` and a format migration applies it to stored mappings (`SPEC.md` §6.5: ids never change silently).
+
+### Generic definitions (built from capabilities)
+- `generic = true`, `name` from the evdev name of the device's first node, `kind` per `SPEC.md` §5.1 Profiles (a joystick node makes it a controller, else pointer axes a mouse, else a keyboard), `[[match]]` with its bus, vendor and product.
+- Instead of `inputs`, one `[[nodes]]` entry per role with its codes: `{ role = "if0", codes = ["BTN_LEFT", "BTN_RIGHT", "REL_WHEEL+", "REL_WHEEL-"] }`. New codes are added when seen; none is removed (`SPEC.md` §6.5).
+- **Roles of generic devices:**
+  - a node with a USB interface: `if<N>` (`if2/KEY_1`), behind a Logitech receiver too (`/input1:2` gives `if1`);
+  - any other node: by capability, in the device's node order: `pad` (joystick), `mouse` (pointer axes), `kbd` (letter keys), `keys` (other keys, e.g. consumer or power keys). A second node of the same capability gets `2`, then `3` (`kbd2`).
+
+### What makes one device (grouping nodes)
+Starting from each input node's sysfs path, walk up to the first ancestor that is one of:
+1. a **HID device whose parent is also a HID device** (a device paired to a receiver, e.g. Logitech's);
+2. a device on a **controller transport bus** under USB (the xone GIP bus);
+3. the **USB device** (`devtype=usb_device`).
+
+Nodes with the same such ancestor form one device. A node with none (Bluetooth, i8042, I2C, platform) is grouped with the other nodes of its parent device. A hidraw node joins the device of its HID device. The USB interface number is read from the `usb_interface` ancestor's `bInterfaceNumber`, which matches the `phys` suffix (`/inputN`) that `SPEC.md` §4.2 names. The device's VID:PID for its type is the input node's own (evdev) ids, not the USB device's: behind a receiver or the xone adapter they differ.
+
+**Sibling nodes** on one interface (Naga interface 1) share the role. An input id names a role and a code, so a code that two siblings can send is one input, and a changed mapping grabs every node of the interface that can send it (`SPEC.md` §4.2).
+
+### Virtual pad identity
+`data/virtual-pads/xbox360.toml` (the default, `SPEC.md` §5.2 Controllers):
+```toml
+version = 1
+name = "Microsoft X-Box 360 pad"   # xpad's name, unchanged, since games may match it
+bus = "usb"
+vid = 0x045e
+pid = 0x028e
+version-id = 0x0114
+buttons = ["BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST", "BTN_TL", "BTN_TR",
+           "BTN_SELECT", "BTN_START", "BTN_MODE", "BTN_THUMBL", "BTN_THUMBR"]
+rumble-effects = 16
+
+[axes]
+ABS_X     = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_Y     = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_RX    = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_RY    = { min = -32768, max = 32767, fuzz = 16, flat = 128 }
+ABS_Z     = { min = 0, max = 255 }
+ABS_RZ    = { min = 0, max = 255 }
+ABS_HAT0X = { min = -1, max = 1 }
+ABS_HAT0Y = { min = -1, max = 1 }
+
+[labels]
+BTN_SOUTH = "A"
+BTN_EAST = "B"
+BTN_NORTH = "X"   # xpad reports X as BTN_X, an alias of BTN_NORTH (0x133)
+BTN_WEST = "Y"
+BTN_TL = "LB"
+BTN_TR = "RB"
+BTN_SELECT = "View"
+BTN_START = "Menu"
+BTN_MODE = "Xbox"
+BTN_THUMBL = "L3"
+BTN_THUMBR = "R3"
+```
+Checked against the kernel's `xpad.c` (2026-11-28): the name (its device table entry for `045e:028e`, which sets no mapping flags, so the d-pad is the hat axes), the buttons, and X and Y reported as `BTN_X` and `BTN_Y`, which `input-event-codes.h` defines as `BTN_NORTH` and `BTN_WEST`. The stick (±32768, fuzz 16, flat 128) and trigger (0–255) parameters match too, but were read from a partial copy of the file, so M2 checks them again on a real pad. xpad sets no version (it comes from the pad's USB descriptor); `0x0114` is the value wired 360 pads commonly report, to check in M2. Rumble uses the kernel's memoryless force feedback, which holds 16 effects. One identity can list several nodes later (`SPEC.md` §5.3), so the file format leaves room for a `[[nodes]]` list; v1 reads only the single-node form.
+
+### Virtual keyboards and mice (names and ids, left to item T by ADR 0005)
+| Device | Name | Bus, vendor, product | `phys` |
+|---|---|---|---|
+| Per physical device | `<type name>[ <slot>] (Input Configurator)`, the slot number from slot 2 on | `BUS_VIRTUAL`, the real device's vendor and product | `input-configurator/dev/<type-id>/<slot>` |
+| Controller companion | `<type name>[ <slot>] (Input Configurator)`, as above | the same rule | `input-configurator/companion/<type-id>/<slot>` |
+| Virtual pad | the identity's name | the identity's ids | `input-configurator/pad/<n>` |
+| Macro pointer | `Input Configurator macros` | `BUS_VIRTUAL`, `0000:0001` | `input-configurator/macros` |
+| Absolute pointer | `Input Configurator absolute pointer` | `BUS_VIRTUAL`, `0000:0002` | `input-configurator/absolute` |
+
+- The real vendor and product keep KDE's per-device section readable and let libinput's per-device quirks still apply; the name, which differs per slot, keeps KDE's settings apart (ADR 0005). A pad's companion uses the type name, while the pad itself uses xpad's name, so they never share a KDE entry.
+- The service recognises its own devices by `/devices/virtual/` plus the `input-configurator/` `phys` prefix (ADR 0005), and test builds accept `ic-sim/` (ADR 0012).
+- Virtual devices have an empty `uniq`.
+
+### Drawings
+- **SVG, restricted** to what our renderer draws: `path`, `rect`, `circle`, `ellipse`, `line`, `polygon`, `g`, with no transforms, gradients, text or CSS. Colours aren't in the file: elements carry classes (`body`, `well`, `input`, `outline`) and the GUI paints them from its palette, so light and dark work (ADR 0011).
+- **Inputs** are elements with `data-input="<input id>"` (input ids contain `/`, which an XML `id` can't), plus `data-anchor="x y"`, `data-label="x y"` and `data-side="left|right|center"` for the leader line and callout, as in spike T0. Names and defaults come from the definition, not the SVG.
+- **Variants:** inputs of a panel are grouped in `<g data-variant="side12">`; the GUI shows the group of the panel in use. **Views:** a drawing may hold several `<g data-view="<id>" data-name="Top">` groups, shown side by side or as tabs (decided in the mockup update, M4 step 0).
+- **Inputs not in the drawing** are reached with press to find and the Changed buttons list (`SPEC.md` §7.1).
+- **Rendering:** the `definitions` crate parses the SVG (`roxmltree`) into paths (`kurbo`) for hit-testing and drawing, as the spike did; the GUI draws them with Slint `Path` elements.
+- **Placeholders:** until M6, the shipped drawings are the mockup's (redrawn as needed into this format). M6 replaces them; ids and the format stay.
+
+## Rejected options
+
+| Option | Why not |
+|---|---|
+| **Names and defaults inside the SVG** (spike T0) | The same input data would live in two files; the TOML also has to work for inputs with no drawing (generic devices, undrawn keys). The SVG keeps only geometry. |
+| **Input ids as SVG `id`s** (spike T0) | XML ids can't contain `/`, and input ids do (`side12/KEY_1`). |
+| **Grouping nodes by USB device only** | Puts every device paired to a Logitech receiver into one device, and every pad on one xone adapter into one device. |
+| **Grouping by `phys` prefix** | `phys` formats differ per driver (`gip0.0` for xone) and SPEC §4.2 rules them out except for the interface suffix. |
+| **Our own vendor and product ids for virtual keyboards and mice** | KDE's per-device settings section would then look the same for every remapped device except for its name, and libinput's quirks for the real device would no longer apply. |
+| **Appending "(Input Configurator)" to the virtual pad's name** | Some games and libraries match pads by name; xpad's name is the safest. Our own pads are recognised by `phys`, not name. |
+| **Full SVG support** (e.g. `resvg`) | A larger dependency for features the drawings don't need, and it would bring colours into the files, which must follow the palette. |
+
+## Consequences
+
+- Adding a supported device is one TOML file and one SVG, plus a device module only for vendor protocols.
+- The examples for the three reference devices (`docs/examples/devices/`) move to `data/devices/` in M0, where tests parse them with the real code.
+- **To check in M0:** the grouping rule and roles with `--list` on the reference machine (Naga interface 1's siblings, the G910's two interfaces, the Logitech receiver's paired devices) and with simulated devices in the test VMs.
+- **To check in M1:** how KDE classifies a virtual device with `BUS_VIRTUAL` and the real vendor and product, and what its `kcminputrc` section looks like.
+- **To check in M2:** the xone pad's evdev bus type (it decides its `[[match]]`), the Xbox 360 stick and trigger ranges and the version against a real pad, the Naga's DPI range and step.

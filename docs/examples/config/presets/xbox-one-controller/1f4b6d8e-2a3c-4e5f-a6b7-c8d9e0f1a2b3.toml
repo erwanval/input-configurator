@@ -1,0 +1,17 @@
+version = 1
+name = "Turbo A / RB"
+
+# Default with Turbo is a changed mapping: A keeps sending A, repeated.
+[mappings."pad/BTN_SOUTH"]
+behaviour = "turbo"
+interval-ms = 100
+
+[mappings."pad/BTN_TR"]
+behaviour = "toggle-turbo"
+interval-ms = 120
+
+# Right trigger as a button, pressed at 30 % of its travel, sending a key.
+[mappings."pad/ABS_RZ"]
+action = "key"
+keys = ["KEY_SPACE"]
+press-point = 30

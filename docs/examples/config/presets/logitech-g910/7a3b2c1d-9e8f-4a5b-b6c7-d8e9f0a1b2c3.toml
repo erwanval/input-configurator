@@ -1,0 +1,32 @@
+version = 1
+name = "Ember Knights"
+
+# G1-G9 are unlocked by any preset other than No preset; unchanged ones keep emitting F1-F9.
+[mappings."hidpp/G1"]
+action = "macro"
+macro = "b9a2c4d6-e8f0-4a1b-8c3d-5e7f9a1b3c5d"   # Dash combo
+behaviour = "turbo"                              # loop while held
+
+[mappings."hidpp/G2"]
+action = "controller"
+button = "BTN_SOUTH"           # A on Controller 1
+behaviour = "turbo"
+interval-ms = 80
+
+# M1 goes back to the Desktop profile, M2 cycles this keyboard's presets.
+[mappings."hidpp/M1"]
+action = "profile"
+mode = "fixed"
+target = "2a77e5d3-c1b9-4f8e-a7d6-c5b4a3f2e1d0"
+
+[mappings."hidpp/M2"]
+action = "preset"
+mode = "cycle"
+targets = ["7a3b2c1d-9e8f-4a5b-b6c7-d8e9f0a1b2c3", "none"]
+
+[mappings."keys/KEY_CAPSLOCK"]
+action = "disabled"
+
+[mappings."keys/KEY_F12"]
+action = "key"
+keys = ["KEY_LEFTMETA", "KEY_PRINT"]

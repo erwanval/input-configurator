@@ -1,0 +1,37 @@
+version = 1
+name = "Xbox One controller"
+kind = "controller"
+serial-unreliable = false         # the xone pad's uniq is a real per-unit value (spikes/README.md)
+virtual-pad = "xbox360"
+xbox-type = true
+
+# Sticks pass through and aren't inputs in v1. Triggers are inputs (used as buttons).
+inputs = [
+  { id = "pad/BTN_SOUTH", name = "A" },
+  { id = "pad/BTN_EAST", name = "B" },
+  { id = "pad/BTN_NORTH", name = "X" },          # xpad sends X as BTN_X (= BTN_NORTH); xone to check in M2
+  { id = "pad/BTN_WEST", name = "Y" },
+  { id = "pad/BTN_TL", name = "LB" },
+  { id = "pad/BTN_TR", name = "RB" },
+  { id = "pad/BTN_SELECT", name = "View" },
+  { id = "pad/BTN_START", name = "Menu" },
+  { id = "pad/BTN_MODE", name = "Xbox" },
+  { id = "pad/BTN_THUMBL", name = "L3" },
+  { id = "pad/BTN_THUMBR", name = "R3" },
+  { id = "pad/ABS_HAT0Y-", name = "D-pad up" },
+  { id = "pad/ABS_HAT0Y+", name = "D-pad down" },
+  { id = "pad/ABS_HAT0X-", name = "D-pad left" },
+  { id = "pad/ABS_HAT0X+", name = "D-pad right" },
+  { id = "pad/ABS_Z", name = "Left trigger" },
+  { id = "pad/ABS_RZ", name = "Right trigger" },
+]
+
+# Over the Xbox Wireless Adapter (xone). The evdev bus type is to check in M2,
+# and so is the same pad over a USB cable (xpad), which may be added here as a second [[match]].
+[[match]]
+bus = "usb"
+vid = 0x045e
+pid = 0x02ea
+
+[roles]
+pad = { capability = "joystick" }               # no USB interface behind the GIP bus

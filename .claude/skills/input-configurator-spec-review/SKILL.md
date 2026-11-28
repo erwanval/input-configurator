@@ -63,6 +63,7 @@ Write only the answers the author actually gave into `SPEC.md`. Anything unresol
 ## ADRs
 - When a recorded answer contradicts the body of an Accepted ADR, first decide whether the decision itself changed. If it did not, add a dated `## Amendments` entry and leave the body alone. Supersede with a new ADR only when the decision changes. Check the Context, Consequences and Rejected options for the same stale wording.
 - Name each amended ADR in the reply, with its amendment date, so the author can check it.
+- Parse every TOML example (ADR code blocks and `docs/examples/` files, e.g. with `tomllib`) before reporting it. A top-level key written after a `[table]` header silently becomes part of that table: an `inputs = [...]` list placed after `[roles]` was read as `roles.inputs`.
 
 ## Wrap-up log
 - The progress log is committed with the work it closes, so its Next steps must not describe that commit's own git steps (e.g. "squash this branch and merge it into `main`"); those go stale on `main` as soon as it lands. Next steps name roadmap item IDs, as `docs/progress/README.md` requires.

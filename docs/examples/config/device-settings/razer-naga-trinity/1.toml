@@ -1,0 +1,8 @@
+version = 1
+dpi-stages = [800, 1800, 3200]
+
+# Global button: hold the button behind the wheel (back) for stage 1, in every preset except No preset.
+[global-buttons."main/BTN_SIDE"]
+action = "dpi"
+mode = "hold"
+stage = 1

@@ -1,0 +1,22 @@
+version = 1
+
+# Custom order: Ember Knights first, then Desktop.
+profile-order = ["8c1d3e2a-5b7f-4c1e-9a0d-2f6b7e8c9d10", "2a77e5d3-c1b9-4f8e-a7d6-c5b4a3f2e1d0"]
+profile-sort = "custom"
+
+# Quick record on the G910's MR key (any G910 slot).
+quick-record = { type = "logitech-g910", input = "hidpp/MR" }
+notify-recording = true
+
+tray-icon = true
+close-keeps-running = true
+
+record-ignore-own-window = true
+record-mouse-movement = false
+record-cursor-position = false
+
+show-all-devices = false
+check-updates = true
+notify-profile-switch = true
+notify-dpi-change = false
+theme = "system"               # or "light", "dark"
