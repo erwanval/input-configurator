@@ -275,6 +275,13 @@ impl Device {
         self.file.write_all(&bytes)
     }
 
+    /// A second handle on the device's file, for a thread that waits for what the desktop
+    /// sends (LED changes) while this one writes. Closing it doesn't destroy the device;
+    /// dropping the [`Device`] does, and the handle then reads an error.
+    pub fn reader(&self) -> io::Result<File> {
+        self.file.try_clone()
+    }
+
     /// Events the desktop sent to the device (LED changes…), without waiting.
     pub fn read_pending(&mut self) -> io::Result<Vec<Event>> {
         let mut out = Vec::new();

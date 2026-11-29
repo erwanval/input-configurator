@@ -1,0 +1,91 @@
+# M1 step 6: the IPC server (ADR 0014), under the service's systemd user unit. Run by
+# `cargo xtask test 2` (ADR 0012). The GUI's keystroke streams: physical inputs of grabbed and
+# ungrabbed nodes (press to find) and what the service emits (live feedback); one GUI at a time;
+# selecting a profile and choosing a slot's preset from the command line, which rewrites the
+# profile file and keeps its comments.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-remap"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Games", "Logitech G910 (logitech-g910, slot 1): Remapped, Keyboard", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped, Action"]
+within-ms = 3000
+
+# Streams: side 1 (grabbed) and its Ctrl+C, the Naga's left button (not grabbed: observed only),
+# G910 A and the B it sends. A second GUI is refused.
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-stream --for-ms 2500 > ../gui1.log 2>&1 &"]
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["ic-sim", "gui-stream", "--for-ms", "300"]
+exit-code = 1
+expect = ["another GUI is connected"]
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 100
+[[steps]]
+tap = "naga/if0/BTN_LEFT"
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+wait-ms = 2300
+[[steps]]
+exec = ["cat", "../gui1.log"]
+expect = ["subscribed", "in razer-naga-trinity/1 side12/KEY_1 1", "out razer-naga-trinity/1 KEY_LEFTCTRL 1", "out razer-naga-trinity/1 KEY_C 1", "in razer-naga-trinity/1 side12/KEY_1 0", "in razer-naga-trinity/1 main/BTN_LEFT 1", "in razer-naga-trinity/1 main/BTN_LEFT 0", "in logitech-g910/1 keys/KEY_A 1", "out logitech-g910/1 KEY_B 1", "in logitech-g910/1 keys/KEY_A 0", "out logitech-g910/1 KEY_B 0"]
+expect-absent = ["out razer-naga-trinity/1 BTN_LEFT", "overflow"]
+
+# Profiles by name, and a slot's preset.
+[[steps]]
+exec = ["input-configurator-service-sim", "profile", "Desktop"]
+expect = ["profile: Desktop"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+within-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "profile", "games"]
+expect = ["profile: Games"]
+[[steps]]
+exec = ["input-configurator-service-sim", "profile", "nothing-like-this"]
+exit-code = 1
+expect = ["no profile `nothing-like-this`"]
+[[steps]]
+exec = ["input-configurator-service-sim", "preset", "razer-naga-trinity/1", "none"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/profiles/games.toml"]
+expect = ["# The Naga and the G910 remapped.", "\"logitech-g910/1\" = \"kb\""]
+expect-absent = ["razer-naga-trinity"]
+[[steps]]
+exec = ["input-configurator-service-sim", "preset", "razer-naga-trinity/1", "Action"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped, Action"]
+within-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "preset", "razer-naga-trinity/1", "Nope"]
+exit-code = 1
+expect = ["razer-naga-trinity has no preset `Nope`"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect-absent = ["reloaded", "KEY_"]

@@ -1,0 +1,113 @@
+# M1 step 4: hand edits and live reload (SPEC §6.5), Reset (§5.2 Emergency stop and failures),
+# under the service's systemd user unit. Run by `cargo xtask test 2` (ADR 0012).
+# A hand edit applies about 200 ms after the file changes; a file that breaks keeps its last
+# good version; Reset keeps it as .broken and writes a fresh one; deleting the active profile
+# switches to the next; a configuration folder that disappears changes nothing until it's back.
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-remap"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Games", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+
+# A hand edit (sed writes a new file and renames it, like many editors): side 1 now sends X.
+[[steps]]
+exec = ["sh", "-c", "sed -i 's/\"KEY_LEFTCTRL\", \"KEY_C\"/\"KEY_X\"/' ~/.config/input-configurator/presets/razer-naga-trinity/action.toml"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["presets/razer-naga-trinity/action.toml: reloaded"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 1500 > ../reload-v1.log 2>&1 &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["cat", "../reload-v1.log"]
+expect = ["razer-naga-trinity/1 KEY_X 1", "razer-naga-trinity/1 KEY_X 0"]
+expect-absent = ["KEY_LEFTCTRL", "KEY_C "]
+
+# Broken during the session: the last good version stays in use, and status says so.
+[[steps]]
+exec = ["sh", "-c", "echo 'name = [' >> ~/.config/input-configurator/presets/razer-naga-trinity/action.toml"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["can't use presets/razer-naga-trinity/action.toml: line", "(using its last good version)", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 1200 > ../reload-v2.log 2>&1 &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 1200
+[[steps]]
+exec = ["cat", "../reload-v2.log"]
+expect = ["KEY_X 1", "KEY_X 0"]
+
+# Reset: kept as .broken, replaced by an empty "Recovered preset" with the same id, so the
+# Naga has no changed mapping left and is let go.
+[[steps]]
+exec = ["input-configurator-service-sim", "reset", "profiles/games.toml"]
+exit-code = 1
+expect = ["profiles/games.toml isn't broken"]
+[[steps]]
+exec = ["input-configurator-service-sim", "reset", "presets/razer-naga-trinity/action.toml"]
+expect-absent = ["can't use"]
+[[steps]]
+exec = ["sh", "-c", "ls ~/.config/input-configurator/presets/razer-naga-trinity/; cat ~/.config/input-configurator/presets/razer-naga-trinity/action.toml"]
+expect = ["action.toml", "action.toml.broken", "name = \"Recovered preset\""]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+expect-absent = ["can't use"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["action.toml reset; the broken file is kept as action.toml.broken"]
+
+# Deleting the active profile by hand: the next one in list order is selected.
+[[steps]]
+exec = ["sh", "-c", "rm ~/.config/input-configurator/profiles/games.toml"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Desktop"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["profiles/games.toml: deleted", "the active profile Games was deleted: switching to Desktop", "profile Desktop selected"]
+
+# The configuration folder disappears: nothing changes until it's back.
+[[steps]]
+exec = ["sh", "-c", "mv ~/.config/input-configurator ~/.config/ic-away"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["is missing: the configuration stays as it was until it comes back"]
+within-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Desktop"]
+[[steps]]
+exec = ["sh", "-c", "mv ~/.config/ic-away ~/.config/input-configurator"]
+[[steps]]
+wait-ms = 800
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect-absent = ["profiles/desktop.toml: deleted"]

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 ic-codes = { path = "../codes" }
 ic-definitions = { path = "../definitions" }
+ic-ipc = { path = "../ipc" }
 ic-uinput = { path = "../uinput" }
 # The recorder reads axis ranges with it (EVIOCGABS); it opens nodes but never reads events.
 evdev = "0.13"

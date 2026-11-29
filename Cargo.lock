@@ -1997,6 +1997,8 @@ name = "ic-core"
 version = "0.1.0"
 dependencies = [
  "ic-codes",
+ "ic-definitions",
+ "ic-model",
 ]
 
 [[package]]
@@ -2028,6 +2030,7 @@ dependencies = [
 name = "ic-model"
 version = "0.1.0"
 dependencies = [
+ "ic-codes",
  "serde",
  "toml_edit",
 ]
@@ -2039,6 +2042,7 @@ dependencies = [
  "evdev",
  "ic-codes",
  "ic-definitions",
+ "ic-ipc",
  "ic-uinput",
  "libc",
  "serde",
@@ -2341,6 +2345,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "udev",
+ "zbus",
 ]
 
 [[package]]

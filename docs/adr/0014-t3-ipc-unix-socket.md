@@ -71,3 +71,11 @@ This is accepted. A process running as the user can already read every keyboard 
 - Every GUI action is a request with an id and a typed result, which also gives the headless GUI tests a fake service to talk to (ADR 0012).
 - The IPC side runs apart from the engine and the readers (ADR 0016), so a slow or stuck GUI never delays input.
 - The `ipc` crate's message list grows with each milestone. Within one release both sides match, so adding a message needs no compatibility code.
+
+## Amendments
+
+### 2026-11-29
+From ROADMAP M1 steps 4 and 6, with the author's agreement:
+- **The CLI may send every request but the keystroke streams** (it used to be status, pause and resume only): *Reset* of a broken file, selecting a profile, choosing a slot's preset. Until the GUI exists (ROADMAP M4) they are the only way to do these without editing files, and none of them carries keystrokes. `input-configurator-service reset | profile | preset` send them.
+- **Streams:** `subscribe { inputs, outputs }`, GUI only, ends when the GUI disconnects. Input events name the slot and the input id (`side12/KEY_1`, `main/REL_WHEEL+`, one per wheel notch; pointer motion isn't streamed); output events the slot and the code the virtual device sent. While inputs are subscribed, the reader also reads nodes that aren't grabbed and passes their events on as observations the engine never acts on, so press to find works on every input. The engine's queue to the IPC side holds 1,024 events and the GUI's connection queue 1,024 more; when either is full, events are dropped and the GUI gets one `stream-overflow`.
+- **Status** also carries the active profile, each device's preset (marked temporary or missing) and the configuration files that can't be used.

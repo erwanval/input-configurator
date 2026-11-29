@@ -14,10 +14,20 @@ use crate::paths;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub fn run(command: &str) -> ExitCode {
-    let request = match command {
-        "pause" => Request::Pause,
-        "resume" => Request::Resume,
+pub fn run(command: &str, args: &[&str]) -> ExitCode {
+    let request = match (command, args) {
+        ("pause", _) => Request::Pause,
+        ("resume", _) => Request::Resume,
+        ("reset", [path]) => Request::Reset {
+            path: (*path).into(),
+        },
+        ("profile", [profile]) => Request::SelectProfile {
+            profile: (*profile).into(),
+        },
+        ("preset", [slot, preset]) => Request::SetPreset {
+            slot: (*slot).into(),
+            preset: (*preset).into(),
+        },
         _ => Request::Status,
     };
     match call(request) {
@@ -98,14 +108,30 @@ fn read_line(stream: &mut UnixStream) -> Result<String, String> {
 
 fn render(s: &Status) -> String {
     let mut out = format!("remapping: {}\n", s.paused.as_deref().unwrap_or("running"));
+    if let Some(p) = &s.profile {
+        out.push_str(&format!("profile: {p}\n"));
+    }
+    if let Some(l) = &s.latency {
+        out.push_str(&format!(
+            "added latency ({} events, the last 10,000 at most): median {} µs, 99% {} µs, max {} µs\n",
+            l.events, l.median_us, l.p99_us, l.max_us
+        ));
+    }
+    for p in &s.problems {
+        out.push_str(&format!("can't use {p}\n"));
+    }
     if s.devices.is_empty() {
         out.push_str("no keyboard, mouse or controller connected\n");
     }
     for d in &s.devices {
         out.push_str(&format!(
-            "  {} ({}, slot {}): {}\n",
+            "  {} ({}, slot {}): {}",
             d.name, d.type_id, d.slot, d.status
         ));
+        if !d.preset.is_empty() && d.preset != "No preset" {
+            out.push_str(&format!(", {}", d.preset));
+        }
+        out.push('\n');
     }
     out
 }
@@ -119,16 +145,20 @@ mod tests {
     fn status_text() {
         let s = Status {
             paused: Some("paused by the user".into()),
+            profile: Some("Games".into()),
+            problems: vec![],
+            latency: None,
             devices: vec![DeviceStatus {
                 name: "Logitech G910".into(),
                 type_id: "logitech-g910".into(),
                 slot: 1,
                 status: "Paused".into(),
+                preset: "No preset".into(),
             }],
         };
         assert_eq!(
             render(&s),
-            "remapping: paused by the user\n  Logitech G910 (logitech-g910, slot 1): Paused\n"
+            "remapping: paused by the user\nprofile: Games\n  Logitech G910 (logitech-g910, slot 1): Paused\n"
         );
         assert_eq!(
             render(&Status::default()),

@@ -14,7 +14,8 @@ use ic_codes::{Code, EventType};
 const ALLOWED: [&str; 2] = ["ic-sim/", "input-configurator/"];
 const EVENT_SIZE: usize = 24;
 
-pub fn watch(prefix: &str, for_ms: u64) -> Result<(), String> {
+/// With `times`, each line starts with the event's kernel timestamp in µs of `CLOCK_MONOTONIC`.
+pub fn watch(prefix: &str, for_ms: u64, times: bool) -> Result<(), String> {
     if !ALLOWED.iter().any(|a| prefix.starts_with(a)) {
         return Err(format!(
             "watch reads only phys prefixes {}",
@@ -38,6 +39,11 @@ pub fn watch(prefix: &str, for_ms: u64) -> Result<(), String> {
             .custom_flags(libc::O_NONBLOCK)
             .open(format!("/dev/input/{name}"))
             .map_err(|e| format!("/dev/input/{name}: {e}"))?;
+        if times {
+            let clock: libc::c_int = libc::CLOCK_MONOTONIC;
+            // SAFETY: EVIOCSCLOCKID (`_IOW('E', 0xa0, int)`) reads one int; the fd is open.
+            unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&file), 0x4004_45a0, &clock) };
+        }
         nodes.push((phys.to_owned(), file));
     }
     if nodes.is_empty() {
@@ -58,7 +64,13 @@ pub fn watch(prefix: &str, for_ms: u64) -> Result<(), String> {
                     let value = i32::from_ne_bytes([e[20], e[21], e[22], e[23]]);
                     if ty == EventType::Key as u16 {
                         let name = Code::new(EventType::Key, code).name().unwrap_or("?");
-                        println!("{phys} {name} {value}");
+                        if times {
+                            let sec = u64::from_ne_bytes(e[0..8].try_into().unwrap_or_default());
+                            let usec = u64::from_ne_bytes(e[8..16].try_into().unwrap_or_default());
+                            println!("{} {phys} {name} {value}", sec * 1_000_000 + usec);
+                        } else {
+                            println!("{phys} {name} {value}");
+                        }
                     }
                 }
             }

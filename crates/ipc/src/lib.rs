@@ -109,12 +109,33 @@ pub enum Request {
     Status,
     Pause,
     Resume,
+    /// *Reset* a broken configuration file, named by its path in the configuration folder
+    /// (`SPEC.md` §5.2 Emergency stop and failures).
+    Reset {
+        path: String,
+    },
+    /// Select a profile, by id or by name (`SPEC.md` §5.1 Profiles). Ends temporary presets.
+    SelectProfile {
+        profile: String,
+    },
+    /// Give a slot (`<type-id>/<slot>`) a preset in the active profile, by id or name, or
+    /// `none` / `none-except-global-buttons` (the Preset menu). Ends its temporary preset.
+    SetPreset {
+        slot: String,
+        preset: String,
+    },
+    /// Start or stop the keystroke streams: physical inputs (press to find, the Test view) and
+    /// what the service emits (live feedback). GUI only; they stop when it disconnects.
+    Subscribe {
+        inputs: bool,
+        outputs: bool,
+    },
 }
 
 impl Request {
-    /// What a `cli` connection may send (ADR 0014): status, pause and resume.
+    /// What a `cli` connection may send (ADR 0014): everything but the keystroke streams.
     pub fn allowed_for_cli(&self) -> bool {
-        matches!(self, Request::Status | Request::Pause | Request::Resume)
+        !matches!(self, Request::Subscribe { .. })
     }
 }
 
@@ -159,6 +180,29 @@ pub enum Event {
     Busy,
     /// A second GUI tried to connect: bring the window to the front.
     RaiseWindow,
+    /// A keystroke stream event (GUI only, never logged, ADR 0014, 0019).
+    Stream(StreamEvent),
+    /// Stream events were dropped because the GUI didn't keep up.
+    StreamOverflow,
+}
+
+/// One event of the keystroke streams.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StreamEvent {
+    /// A physical input of a slot (`side12/KEY_1`, `main/REL_WHEEL+`): 1 pressed, 0 released,
+    /// a wheel step's units.
+    Input {
+        slot: String,
+        input: String,
+        value: i32,
+    },
+    /// What the service sent on a slot's virtual device: a code (`KEY_C`, `REL_WHEEL`) and value.
+    Output {
+        slot: String,
+        code: String,
+        value: i32,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +210,27 @@ pub enum Event {
 pub struct Status {
     /// `None` when remapping runs; otherwise why it's paused, for the user.
     pub paused: Option<String>,
+    /// The active profile's name (while paused, the one that applies on resume).
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Configuration files that can't be used, with why.
+    #[serde(default)]
+    pub problems: Vec<String>,
+    /// The added latency of remapped events so far (ADR 0016), if any.
+    #[serde(default)]
+    pub latency: Option<Latency>,
     pub devices: Vec<DeviceStatus>,
+}
+
+/// From an event's kernel timestamp to the service's first output for it, over the last 10,000.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Latency {
+    /// Every event measured since the service started.
+    pub events: u64,
+    pub median_us: u32,
+    pub p99_us: u32,
+    pub max_us: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,8 +239,12 @@ pub struct DeviceStatus {
     pub name: String,
     pub type_id: String,
     pub slot: u32,
-    /// `Remapped` or `Native` in M0 (`SPEC.md` §5.2 Virtual devices, device status).
+    /// `Paused`, `Error: <why>`, `Waiting for you to release a key`, `Remapped` or `Native`
+    /// (`SPEC.md` §5.2 Virtual devices, device status).
     pub status: String,
+    /// The preset it's on, with "(temporary)" for one a button switched to.
+    #[serde(default)]
+    pub preset: String,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -291,11 +359,20 @@ mod tests {
             id: 9,
             result: Ok(Reply::Status(Status {
                 paused: Some("paused by the user".into()),
+                profile: Some("Games".into()),
+                problems: vec!["profiles/x.toml: line 2".into()],
+                latency: Some(Latency {
+                    events: 3,
+                    median_us: 40,
+                    p99_us: 90,
+                    max_us: 120,
+                }),
                 devices: vec![DeviceStatus {
                     name: "Razer Naga Trinity".into(),
                     type_id: "razer-naga-trinity".into(),
                     slot: 1,
                     status: "Native".into(),
+                    preset: "No preset".into(),
                 }],
             })),
         };

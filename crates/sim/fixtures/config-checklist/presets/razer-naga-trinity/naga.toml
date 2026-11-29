@@ -1,0 +1,27 @@
+version = 1
+name = "Checklist Naga"
+
+# 12-button panel only: the pointer, its buttons and the wheel stay native.
+[mappings."side12/KEY_1"]
+action = "key"
+keys = ["KEY_LEFTCTRL", "KEY_C"]          # copy
+
+[mappings."side12/KEY_2"]
+action = "key"
+keys = ["KEY_SPACE"]
+behaviour = "turbo"                      # spaces at 10/s while held
+interval-ms = 100
+
+[mappings."side12/KEY_3"]
+action = "key"
+keys = ["KEY_T"]
+behaviour = "toggle"                     # held until pressed again
+
+[mappings."side12/KEY_4"]
+action = "key"
+keys = ["KEY_SPACE"]
+behaviour = "toggle-turbo"               # spaces at 5/s until pressed again
+interval-ms = 200
+
+[mappings."side12/KEY_5"]
+action = "disabled"

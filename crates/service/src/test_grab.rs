@@ -8,13 +8,16 @@
 //!   60 s; a separate timer ends the process 2 s later whatever happens, which releases the grab.
 //! - It runs apart from the service and never touches the state file.
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ic_core::engine::{Engine, Input, PauseReason};
+use ic_core::engine::{Engine, Input, NodePlan, PauseReason, REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES};
+use ic_core::session::{Request, Session};
 use ic_definitions::VirtualDevice;
+use ic_model::config::Config;
 
 use crate::devices::{self, NodeKind};
 use crate::engine_thread::{self, Command, Report};
@@ -142,27 +145,36 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
     let (em_tx, em_rx) = crossbeam_channel::bounded(1);
     let (rep_tx, reports) = async_channel::bounded(256);
     let (pause_tx, pause_rx) = crossbeam_channel::bounded(1);
+    let reader = reader::spawn(reader::Setup {
+        events: ev_tx,
+        emergency: em_tx,
+        safety: safety.clone(),
+        clock: clock.clone(),
+        heartbeat: Arc::new(Heartbeat::default()),
+        pause_key: Some(pause_tx),
+    })
+    .map_err(|e| e.to_string())?;
     engine_thread::spawn(
-        Engine::new(None),
+        Session::new(
+            Engine::new(None, engine_thread::seed()),
+            Arc::new(Config::default()),
+            None,
+            BTreeMap::new(),
+        ),
+        reader.clone(),
         engine_thread::Channels {
             emergency: em_rx,
             events: ev_rx,
             commands: cmd_rx,
             reports: rep_tx,
+            streams: async_channel::bounded(1).0,
+            overflow: Arc::default(),
+            latency: Arc::default(),
         },
-        safety.clone(),
-        clock.clone(),
-        Arc::new(Heartbeat::default()),
-    )
-    .map_err(|e| e.to_string())?;
-    let reader = reader::spawn(reader::Setup {
-        events: ev_tx,
-        emergency: em_tx,
         safety,
         clock,
-        heartbeat: Arc::new(Heartbeat::default()),
-        pause_key: Some(pause_tx),
-    })
+        Arc::new(Heartbeat::default()),
+    )
     .map_err(|e| e.to_string())?;
 
     // Every keyboard for the emergency stop, and the node to grab.
@@ -195,9 +207,13 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
         id: target_device,
         identity,
     });
-    let _ = cmd_tx.try_send(Command::input(Input::PassThrough {
-        device: target_device,
+    let _ = cmd_tx.try_send(Command::input(Input::Node {
         node,
+        device: target_device,
+        plan: NodePlan::pass_through(
+            target.raw.rel.has(REL_WHEEL_HI_RES),
+            target.raw.rel.has(REL_HWHEEL_HI_RES),
+        ),
     }));
     println!(
         "Grabbing {} {} (interface {iface}) for {secs} s. Stop: Pause, hold Ctrl+Alt+Backspace \
@@ -246,7 +262,7 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
     }
     let (done, wait) = async_channel::bounded(1);
     let _ = cmd_tx.try_send(Command::Do {
-        input: Input::Exit,
+        request: Request::Engine(Input::Exit),
         done: Some(done),
     });
     let until = Instant::now() + Duration::from_secs(2);

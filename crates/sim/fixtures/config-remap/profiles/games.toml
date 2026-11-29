@@ -1,0 +1,7 @@
+version = 1
+name = "Games"
+
+# The Naga and the G910 remapped.
+[entries]
+"razer-naga-trinity/1" = "action"   # side panel only
+"logitech-g910/1" = "kb"

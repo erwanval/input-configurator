@@ -1,0 +1,183 @@
+# M1 step 3: remapping from the configuration files, under the service's systemd user unit
+# (SPEC §5.1 Remapping model, Profiles; §5.2). Run by `cargo xtask test 2` (ADR 0012).
+# First run; a key held at start delays the grab; only nodes with a changed mapping are grabbed
+# (the Naga's pointer stays native); shortcuts, turbo and toggle; LEDs forwarded to a grabbed
+# keyboard; hotplug; a profile switch from a button, whose ungrab waits for a held key and which
+# is remembered across a restart; an unreadable settings.toml starts paused.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+# --- First run: no configuration ---------------------------------------------------------------
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "none"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running", "profile: Default profile", "Logitech G910 (logitech-g910, slot 1): Native", "Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/profiles/*.toml"]
+expect = ["version = 1", "name = \"Default profile\""]
+
+# --- Remapped; a key held at start: the grab waits for its release ---------------------------
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-remap"]
+[[steps]]
+press = "g910/if0/KEY_A"
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Games", "Logitech G910 (logitech-g910, slot 1): Waiting for you to release a key", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+[[steps]]
+release = "g910/if0/KEY_A"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Logitech G910 (logitech-g910, slot 1): Remapped"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["profile: Games", "virtual device \"Logitech G910 (Input Configurator)\" created", "virtual device \"Razer Naga Trinity (Input Configurator)\" created"]
+expect-absent = ["can't use"]
+
+# Side 1 sends Ctrl+C, G910 A sends B, other keys pass; the Naga's left button stays on its own
+# node, which isn't grabbed.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 2500 > ../remap-v1.log 2>&1 &"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch ic-sim/1-5/input0 --for-ms 2500 > ../remap-main.log 2>&1 &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 100
+[[steps]]
+tap = "naga/if0/BTN_LEFT"
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+tap = "g910/if0/KEY_S"
+[[steps]]
+wait-ms = 2500
+[[steps]]
+exec = ["cat", "../remap-v1.log"]
+expect = ["razer-naga-trinity/1 KEY_LEFTCTRL 1", "razer-naga-trinity/1 KEY_C 1", "razer-naga-trinity/1 KEY_C 0", "razer-naga-trinity/1 KEY_LEFTCTRL 0", "logitech-g910/1 KEY_B 1", "logitech-g910/1 KEY_B 0", "logitech-g910/1 KEY_S 1", "logitech-g910/1 KEY_S 0"]
+expect-absent = ["BTN_LEFT", "KEY_A ", "KEY_1 "]
+[[steps]]
+exec = ["cat", "../remap-main.log"]
+expect = ["BTN_LEFT 1", "BTN_LEFT 0"]
+
+# Turbo: held 950 ms at 100 ms, 10 presses. Toggle: on at the first tap, off at the second.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 2500 > ../remap-v2.log 2>&1 &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+press = "naga/if2/KEY_2"
+[[steps]]
+wait-ms = 950
+[[steps]]
+release = "naga/if2/KEY_2"
+[[steps]]
+tap = "naga/if2/KEY_3"
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_3"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["sh", "-c", "grep -c 'KEY_R 1' ../remap-v2.log; grep -c 'KEY_R 0' ../remap-v2.log"]
+expect = ["10\n10"]
+[[steps]]
+exec = ["cat", "../remap-v2.log"]
+expect = ["KEY_T 1", "KEY_T 0"]
+expect-absent = ["KEY_2 ", "KEY_3 "]
+
+# Caps Lock on the grabbed G910: KWin sets the LED on the virtual keyboard (its writes to the
+# grabbed node are ignored), and the service forwards it.
+[[steps]]
+tap = "g910/if0/KEY_CAPSLOCK"
+[[steps]]
+exec = ["sh", "../run/led.sh", "ic-sim/1-3/input0", "capslock"]
+expect = ["1"]
+within-ms = 2000
+[[steps]]
+tap = "g910/if0/KEY_CAPSLOCK"
+[[steps]]
+exec = ["sh", "../run/led.sh", "ic-sim/1-3/input0", "capslock"]
+expect = ["0"]
+within-ms = 2000
+
+# Hotplug: the Naga comes back to its slot and its preset.
+[[steps]]
+remove = "naga"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect-absent = ["Razer Naga Trinity"]
+within-ms = 3000
+[[steps]]
+create = "naga"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 4000
+
+# F12 switches to the next profile, Desktop, where nothing is remapped. D is held on the G910:
+# its node stays grabbed (Remapped) until D is released.
+[[steps]]
+press = "g910/if0/KEY_D"
+[[steps]]
+tap = "g910/if0/KEY_F12"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Desktop", "Logitech G910 (logitech-g910, slot 1): Remapped", "Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+within-ms = 2000
+[[steps]]
+release = "g910/if0/KEY_D"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Logitech G910 (logitech-g910, slot 1): Native"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["profile Desktop selected from a button"]
+
+# Remembered across a restart.
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Desktop", "Logitech G910 (logitech-g910, slot 1): Native"]
+within-ms = 3000
+
+# --- An unreadable settings.toml: paused, with default settings --------------------------------
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-broken-settings"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused: the settings file couldn't be read"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["can't use settings.toml: line 2", "theme"]

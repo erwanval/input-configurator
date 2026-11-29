@@ -53,10 +53,11 @@ const CLEAN: &str = "clean";
 const REMOTE_DIR: &str = "ic-test";
 
 pub const HELP: &str = "\
-  test 2|5 [--vm <name>]... [--all-vms] [--keep-running]
+  test 2|5 [--vm <name>]... [--all-vms] [--only <test>]... [--keep-running]
                    layer 2 (simulated devices) or 5 (system tests) in the test VMs; by
                    default Nobara KDE and Bazzite KDE, one after the other. Logs in
-                   target/test-vm/<vm>/. --keep-running leaves the VMs up afterwards.
+                   target/test-vm/<vm>/. --only runs the scenarios or scripts whose file
+                   name starts with <test>. --keep-running leaves the VMs up afterwards.
   vm up <name>...  revert to the harness snapshot (built if needed), boot, print how to SSH
   vm down <name>...
                    shut the VMs down
@@ -68,11 +69,13 @@ pub const HELP: &str = "\
 struct Options {
     vms: Vec<&'static Vm>,
     keep_running: bool,
+    only: Vec<String>,
 }
 
 fn parse_options(args: &[&str], default_every_run: bool) -> Result<Options> {
     let mut vms: Vec<&'static Vm> = Vec::new();
     let mut keep_running = false;
+    let mut only = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match *a {
@@ -82,6 +85,7 @@ fn parse_options(args: &[&str], default_every_run: bool) -> Result<Options> {
             }
             "--all-vms" => vms.extend(VMS.iter()),
             "--keep-running" => keep_running = true,
+            "--only" => only.push((*it.next().ok_or("--only needs a test name")?).to_owned()),
             name if !name.starts_with("--") && !default_every_run => vms.push(find(name)?),
             other => return Err(format!("unknown option `{other}`")),
         }
@@ -93,7 +97,11 @@ fn parse_options(args: &[&str], default_every_run: bool) -> Result<Options> {
         vms = EVERY_RUN.iter().map(|n| find(n)).collect::<Result<_>>()?;
     }
     vms.dedup_by_key(|v| v.name);
-    Ok(Options { vms, keep_running })
+    Ok(Options {
+        vms,
+        keep_running,
+        only,
+    })
 }
 
 /// `ic-nobara-kde` or `nobara-kde`.
@@ -114,6 +122,15 @@ pub fn test(layer: u8, args: &[&str]) -> Result {
     let opts = parse_options(args, true)?;
     let keys = Keys::ensure()?;
     let stage = stage(layer)?;
+    if !opts.only.is_empty() {
+        for dir in ["scenarios", "system-tests"] {
+            for name in files(&stage.join(dir), "")? {
+                if !opts.only.iter().any(|o| name.starts_with(o.as_str())) {
+                    fs::remove_file(stage.join(dir).join(&name)).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
     let mut results = Vec::new();
     for vm in &opts.vms {
         let r = run_layer(vm, layer, &keys, &stage, opts.keep_running);
@@ -237,8 +254,17 @@ fn run_test(vm: &Vm, keys: &Keys, name: &str, cmd: &str, logs: &Path) -> Result<
     let log = logs.join(format!("{name}.log"));
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
-    fs::write(&log, &text).map_err(|e| format!("{}: {e}", log.display()))?;
     let passed = out.status.success();
+    let mut saved = text.clone();
+    if !passed {
+        // The service's side of a failure: its journal since the scenario's last reset.
+        let journal = format!("sh {REMOTE_DIR}/run/journal.sh 2>&1 || true");
+        if let Ok(j) = ssh_output(vm, keys, &journal) {
+            saved.push_str("\n--- the service's journal since the last reset-service.sh ---\n");
+            saved.push_str(&String::from_utf8_lossy(&j.stdout));
+        }
+    }
+    fs::write(&log, &saved).map_err(|e| format!("{}: {e}", log.display()))?;
     say(
         vm,
         &format!("{name}: {}", if passed { "passed" } else { "FAILED" }),
@@ -293,7 +319,7 @@ fn summary(layer: u8, results: &[(&&Vm, Result<Vec<TestResult>>)]) -> Result {
 }
 
 /// Builds what the VMs need and gathers it in `target/test-vm/stage/`: `bin/` (ic-sim, both
-/// service builds), `devices/`, `scenarios/`, `run/` and `system-tests/`.
+/// service builds), `devices/`, `scenarios/`, `fixtures/`, `run/` and `system-tests/`.
 fn stage(layer: u8) -> Result<PathBuf> {
     let root = root();
     eprintln!("xtask: building for the test VMs");
@@ -336,6 +362,7 @@ fn stage(layer: u8) -> Result<PathBuf> {
     for (from, to) in [
         ("crates/sim/devices", "devices"),
         ("crates/sim/scenarios", "scenarios"),
+        ("crates/sim/fixtures", "fixtures"),
         ("tools/test-vm/run", "run"),
         ("tools/test-vm/system-tests", "system-tests"),
         ("data/systemd", "systemd"),
@@ -834,10 +861,18 @@ fn copy(from: &Path, to: &Path) -> Result {
         .map_err(|e| format!("copying {}: {e}", from.display()))
 }
 
+/// Copies a folder and its subfolders (the configuration fixtures are trees).
 fn copy_dir(from: &Path, to: &Path) -> Result {
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for name in files(from, "")? {
         copy(&from.join(&name), &to.join(&name))?;
+    }
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            let name = path.file_name().unwrap_or_default();
+            copy_dir(&path, &to.join(name))?;
+        }
     }
     Ok(())
 }

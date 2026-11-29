@@ -1,0 +1,11 @@
+version = 1
+name = "Checklist G910"
+
+# Any remapped key grabs the whole keys node: every other key passes through the virtual device.
+[mappings."keys/KEY_F10"]
+action = "key"
+keys = ["KEY_MUTE"]
+
+[mappings."keys/KEY_F12"]
+action = "profile"
+mode = "next"                            # to Desktop, where nothing is remapped

@@ -1,0 +1,35 @@
+# M1 step 3: how udev and KWin classify the service's virtual keyboards and mice (ROADMAP M1,
+# ADR 0005, 0018): every one has the fixed full set (keys, mouse buttons, relative axes, LEDs),
+# so each is a keyboard and a mouse, and never a joystick, tablet or touchpad. Run by
+# `cargo xtask test 2` (ADR 0012).
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-remap"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Logitech G910 (logitech-g910, slot 1): Remapped", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/dev/razer-naga-trinity/1"]
+expect = ["ID_INPUT=1", "ID_INPUT_KEY=1", "ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1", "kwin.name=s \"Razer Naga Trinity (Input Configurator)\"", "kwin.keyboard=b true", "kwin.alphaNumericKeyboard=b true", "kwin.pointer=b true", "kwin.touchpad=b false", "kwin.tabletTool=b false", "kwin.tabletPad=b false", "kwin.touch=b false"]
+expect-absent = ["ID_INPUT_JOYSTICK", "ID_INPUT_TABLET", "ID_INPUT_TOUCHPAD", "ID_INPUT_ACCELEROMETER"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/dev/logitech-g910/1"]
+expect = ["ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1", "kwin.keyboard=b true", "kwin.pointer=b true"]
+expect-absent = ["ID_INPUT_JOYSTICK", "ID_INPUT_TABLET", "ID_INPUT_TOUCHPAD"]

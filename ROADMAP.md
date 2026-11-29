@@ -59,8 +59,18 @@ Output: one ADR per decision in `docs/adr/`, plus a skeleton where relevant. The
   - a small CLI (`input-configurator-service pause | resume | status`, over IPC), so pause and resume work before the tray exists (M4, step 6).
 - **Done when:** `input-configurator-service --list` prints the author's devices with correct interface roles, the emergency stop and pause have unit tests, and the author has checked the emergency stop on hardware with `--test-grab` (checklist provided, including which G910 nodes carry Ctrl, Alt and Backspace with more than 6 keys held, and what Firefox, Kate and Konsole do with a held Ctrl+Alt+Backspace on a keyboard that isn't grabbed, SPEC §5.2 Emergency stop and failures).
 
-## M1 — Keyboard & mouse remapping (no GUI) [todo]
+## M1 — Keyboard & mouse remapping (no GUI) [done]
 **Read first:** SPEC §4.2; §5.1 Remapping model, Profiles, Safety, Feedback and testing; §5.2 (all of it); §6.2; §6.5; ADRs 0004, 0005, 0006, 0007, 0008, 0009 and T3–T5.
+**Steps** (agreed with the author; what each did and left open is in the progress log):
+1. Configuration model (`model`): the ADR 0015 types, strict keys, clamping with warnings, name and id rules, the comment-keeping rewrite; the examples' tests. **Done.**
+2. Engine core (`core`): actions, behaviours and timers, reference-counted outputs, wheel and repeat rules (2a); profiles resolved to per-node mappings, Global buttons, switching, the grab policy with its wait for released keys (2b). **Done.**
+3. Service wiring: configuration loaded at start, the engine thread's deadline loop, virtual devices, hotplug, LED forwarding; in the test VMs, the settle delay (and KWin's `deviceAdded` signal as an alternative) and how KDE and udev classify the virtual devices. **Done.**
+4. Live reload and safe writes, *Reset* over IPC. **Done.**
+5. D-Bus: notifications; logind (session over D-Bus, suspend, session changes). **Done.**
+6. IPC server, with CLI commands to exercise it until the GUI exists. **Done.**
+7. Measurements (latency, turbo accuracy, idle footprint) and the author's checklist. **Done**, except suspend on hardware (`spikes/README.md`, Not verified yet).
+Steps 1–3 come first; 4–6 don't depend on each other. Until M2 reads the Naga's panel swaps over hidraw, the panel in use comes from the state file (12-button when it names none).
+
 - Hotplug (udev), suspend / resume and session switching treated as reconnects (SPEC §5.2 Profiles and state), per-node grab, one virtual device per grabbed physical device with stable name and ids, a fixed full capability set, kept until disconnect or full release, without joystick, gamepad or tablet codes (check how KDE classifies it, and that udev tags it neither joystick nor tablet), the settle delay before a new virtual device is used (measure how long KWin takes to start reading it), keyboard LED forwarding, with the LEDs declared in the fixed set (check that this doesn't change how KDE classifies a mouse's virtual device; SPEC §5.2 Virtual devices).
 - Actions: key/shortcut, mouse button, wheel, disabled, default, profile switch (whole profile: fixed, next / previous or a cycle list; this device's preset: fixed or a cycle list), with the behaviours allowed per action (SPEC §5.2 Behaviours).
 - Behaviours: normal, toggle, turbo, toggle-turbo; fixed or random interval (default 100 ms, minimum 40 ms, more for shortcuts), exactly as SPEC §5.2.

@@ -66,3 +66,6 @@ Once the service grabs a device, the desktop no longer sees it. It sees the virt
 
 ### 2026-11-28
 - **Simulated devices in test builds** (ADR 0012): a test build of the service (Cargo feature `simulated-devices`, never in release builds) treats a virtual node whose `phys` starts with `ic-sim/` as a physical device, so the test harness can feed it simulated keyboards, mice and pads. The service's own virtual devices keep their own `phys` prefix and stay ignored (`SPEC.md` §5.2 Virtual devices, §6.2).
+
+### 2026-11-29
+Checked in the test VMs (ROADMAP M1 step 3, `spikes/README.md`): every virtual keyboard or mouse, with its fixed full set including LEDs, is classified by udev as a keyboard and a mouse and by KWin as a keyboard and a pointer, never a joystick, tablet or touchpad. LED forwarding works with a simulated G910: KWin's own LED writes to a grabbed node are ignored by the kernel, so the forwarding is what keeps the LEDs right. The real G910 is in the author's M1 checklist.

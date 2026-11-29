@@ -1,0 +1,7 @@
+version = 1
+name = "Checklist"
+
+# ROADMAP M1, the author's hardware checklist: the Naga's side panel and the G910's keys.
+[entries]
+"razer-naga-trinity/1" = "naga"
+"logitech-g910/1" = "g910"

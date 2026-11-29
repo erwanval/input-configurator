@@ -1,0 +1,158 @@
+//! D-Bus on the control thread (ADR 0016): desktop notifications on the session bus, and logind
+//! on the system bus (the graphical session, suspend, session switches). zbus runs its own
+//! small executor thread for the connections; everything here is awaited on the control thread.
+
+use std::collections::HashMap;
+use std::os::fd::OwnedFd;
+
+use zbus::proxy::{PropertyStream, SignalStream};
+use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::{Connection, Proxy};
+
+const APP: &str = "Input Configurator";
+const LOGIN1: &str = "org.freedesktop.login1";
+
+/// What a notification is about. A new notification of a kind replaces the previous one
+/// instead of stacking (`SPEC.md` §5.2 Profiles and state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Note {
+    /// The emergency stop, starting paused, the crash-loop guard.
+    Paused,
+    /// A profile or device preset switched from a button.
+    Switch,
+    /// Configuration files that can't be used.
+    Files,
+}
+
+/// Desktop notifications (`org.freedesktop.Notifications`).
+#[derive(Debug)]
+pub struct Notifier {
+    conn: Option<Connection>,
+    ids: HashMap<Note, u32>,
+}
+
+impl Notifier {
+    pub async fn connect() -> Notifier {
+        let conn = match Connection::session().await {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!("no desktop notifications: no session bus ({e})");
+                None
+            }
+        };
+        Notifier {
+            conn,
+            ids: HashMap::new(),
+        }
+    }
+
+    pub async fn send(&mut self, kind: Note, summary: &str, body: &str) {
+        let Some(conn) = &self.conn else { return };
+        let replaces = self.ids.get(&kind).copied().unwrap_or(0);
+        let hints: HashMap<&str, Value<'_>> = HashMap::new();
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                // Until the app has its own icon (ROADMAP M5), a standard one.
+                &(
+                    APP,
+                    replaces,
+                    "input-keyboard",
+                    summary,
+                    body,
+                    Vec::<&str>::new(),
+                    hints,
+                    -1i32,
+                ),
+            )
+            .await;
+        match reply.and_then(|m| m.body().deserialize::<u32>()) {
+            Ok(id) => {
+                self.ids.insert(kind, id);
+            }
+            Err(e) => tracing::warn!("notification not shown: {e}"),
+        }
+    }
+}
+
+/// logind: the user's graphical session, its `Active` property, and suspend.
+#[derive(Debug, Clone)]
+pub struct Logind {
+    manager: Proxy<'static>,
+    session: Proxy<'static>,
+    pub session_id: String,
+}
+
+impl Logind {
+    /// The user's display session (a user service has no session of its own).
+    pub async fn connect() -> Result<Logind, String> {
+        let e = |e: zbus::Error| e.to_string();
+        let conn = Connection::system().await.map_err(e)?;
+        let manager = Proxy::new(
+            &conn,
+            LOGIN1,
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+        )
+        .await
+        .map_err(e)?;
+        let uid = rustix::process::getuid().as_raw();
+        let user: OwnedObjectPath = manager.call("GetUser", &(uid,)).await.map_err(e)?;
+        let user = Proxy::new(&conn, LOGIN1, user, "org.freedesktop.login1.User")
+            .await
+            .map_err(e)?;
+        let (mut id, mut path): (String, OwnedObjectPath) =
+            user.get_property("Display").await.map_err(e)?;
+        if id.is_empty() {
+            // No display session recorded: the first of the user's sessions.
+            let sessions: Vec<(String, OwnedObjectPath)> =
+                user.get_property("Sessions").await.map_err(e)?;
+            (id, path) = sessions
+                .into_iter()
+                .next()
+                .ok_or("the user has no logind session")?;
+        }
+        let session = Proxy::new(&conn, LOGIN1, path, "org.freedesktop.login1.Session")
+            .await
+            .map_err(e)?;
+        Ok(Logind {
+            manager,
+            session,
+            session_id: id,
+        })
+    }
+
+    pub async fn active(&self) -> bool {
+        self.session.get_property("Active").await.unwrap_or(true)
+    }
+
+    /// The session's `Active` property: its current value, then each change.
+    pub async fn active_changes(&self) -> PropertyStream<'static, bool> {
+        self.session.receive_property_changed("Active").await
+    }
+
+    /// `PrepareForSleep(bool)`: true before suspend, false after resume.
+    pub async fn sleep_signals(&self) -> Result<SignalStream<'static>, String> {
+        self.manager
+            .receive_signal("PrepareForSleep")
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// A delay lock: suspend waits (up to logind's limit) until it's closed, so held keys are
+    /// released first (`SPEC.md` §5.2 Profiles and state).
+    pub async fn inhibit_sleep(&self) -> Result<OwnedFd, String> {
+        let fd: zbus::zvariant::OwnedFd = self
+            .manager
+            .call(
+                "Inhibit",
+                &("sleep", APP, "Releases held keys before suspend", "delay"),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(fd.into())
+    }
+}

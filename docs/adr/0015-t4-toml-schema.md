@@ -244,3 +244,15 @@ To save an item, the service loads the existing file as a `toml_edit` document, 
 - The example files (`docs/examples/config/`) cover the three reference devices; M0's tests load them, so they can't drift from the code.
 - **To check in M1:** the merge-rewrite keeps comments and key order through the GUI's common edits (one mapping changed, added, removed).
 - **To check in M5:** a migration from the previous release's files, and the rollback with the migration marker.
+
+## Amendments
+
+### 2026-11-29
+From building the `model` crate (ROADMAP M1, step 1), with the author's choices:
+- **Fields and actions:** a field the mapping's action doesn't use (`keys` on a `mouse-button` action, `stage` with `dpi` mode `next`) makes the file broken, like an unknown key. A field the action needs (`keys` for `key`, `target` for a `fixed` mode…) that is missing makes it broken too: there's no default to take.
+- **Codes by kind:** `keys` and macro key steps take keyboard keys (`KEY_*`); `mouse-button` and mouse steps take `BTN_LEFT`…`BTN_TASK`; `controller` and controller steps take a standard gamepad button, `ABS_Z`, `ABS_RZ` or a d-pad direction (`ABS_HAT0X±`, `ABS_HAT0Y±`). Another code makes the file broken. Codes are written back under their canonical name (`BTN_A` becomes `BTN_SOUTH` when that value is rewritten).
+- **Clamped with a warning:** a behaviour that isn't allowed becomes Normal, including `toggle` on a macro and anything but Normal on a wheel step; *Hold for DPI stage* on a wheel step becomes Default; DPI stage 0 becomes 1; more than 10 DPI stages keep the first 10, and an empty list means none; a hold time goes into 1 ms–10 s; a wheel step of 0 notches becomes 1; an empty device-settings `name` means the slot's own name; a hand-written quick-record combination that `SPEC.md` refuses (Ctrl+Alt+Backspace, Ctrl+Alt+F1–F7) means none.
+- **`"none"` as a profile entry** is the same as no entry (No preset), not a missing preset.
+- **Errors** give the line, the column and the source text (``line 5, column 15 (`interval-ms = -5`): …``), which names the key; an error in a macro step also names the step ("step 3: …"), since the reported line is the array's.
+- **Rewrites:** a changed value keeps the comment after it. Arrays merge element by element. A new file lists `settings.toml`'s keys with their defaults, so a hand editor sees every setting; a Global button that is *Default* with *Normal* is written as `action = "default"`.
+- **Checked in M1:** writing back an unchanged example file gives the same bytes; changing, adding or removing a mapping keeps the other comments and the order (`crates/model`).

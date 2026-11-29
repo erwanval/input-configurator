@@ -26,7 +26,8 @@ pub fn is_keyboard(raw: &RawNode) -> bool {
 }
 
 /// Opens a node once and hands the same open file to the reader (which reads it) and the
-/// engine thread (which may grab it).
+/// engine thread (which may grab it). A keyboard node is read all the time (the emergency
+/// stop); another only while the engine thread holds its grab.
 pub fn attach(
     raw: &RawNode,
     id: NodeId,
@@ -36,17 +37,20 @@ pub fn attach(
 ) -> std::io::Result<()> {
     let file = Arc::new(evdev::open(Path::new(&raw.devnode))?);
     let grabbed = Arc::default();
+    let always = is_keyboard(raw);
     let _ = engine.try_send(Command::Node {
         id,
         device,
         file: file.clone(),
         grabbed: Arc::clone(&grabbed),
+        always,
     });
     reader.send(reader::Command::Add(reader::Node {
         id,
         device,
         file,
         grabbed,
+        always,
     }));
     Ok(())
 }

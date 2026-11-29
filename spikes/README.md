@@ -123,6 +123,37 @@ Checked by the author with `input-configurator-service --test-grab`, which grabs
 - **The combo on a keyboard that isn't grabbed**, held 2 s: Firefox (in a text field) and Kate do nothing and erase nothing. Konsole does nothing at an empty prompt; with text on the command line, each auto-repeat erases one word (a terminal's normal handling of Ctrl+Alt+Backspace), so 2 s clear the line.
 - **A security key's keyboard interface** (one-time passwords typed as keys) has no access for the user without the app's own udev rule, so it isn't read for the emergency stop yet.
 
+### Virtual devices in the test VMs (ROADMAP M1, 2026-11-29)
+Measured in the Nobara KDE and Bazzite KDE VMs (Plasma 6 Wayland) with `ic-sim settle`, which creates a uinput device with the service's fixed full capability set, and with the `remap` and `virtual-devices` scenarios.
+- **When KWin starts reading a new uinput device:** KWin's `deviceAdded` D-Bus signal (sent once libinput has opened the node) comes **1.2–3.4 ms after udev has finished processing the device's event node**, on both. udev's own processing differs a lot: creation to KWin's signal took 23–49 ms on Nobara (median 28–29 ms, 70 runs) and **375–458 ms on Bazzite** (median about 400 ms, 100 runs), where udev took about 380 ms on the event node alone. So a fixed delay would be wrong somewhere; the service waits for udev's database entry of the event node (written just before udev tells libinput), then 50 ms. Creating the device itself takes 12–23 ms (the full key set).
+- **KWin's open files can't be read**: `kwin_wayland` has a file capability, so `/proc/<pid>/fd` belongs to root. The D-Bus signal is what tells when KWin opened a device.
+- **Classification:** a virtual device with the fixed full set (keys, mouse buttons, relative axes, LEDs) gets `ID_INPUT=1`, `ID_INPUT_KEY=1`, `ID_INPUT_KEYBOARD=1`, `ID_INPUT_MOUSE=1` and nothing else (no joystick, tablet, touchpad); KWin sees it as `keyboard`, `alphaNumericKeyboard` and `pointer`, not a touchpad, tablet or touch device. The same for the G910's and the Naga's virtual devices, as expected with one capability set.
+- **LEDs on a grabbed keyboard:** KWin's LED writes to a grabbed node are ignored (the kernel's `input_inject_event` drops writes from a reader that doesn't hold the grab), so after Caps Lock on a grabbed simulated G910 its LED changes only through the service's forwarding from the virtual device, which works.
+
+### Suspend and session switches in the test VM (ROADMAP M1 step 5, 2026-11-29)
+Checked by hand in the Nobara KDE VM (`pkexec systemctl suspend`, woken from the host with a key press; `pkexec chvt`).
+- **The VM suspends to idle** although its domain disables S3, and **its monotonic clock keeps counting while asleep**. systemd's watchdog therefore found the service 18 s late on resume and killed it at once. The service now raises its own watchdog timeout (`WATCHDOG_USEC`) before releasing its suspend delay lock and sets 5 s back on resume; after that, no kill. Real hardware with S3 stops the monotonic clock, but suspend-to-idle may not.
+- **Around resume the session is inactive for about 180 ms** (the kernel switches the virtual terminal), which would cost a full release; inactive periods under 1 s are now ignored. A switch to a text console (`chvt 3`) makes the session inactive for as long as it lasts, and back.
+- `PrepareForSleep(true)` arrives before suspend and the delay lock holds suspend until the service has released what it held; `PrepareForSleep(false)` after resume.
+- **The VM doesn't wake by itself** from an RTC alarm (`/sys/class/rtc/rtc0/wakealarm`), so suspend can't run in an unattended scenario: the host must send a key.
+- **Destroying a uinput device** (with the service's full capability set) takes 53–70 ms on Bazzite (15 runs, `ic-sim settle`), enough for two devices to overrun the emergency stop's 200 ms; the stop now destroys them after its deadline's release.
+- **Notifications** reach Plasma's notification server (`Notify` seen with `dbus-monitor`) for the emergency stop and for a profile switch from a button.
+
+### Latency, turbo timing and footprint in the test VM (ROADMAP M1 step 7, 2026-11-29)
+Measured in the Nobara KDE VM with the release build of the service (simulated devices), `config-remap` fixture.
+- **Added latency** (an event's kernel timestamp to the service's first uinput write for it, as `status` reports it): over 2,000 events from 500 taps of a remapped key, median **43 µs**, 99th percentile 156 µs, maximum 647 µs. The target is < 1 ms (`SPEC.md` §6.1).
+- **Turbo at 100 ms**, held 60 s (`ic-sim watch --times on`, kernel timestamps of the virtual device's events): 601 presses over 60.000 s, mean period **100.000 ms**, standard deviation 0.055 ms, every period between 99.3 and 100.7 ms; each press held 49.9 ms on average (the last one cut short by the release). No drift.
+- **Idle footprint** with two devices remapped: **6.6 MB** resident (peak the same), 2 clock ticks of CPU in 60 s (about 0.03 %), 8 threads.
+
+### Remapping on hardware (ROADMAP M1 checklist, 2026-11-29)
+Checked by the author with the release build run in a terminal and `crates/sim/fixtures/config-checklist/`.
+- **Naga side panel** (12-button): a shortcut (Ctrl+C), turbo and toggle-turbo on Space, toggle on T and a disabled key all work; the pointer, its buttons and the wheel stay as they were (only the side panel's node is grabbed). A toggle holds the key like a finger would, so the desktop's own key repeat applies: one character, the repeat delay, then fast repeats.
+- **G910 keys node:** typing (AZERTY, accents) passes through unchanged, the Caps Lock LED follows (forwarded from the virtual keyboard), F10 sends Mute.
+- **Added latency** on the author's machine: **median 48 µs, 99th percentile 125 µs, maximum 179 µs** over 1,534 events.
+- The emergency stop pauses with its notification; F12 switches profile from a button, with its notification; the profile survives a restart; unplugging and replugging the Naga brings its preset back.
+- **KDE's per-device settings** for the Naga's virtual device are kept under `[Libinput][5426][103][Razer Naga Trinity (Input Configurator)]` in `kcminputrc` (vendor 0x1532, product 0x0067, and the virtual device's own name), apart from the real mouse's section.
+- The security key's keyboard node (no access without the app's udev rule) is skipped with a "permission denied" line, as before.
+
 ## Not verified yet
 Each item names the roadmap item that will check it.
 - **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden, a new pad of a type that has virtual pads created hidden from the start (ROADMAP M2, controller helper spike).
@@ -134,12 +165,12 @@ Each item names the roadmap item that will check it.
 - **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
 - **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way: by sysfs path as text, physical pads would come before `/devices/virtual/` ones) (ROADMAP M2, ADR 0009).
-- **KWin settle delay:** how long KWin takes to start reading a new uinput device, so the first events aren't lost (ROADMAP M1).
 - **G910 mode change with a G-key held:** what the keyboard sends when the G-key mode changes while a G-key is held, in both directions (ROADMAP M2).
 - **Udev properties of xone pads:** which carry the adapter's `045e:02fe` and which the pad's `045e:02ea` (ROADMAP M2).
 - **Helper hide rules across a session switch:** that the pad's ACL stays removed after a VT switch, also on Bazzite with InputPlumber (ROADMAP M2).
 - **ACLs after the access rule is installed or removed:** whether `/dev/uinput` and the input nodes get or lose their ACL without a replug (ROADMAP M5).
 - **Steam Input on** with the real pad hidden by the helper: whether games then work through Steam Input wrapping our virtual pad, or Steam Input must stay off (ROADMAP M2).
+- **Suspend and resume on hardware** (the service releases what it holds before suspend and keeps running after): checked only in the test VM; the reference machine doesn't resume reliably for reasons outside the app (ROADMAP M1, to retry once that's fixed).
 - **Absolute cursor with display scaling** other than 100 %: that KWin's logical coordinates match the absolute pointer's range (ROADMAP M3).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
 - **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).

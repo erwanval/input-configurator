@@ -6,22 +6,26 @@ category: testing
 
 # Driving the test VMs (input-configurator)
 
-The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the author) and ADR 0012, which lists the VMs and when each runs. This skill holds only how-to lessons. They come from spike T0 (Bazzite only), the M0 setup of all four VMs and the VM runner (M0 step 4): lessons marked *Bazzite* or *Nobara* may differ on the others.
+The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the author) and ADR 0012, which lists the VMs and when each runs. This skill holds only how-to lessons. They come from spike T0 (Bazzite only), the M0 setup of all four VMs, the VM runner (M0 step 4) and the M1 scenarios: lessons marked *Bazzite* or *Nobara* may differ on the others.
 
 ## Run tests: `cargo xtask`
-- `cargo xtask test 2` (simulated devices) or `test 5` (system tests): Nobara KDE and Bazzite KDE by default, one after the other (two 8 GiB VMs don't fit in the host's free memory). `--vm <name>` (repeatable, `ic-` optional), `--all-vms`, `--keep-running`. Logs in `target/test-vm/<vm>/layer<N>/`; the run's exit status says whether everything passed.
-- Each VM: revert to `harness`, boot, wait for SSH and the autologin session, copy `target/test-vm/stage/` (builds, `crates/sim/devices/` and `scenarios/`, `tools/test-vm/run/` and `system-tests/`) to `~/ic-test`, run, shut down.
+- `cargo xtask test 2` (simulated devices) or `test 5` (system tests): Nobara KDE and Bazzite KDE by default, one after the other (two 8 GiB VMs don't fit in the host's free memory). `--vm <name>` (repeatable, `ic-` optional), `--all-vms`, `--only <test>` (repeatable: only the scenarios or scripts whose file name starts with it, to iterate on one), `--keep-running`. Logs in `target/test-vm/<vm>/layer<N>/`; the run's exit status says whether everything passed.
+- Each VM: revert to `harness`, boot, wait for SSH and the autologin session, copy `target/test-vm/stage/` (builds, `crates/sim/devices/`, `scenarios/` and `fixtures/`, `tools/test-vm/run/` and `system-tests/`) to `~/ic-test`, run, shut down.
 - Layer 2 plays every `crates/sim/scenarios/*.toml`; layer 5 runs every `tools/test-vm/system-tests/*.sh` as the test user. A new test is a new file there.
 - `cargo xtask vm up <name>` reverts to `harness`, boots and prints the ssh command; `vm down <name>` shuts it down; `vm prepare <name>` only builds the snapshot.
 - A run shuts down a VM that was already running. An interrupted run leaves its VM up: `vm down`.
 
 ## Write a layer 2 scenario that drives the service
 - The runner installs the service's real user unit (`data/systemd/`, `@EXEC@` → `~/ic-test/bin/input-configurator-service-sim`, the test build with `simulated-devices` and `test-hooks`). Drive it with `systemctl --user start | restart | stop | kill -s KILL input-configurator`.
-- Start and end every scenario with `exec = ["sh", "../run/reset-service.sh"]`: it stops the unit, clears the test hook variables, and removes the state and runtime folders, so scenarios don't affect each other. It also records the time for `../run/journal.sh`, which prints the service's journal (with systemd's own lines, e.g. `status=3`, `Watchdog timeout`) since that reset.
+- Start and end every scenario with `exec = ["sh", "../run/reset-service.sh"]`: it stops the unit and any service a scenario started outside it, clears the test hook variables, and removes the configuration, state and runtime folders, so scenarios don't affect each other. Scenarios run in alphabetical order: anything left behind leaks into the next ones. It also records the time for `../run/journal.sh`, which prints the service's journal (with systemd's own lines, e.g. `status=3`, `Watchdog timeout`) since that reset.
+- A configuration: `exec = ["sh", "../run/use-config.sh", "<fixture>"]` copies `crates/sim/fixtures/<fixture>/` to `~/.config/input-configurator/` (`none`: a first run).
+- **A failed scenario's log ends with the service's journal** since the last reset: read it before re-running.
+- **Stopping a process by name:** `pkill -x` and `pgrep -x` match the process name, which the kernel cuts to 15 characters (`input-configura`), so they find nothing, silently. Match the whole command line instead, anchored so the shell running `pkill` doesn't match itself: `pkill -f '^(.*/)?input-configurator-service-sim$'`.
 - State that settles asynchronously (status after a restart, a journal line): `within-ms = <n>` retries the `exec` every 200 ms. A command expected to fail: `exit-code = 1`.
 - Test hooks go into the unit's environment: `systemctl --user set-environment IC_TEST_STUCK_ENGINE=1` (or `IC_TEST_STUCK_READER=1`); `reset-service.sh` unsets them. Each fires once per runtime folder.
 - A command that must keep running while the scenario goes on: `exec = ["sh", "-c", "<cmd> > ../x.log 2>&1 < /dev/null &"]`, then check `../x.log` with `within-ms`.
-- What the service emits: `ic-sim watch input-configurator/ --for-ms <n>` (its virtual devices), in the background like above; `ic-sim watch ic-sim/<port>/input<N>` on a grabbed node shows that other readers get nothing.
+- What the service emits: `ic-sim watch input-configurator/ --for-ms <n>` (its virtual devices; `--times on` adds kernel timestamps), in the background like above; `ic-sim watch ic-sim/<port>/input<N>` on a grabbed node shows that other readers get nothing. The GUI's streams: `ic-sim gui-stream --for-ms <n>`. A LED: `../run/led.sh <phys> capslock`; how udev and KWin classify a device: `../run/classify.sh <phys>`.
+- A scenario waits for what it depends on: after `resume` or a hotplug, check `status` says `Remapped` (`within-ms`) before pressing a remapped key; a new virtual device settles first (about 450 ms on Bazzite).
 
 ## The VMs
 - `ic-nobara-kde`, `ic-bazzite-kde`, `ic-fedora-kde`, `ic-fedora-gnome`. Each user name is the distro's name (`nobara`, `bazzite`, `fedora`), and its password is the same as the user name.
@@ -84,6 +88,11 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
 ## Scripts that parse virsh
 - Set `LC_ALL=C`, so parsed output doesn't depend on the user's locale: here `LC_NUMERIC` changed its numbers (`64,00 GiB`).
 - With `set -o pipefail`, never `virsh … | grep -q`: grep exits at the first match, virsh gets a broken pipe and the pipeline fails. Capture the output first (`out=$(virsh …)`), then match it.
+
+## Suspend a VM (*Nobara*)
+- `pkexec systemctl suspend` (an SSH session alone may not suspend). The VMs suspend to idle even though their domain disables S3, and their monotonic clock keeps counting while asleep.
+- **Nothing in the VM wakes it**, not even an RTC alarm (`/sys/class/rtc/rtc0/wakealarm`): from the host, `virsh -c qemu:///system send-key <vm> KEY_LEFTSHIFT`. So suspend can't be part of a scenario, and an `ssh … suspend` hangs until the wake: run it in the background with a `timeout`.
+- Around suspend and resume, logind marks the session inactive for about 180 ms (a virtual terminal switch).
 
 ## After use
 - Shut it down: `virsh shutdown <vm>`, then loop on `virsh domstate <vm>` until `shut off`. *Nobara* ignores that ACPI request: use `virsh shutdown <vm> --mode agent` (also tried on Fedora KDE).

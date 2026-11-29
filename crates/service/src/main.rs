@@ -1,11 +1,14 @@
 //! `input-configurator-service`: the user service (SPEC §6.1, ADR 0016).
 
 mod cli;
+mod config_files;
 mod control;
+mod desktop;
 mod devices;
 mod engine_thread;
 mod evdev;
 mod guard;
+mod latency;
 mod list;
 mod log;
 mod nodes;
@@ -35,6 +38,12 @@ input-configurator-service [command]
   status          say whether remapping is paused, and list the devices
   pause           pause remapping: a full release, saved across restarts
   resume          resume remapping
+    profile <name>  select a profile (by name or id)
+  preset <type-id>/<slot> <preset>
+                  give a slot a preset (name or id, `none`, `none-except-global-buttons`) in
+                  the active profile
+  reset <path>    reset a broken configuration file (its path in ~/.config/input-configurator/):
+                  it's kept as <name>.broken and replaced by a fresh one with the same id
   --test-grab <VID:PID> <interface> [--seconds <1-60>]
                   debug: pass one node through to a virtual device, with the emergency stop;
                   stops on Pause, Ctrl+C or after 60 s (the hardware checklist)
@@ -72,7 +81,9 @@ fn main() -> ExitCode {
             log::init();
             control::run()
         }
-        [cmd @ ("status" | "pause" | "resume")] => cli::run(cmd),
+        [cmd @ ("status" | "pause" | "resume")] => cli::run(cmd, &[]),
+        [cmd @ ("reset" | "profile"), arg] => cli::run(cmd, &[arg]),
+        ["preset", slot, preset] => cli::run("preset", &[slot, preset]),
         ["--test-grab", rest @ ..] => test_grab::run(rest),
         ["--restore-devices"] => {
             // The G910's hardware mode and each mouse's own DPI come with ROADMAP M2.

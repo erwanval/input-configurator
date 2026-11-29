@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ic_sim::description::Description;
-use ic_sim::{guard, record, scenario, watch};
+use ic_sim::{guard, gui_stream, record, scenario, settle, watch};
 
 const HELP: &str = "\
 ic-sim <command>
@@ -17,9 +17,16 @@ ic-sim <command>
       Create simulated devices and play the scenario's steps.            (test VMs only)
   create <description.toml> [--port <usb port path>] [--seconds <n>]
       Create one simulated device until killed or for n seconds.        (test VMs only)
-  watch <phys prefix> [--for-ms <n>]
+  watch <phys prefix> [--for-ms <n>] [--times on]
       Print the key events of simulated nodes (ic-sim/…) or of the service's own virtual
-      devices (input-configurator/…) for n ms (default 2000).          (test VMs only)
+      devices (input-configurator/…) for n ms (default 2000); with --times on, each with
+      its kernel timestamp (µs, monotonic).                              (test VMs only)
+  gui-stream [--for-ms <n>]
+      Connect to the service as the GUI and print its keystroke streams (physical inputs and
+      what it emits) for n ms (default 2000).                            (test VMs only)
+  settle [--count <n>]
+      Create a virtual device like the service's n times (default 20) and print how long
+      KWin takes to open each one.                                       (test VMs only)
   check-vm
       Say whether this machine counts as a test VM.
 ";
@@ -36,7 +43,22 @@ fn main() -> ExitCode {
                 .map(|s| s.parse::<u64>().map_err(|_| format!("bad --for-ms {s}")))
                 .transpose()?
                 .unwrap_or(2000);
-            watch::watch(prefix, ms)
+            let times = option(rest, "--times")? == Some("on");
+            watch::watch(prefix, ms, times)
+        }),
+        ["gui-stream", rest @ ..] => in_vm().and_then(|()| {
+            let ms = option(rest, "--for-ms")?
+                .map(|s| s.parse::<u64>().map_err(|_| format!("bad --for-ms {s}")))
+                .transpose()?
+                .unwrap_or(2000);
+            gui_stream::gui_stream(ms)
+        }),
+        ["settle", rest @ ..] => in_vm().and_then(|()| {
+            let n = option(rest, "--count")?
+                .map(|s| s.parse::<u32>().map_err(|_| format!("bad --count {s}")))
+                .transpose()?
+                .unwrap_or(20);
+            settle::settle(n)
         }),
         ["check-vm"] => guard::check().map(|why| println!("{why}")),
         [] | ["help"] | ["--help"] | ["-h"] => {

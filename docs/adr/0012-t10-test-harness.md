@@ -122,3 +122,10 @@ From the safety foundations (ROADMAP M0, step 5):
 - **The service runs under its real user unit** in layer 2: the runner installs `data/systemd/input-configurator.service` pointing at the test build (features `simulated-devices` and `test-hooks`). Scenarios start, kill and restart it with `systemctl --user`, and read its journal; helper scripts in `tools/test-vm/run/` reset it between scenarios.
 - **Scenario `exec` steps** also take `exit-code` (the status the command must end with) and `within-ms` (retry every 200 ms until every expectation holds), for state that settles asynchronously.
 - **`ic-sim watch <phys prefix>`** prints the key events of simulated nodes or of the service's own virtual devices, so a test checks what the service emits and that a grabbed node gives other readers nothing. It refuses any other prefix and runs only in a test VM. For it, the layer 2 udev rule also gives the test user the ACL of the service's own devices (`phys` `input-configurator/*`); the service itself still never opens them.
+
+### 2026-11-29, configurations and measurements
+From ROADMAP M1 step 3:
+- **Configuration fixtures** live in `crates/sim/fixtures/` (one folder per configuration) and are staged as `fixtures/`; `run/use-config.sh <name>` installs one as `~/.config/input-configurator/`, or none (a first run). The runner now copies staged folders recursively.
+- **Scenario helpers:** `run/led.sh <phys> <led>` prints a LED's brightness from sysfs; `run/classify.sh <phys>` prints a device's udev `ID_INPUT*` properties and KWin's view of it over D-Bus; `run/kwin-devices.sh <s>` prints KWin's device signals with their time.
+- **`ic-sim settle`** times how long KWin takes to add a new virtual device, and how long after udev finished with it.
+- **`cargo xtask test 2|5 --only <name>`** runs only the scenarios or scripts whose file name starts with `<name>`, for iterating on one.

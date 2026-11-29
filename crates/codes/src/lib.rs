@@ -96,6 +96,30 @@ impl Code {
             .iter()
             .map(move |&(code, name)| (Code { ty, code }, name))
     }
+
+    /// A keyboard key a *Key* action can send: a named `KEY_*` code (not `KEY_RESERVED`).
+    pub fn is_keyboard_key(self) -> bool {
+        self.ty == EventType::Key
+            && self.code != 0
+            && self.name().is_some_and(|n| n.starts_with("KEY_"))
+    }
+
+    /// A mouse button: `BTN_LEFT`…`BTN_TASK`.
+    pub fn is_mouse_button(self) -> bool {
+        self.ty == EventType::Key && (0x110..=0x117).contains(&self.code)
+    }
+
+    /// A Linux standard gamepad button: `BTN_SOUTH`…`BTN_THUMBR` (`SPEC.md` §5.2 Controllers).
+    pub fn is_gamepad_button(self) -> bool {
+        self.ty == EventType::Key && (0x130..=0x13e).contains(&self.code) && self.name().is_some()
+    }
+
+    /// One of the four modifiers a shortcut presses first: Ctrl, Shift, Alt, Meta, left or right.
+    pub fn is_modifier(self) -> bool {
+        // KEY_LEFTCTRL 29, KEY_LEFTSHIFT 42, KEY_RIGHTSHIFT 54, KEY_LEFTALT 56, KEY_RIGHTCTRL 97,
+        // KEY_RIGHTALT 100, KEY_LEFTMETA 125, KEY_RIGHTMETA 126.
+        self.ty == EventType::Key && matches!(self.code, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
+    }
 }
 
 impl std::fmt::Display for Code {
@@ -193,6 +217,41 @@ mod tests {
             assert!(ty.table().windows(2).all(|w| w[0].0 < w[1].0), "{ty:?}");
         }
         assert!(generated::BY_NAME.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn code_kinds() {
+        let c = |n| Code::from_name(n).unwrap();
+        for k in ["KEY_ESC", "KEY_Q", "KEY_F24", "KEY_MACRO1", "KEY_OK"] {
+            assert!(c(k).is_keyboard_key(), "{k}");
+        }
+        for k in [
+            "KEY_RESERVED",
+            "BTN_LEFT",
+            "BTN_SOUTH",
+            "BTN_TRIGGER_HAPPY1",
+        ] {
+            assert!(!c(k).is_keyboard_key(), "{k}");
+        }
+        assert!(c("BTN_LEFT").is_mouse_button() && c("BTN_TASK").is_mouse_button());
+        assert!(!c("BTN_0").is_mouse_button() && !c("KEY_A").is_mouse_button());
+        assert!(c("BTN_SOUTH").is_gamepad_button() && c("BTN_THUMBR").is_gamepad_button());
+        assert!(c("BTN_X").is_gamepad_button(), "an alias of BTN_NORTH");
+        assert!(!c("BTN_TRIGGER").is_gamepad_button() && !c("BTN_DPAD_UP").is_gamepad_button());
+        let modifiers = [
+            "KEY_LEFTCTRL",
+            "KEY_RIGHTCTRL",
+            "KEY_LEFTSHIFT",
+            "KEY_RIGHTSHIFT",
+            "KEY_LEFTALT",
+            "KEY_RIGHTALT",
+            "KEY_LEFTMETA",
+            "KEY_RIGHTMETA",
+        ];
+        for k in modifiers {
+            assert!(c(k).is_modifier(), "{k}");
+        }
+        assert!(!c("KEY_CAPSLOCK").is_modifier() && !c("KEY_C").is_modifier());
     }
 
     #[test]

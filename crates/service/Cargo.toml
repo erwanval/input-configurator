@@ -27,8 +27,10 @@ ic-core = { path = "../core" }
 ic-ipc = { path = "../ipc" }
 ic-model = { path = "../model" }
 ic-uinput = { path = "../uinput" }
-rustix = { version = "1", features = ["net", "process", "time"] }
+rustix = { version = "1", features = ["fs", "net", "process", "time"] }
 tracing = "0.1"
+# D-Bus: notifications and logind (ADR 0016); the same zbus as ksni (the tray, M4), on async-io.
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 ic-codes = { path = "../codes" }
 ic-definitions = { path = "../definitions" }

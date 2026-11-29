@@ -7,9 +7,11 @@ publish.workspace = true
 description = "The remapping engine: a pure state machine, events and time in, outputs out (ADR 0013, 0016)"
 
 [dependencies]
+ic-codes = { path = "../codes" }
+ic-definitions = { path = "../definitions" }
+ic-model = { path = "../model" }
 
 [dev-dependencies]
-ic-codes = { path = "../codes" }
 
 [lints]
 workspace = true

@@ -7,6 +7,8 @@
 
 pub mod description;
 pub mod guard;
+pub mod gui_stream;
 pub mod record;
 pub mod scenario;
+pub mod settle;
 pub mod watch;

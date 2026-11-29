@@ -153,9 +153,9 @@ impl Registry {
     }
 
     /// Connected devices, sorted by name, type and slot (as `--list` shows them).
-    pub fn connected(&self) -> Vec<&Connected> {
-        let mut v: Vec<&Connected> = self.devices.values().collect();
-        v.sort_by(|a, b| {
+    pub fn connected(&self) -> Vec<(&Key, &Connected)> {
+        let mut v: Vec<(&Key, &Connected)> = self.devices.iter().collect();
+        v.sort_by(|(_, a), (_, b)| {
             (&a.device.name, &a.device.type_id, a.slot).cmp(&(
                 &b.device.name,
                 &b.device.type_id,
@@ -181,7 +181,7 @@ mod tests {
     fn slots_of(r: &Registry) -> Vec<(String, u32)> {
         r.connected()
             .iter()
-            .map(|c| (c.device.port_path.clone().unwrap_or_default(), c.slot))
+            .map(|(_, c)| (c.device.port_path.clone().unwrap_or_default(), c.slot))
             .collect()
     }
 
