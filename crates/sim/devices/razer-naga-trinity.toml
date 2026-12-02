@@ -2,6 +2,8 @@
 # Serials are never recorded. Reviewed by the author before it's tracked.
 version = 1
 name = "Razer Naga Trinity"
+# Added by hand (ROADMAP M2 step 2): the fake firmware behind the simulated hidraw nodes.
+firmware = "razer-naga-trinity"
 
 [[nodes]]
 interface = 0
@@ -113,6 +115,9 @@ bus = "usb"
 vid = 0x1532
 pid = 0x0067
 report-descriptor = "05010902a1010901a100050919012905150025017501950581027501950381030600ff0940750895021581257f8102050109381581257f7508950181060930093116008026ff7f751095028106c00600ff0902150025017508955ab101c0"
+# Added by hand: the 90-byte vendor feature report of the descriptor above, in a vendor
+# collection of its own (the real one sits inside the mouse collection).
+simulate = "0600ff0902a101150025017508955ab101c0"
 
 [[hidraw]]
 interface = 1
@@ -120,6 +125,9 @@ bus = "usb"
 vid = 0x1532
 pid = 0x0067
 report-descriptor = "05010906a1018501050719e029e71500250175019508810219002aff00150026ff007508950e8100c0050c0901a101850219002a3c021500263c029501751081007508950d8101c005010980a10185031981298315002501750195038102950581017508950e8101c005010900a10185040903150026ff00350046ff007508950f8100c005010900a10185050903150026ff00350046ff007508950f8100c0"
+# Added by hand: reports 4 and 5 (panel swaps) of the descriptor above, on a vendor usage page
+# instead of Generic Desktop, so the kernel makes no ABS_MISC node from them.
+simulate = "0600ff0900a10185040903150026ff00350046ff007508950f8100c00600ff0900a10185050903150026ff00350046ff007508950f8100c0"
 
 [[hidraw]]
 interface = 2

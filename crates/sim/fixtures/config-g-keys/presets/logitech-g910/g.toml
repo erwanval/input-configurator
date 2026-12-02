@@ -1,0 +1,14 @@
+version = 1
+name = "G-keys"
+
+[mappings."hidpp/G2"]
+action = "key"
+keys = ["KEY_A"]
+
+[mappings."hidpp/M1"]
+action = "key"
+keys = ["KEY_B"]
+
+[mappings."hidpp/MR"]
+action = "profile"
+mode = "next"

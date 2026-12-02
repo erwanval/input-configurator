@@ -319,7 +319,8 @@ fn summary(layer: u8, results: &[(&&Vm, Result<Vec<TestResult>>)]) -> Result {
 }
 
 /// Builds what the VMs need and gathers it in `target/test-vm/stage/`: `bin/` (ic-sim, both
-/// service builds), `devices/`, `scenarios/`, `fixtures/`, `run/` and `system-tests/`.
+/// service builds, the helper's test build), `devices/`, `scenarios/`, `fixtures/`, `run/`,
+/// `system-tests/` and `systemd/`.
 fn stage(layer: u8) -> Result<PathBuf> {
     let root = root();
     eprintln!("xtask: building for the test VMs");
@@ -344,6 +345,19 @@ fn stage(layer: u8) -> Result<PathBuf> {
         "--target-dir",
         "target/sim",
     ])?;
+    // The helper's test build (simulated pads), static like a release build.
+    cargo(&[
+        "build",
+        "--release",
+        "-p",
+        "input-configurator-helper",
+        "--features",
+        "simulated-devices",
+        "--target",
+        "x86_64-unknown-linux-musl",
+        "--target-dir",
+        "target/sim",
+    ])?;
 
     let stage = root.join("target/test-vm/stage");
     let _ = fs::remove_dir_all(&stage);
@@ -355,6 +369,10 @@ fn stage(layer: u8) -> Result<PathBuf> {
         (
             "target/sim/release/input-configurator-service",
             "input-configurator-service-sim",
+        ),
+        (
+            "target/sim/x86_64-unknown-linux-musl/release/input-configurator-helper",
+            "input-configurator-helper-sim",
         ),
     ] {
         copy(&root.join(from), &bin.join(to))?;

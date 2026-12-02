@@ -2,6 +2,8 @@
 # Serials are never recorded. Reviewed by the author before it's tracked.
 version = 1
 name = "Logitech G910"
+# Added by hand (ROADMAP M2 step 2): the fake firmware behind the simulated HID++ node.
+firmware = "logitech-g910"
 
 [[nodes]]
 interface = 0
@@ -79,3 +81,5 @@ bus = "usb"
 vid = 0x046d
 pid = 0xc335
 report-descriptor = "05010906a1010507190029e7150026e7007508951485018100c0050c0901a1018502150025017501950709b509b609b709cd09e909ea09e2810295018101c00643ff0a0206a101851175089513150026ff000902810009029100c00643ff0a0406a10185127508953f150026ff000904810009049100c0"
+# Added by hand: the HID++ collections (reports 0x11, 0x12) of the descriptor above, verbatim.
+simulate = "0643ff0a0206a101851175089513150026ff000902810009029100c00643ff0a0406a10185127508953f150026ff000904810009049100c0"

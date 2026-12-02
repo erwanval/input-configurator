@@ -5,10 +5,14 @@
 //!   author's desktop (AGENTS.md Safety): `guard` refuses anywhere else.
 //! - `watch`: the key events of simulated and own virtual devices, in a test VM only.
 
+pub mod client;
 pub mod description;
+pub mod firmware;
 pub mod guard;
 pub mod gui_stream;
+pub mod live;
 pub mod record;
 pub mod scenario;
 pub mod settle;
+pub mod uhid;
 pub mod watch;

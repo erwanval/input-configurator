@@ -1,0 +1,106 @@
+# M2 step 4a: the Naga's panel in use (SPEC §5.2 Naga side panels), against the simulator's
+# fake firmware (ADR 0012). With no saved panel, the 12-button panel; a swap report counts once
+# the same panel has held 1 s (the signal bounces while a panel is attached); `00` (removed) is
+# ignored; a key above 7 proves the 12-button panel; the choice is saved per slot and used at
+# the next start.
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-panels"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 9000 > ../out.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+# 12-button panel: A.
+[[steps]]
+tap = "naga/if2/KEY_1"
+# Bouncing while the 7-button panel goes on, then held.
+[[steps]]
+emit = "naga/hid/panel"
+value = 1
+[[steps]]
+wait-ms = 300
+[[steps]]
+emit = "naga/hid/panel"
+value = 2
+[[steps]]
+wait-ms = 300
+[[steps]]
+emit = "naga/hid/panel"
+value = 1
+[[steps]]
+wait-ms = 300
+[[steps]]
+emit = "naga/hid/panel"
+value = 2
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["Razer Naga Trinity: 7-button panel in use (swap report)"]
+expect-absent = ["2-button panel in use"]
+within-ms = 3000
+# 7-button panel: B. A removal report changes nothing.
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+emit = "naga/hid/panel"
+value = 0
+[[steps]]
+wait-ms = 1500
+[[steps]]
+tap = "naga/if2/KEY_1"
+# Side 8 only exists on the 12-button panel.
+[[steps]]
+tap = "naga/if2/KEY_8"
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["7-button panel in use (swap report)", "Razer Naga Trinity: 12-button panel in use (a key only that panel has)"]
+within-ms = 3000
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+exec = ["cat", "../out.log"]
+expect = ["KEY_A 1", "KEY_A 0", "KEY_B 1", "KEY_B 0", "KEY_B 1", "KEY_B 0", "KEY_A 1", "KEY_A 0"]
+within-ms = 10000
+
+# Saved per slot, used at the next start.
+[[steps]]
+emit = "naga/hid/panel"
+value = 2
+[[steps]]
+exec = ["sh", "-c", "cat ~/.local/state/input-configurator/state.toml"]
+expect = ["[slots.\"razer-naga-trinity/1\"]", "variant = \"side7\""]
+within-ms = 3000
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 1500 > ../restart.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+exec = ["cat", "../restart.log"]
+expect = ["KEY_B 1", "KEY_B 0"]
+within-ms = 3000
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

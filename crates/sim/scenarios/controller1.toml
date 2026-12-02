@@ -1,0 +1,78 @@
+# M2 step 5b: keyboard output to Controller 1 (SPEC §5.2 Controllers; §4.2 rule 3). With no
+# pad connected, a virtual pad of its own is made for it; the first pad that connects takes it
+# over (no second virtual pad), and its own buttons combine with the keyboard's. InputPlumber
+# running is reported in the status (SPEC §6.3 Coexistence).
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+pad = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-c1"]
+[[steps]]
+create = "g910"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+# No pad: a virtual pad for the keyboard's output alone.
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../c1.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+exec = ["cat", "../c1.log"]
+expect = ["pad/1 BTN_SOUTH 1", "pad/1 BTN_SOUTH 0"]
+within-ms = 3000
+
+# A pad connects: it takes that virtual pad over, as pure pass-through (no preset).
+[[steps]]
+create = "pad"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../take.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad/#0/BTN_EAST"
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+exec = ["cat", "../take.log"]
+expect = ["pad/1 BTN_EAST 1", "pad/1 BTN_EAST 0", "pad/1 BTN_SOUTH 1", "pad/1 BTN_SOUTH 0"]
+expect-absent = ["pad/2"]
+within-ms = 3000
+
+# InputPlumber (Bazzite) is reported when it runs, and only then.
+[[steps]]
+exec = ["sh", "-c", "s=$(input-configurator-service-sim status); echo \"$s\"; if systemctl is-active -q inputplumber.service; then echo \"$s\" | grep -q InputPlumber; else ! echo \"$s\" | grep -q InputPlumber; fi"]
+
+# Desktop: nothing needs Controller 1; the pad keeps its virtual pad while it's there, and it
+# goes with the pad.
+[[steps]]
+exec = ["input-configurator-service-sim", "profile", "Desktop"]
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+within-ms = 2000
+[[steps]]
+remove = "pad"
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+exit-code = 1
+within-ms = 3000
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

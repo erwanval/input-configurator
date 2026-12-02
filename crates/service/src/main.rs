@@ -1,21 +1,27 @@
 //! `input-configurator-service`: the user service (SPEC §6.1, ADR 0016).
 
+mod awake;
 mod cli;
 mod config_files;
 mod control;
 mod desktop;
+mod device_thread;
 mod devices;
 mod engine_thread;
 mod evdev;
 mod guard;
+mod helper;
 mod latency;
 mod list;
 mod log;
 mod nodes;
 mod notify;
+mod own_dpi;
 mod paths;
+mod razer_thread;
 mod reader;
 mod registry;
+mod restore;
 mod safety;
 mod slots;
 mod test_grab;
@@ -42,6 +48,8 @@ input-configurator-service [command]
   preset <type-id>/<slot> <preset>
                   give a slot a preset (name or id, `none`, `none-except-global-buttons`) in
                   the active profile
+  identify <type-id>/<slot>
+                  rumble a controller twice, to tell identical pads apart
   reset <path>    reset a broken configuration file (its path in ~/.config/input-configurator/):
                   it's kept as <name>.broken and replaced by a fresh one with the same id
   --test-grab <VID:PID> <interface> [--seconds <1-60>]
@@ -84,11 +92,9 @@ fn main() -> ExitCode {
         [cmd @ ("status" | "pause" | "resume")] => cli::run(cmd, &[]),
         [cmd @ ("reset" | "profile"), arg] => cli::run(cmd, &[arg]),
         ["preset", slot, preset] => cli::run("preset", &[slot, preset]),
+        ["identify", slot] => cli::run("identify", &[slot]),
         ["--test-grab", rest @ ..] => test_grab::run(rest),
-        ["--restore-devices"] => {
-            // The G910's hardware mode and each mouse's own DPI come with ROADMAP M2.
-            ExitCode::SUCCESS
-        }
+        ["--restore-devices"] => restore::run(),
         ["--version"] => {
             println!("{}", version());
             ExitCode::SUCCESS

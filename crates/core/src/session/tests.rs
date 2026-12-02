@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ic_definitions::{Definition, shipped};
 use ic_model::device_settings::DeviceSettings;
@@ -7,7 +7,7 @@ use ic_model::preset::Preset;
 use ic_model::profile::Profile;
 
 use super::*;
-use crate::engine::{EV_KEY, EV_SYN, NodePlan, SYN_REPORT, Stream};
+use crate::engine::{EV_KEY, EV_SYN, NodePlan, PAD_IDS, SYN_REPORT, Stream};
 use crate::resolve::NodeInfo;
 
 const KEY_1: u16 = 2;
@@ -22,10 +22,18 @@ const KEY_F12: u16 = 88;
 const BTN_SIDE: u16 = 0x113;
 const BTN_EXTRA: u16 = 0x114;
 
-// Nodes: the Naga's main (1), extra (2) and side panel (3); the G910's keys (11).
+// Nodes: the Naga's main (1), extra (2) and side panel (3); the G910's keys (11) and HID++ (12).
 const MAIN: u32 = 1;
 const SIDE: u32 = 3;
 const G910: u32 = 11;
+const HIDPP: u32 = 12;
+const KEY_F1: u16 = 59;
+const KEY_F3: u16 = 61;
+
+/// A G910 vendor input's code (`G1`, `M1`, `MR`…).
+fn g(name: &str) -> u16 {
+    resolve::vendor_code(&def("logitech-g910"), "hidpp", name).unwrap()
+}
 
 fn def(id: &str) -> Arc<Definition> {
     Arc::new(shipped().iter().find(|d| d.id == id).unwrap().clone())
@@ -41,18 +49,24 @@ fn naga() -> DeviceInfo {
                 role: Some("main".into()),
                 keys: (0x110..=0x114).collect(),
                 rel: BTreeSet::from([0, 1, 6, 8, 11, 12]),
+                axes: BTreeMap::new(),
+                vendor: false,
             },
             NodeInfo {
                 id: 2,
                 role: Some("extra".into()),
                 keys: (1..=127).collect(),
                 rel: BTreeSet::new(),
+                axes: BTreeMap::new(),
+                vendor: false,
             },
             NodeInfo {
                 id: SIDE,
                 role: Some("side".into()),
                 keys: (KEY_1..=13).collect(),
                 rel: BTreeSet::new(),
+                axes: BTreeMap::new(),
+                vendor: false,
             },
         ],
     }
@@ -62,12 +76,24 @@ fn g910() -> DeviceInfo {
     DeviceInfo {
         slot: SlotRef::new("logitech-g910", 1),
         definition: Some(def("logitech-g910")),
-        nodes: vec![NodeInfo {
-            id: G910,
-            role: Some("keys".into()),
-            keys: (1..=127).collect(),
-            rel: BTreeSet::new(),
-        }],
+        nodes: vec![
+            NodeInfo {
+                id: G910,
+                role: Some("keys".into()),
+                keys: (1..=127).collect(),
+                rel: BTreeSet::new(),
+                axes: BTreeMap::new(),
+                vendor: false,
+            },
+            NodeInfo {
+                id: HIDPP,
+                role: Some("hidpp".into()),
+                keys: resolve::vendor_codes(&def("logitech-g910"), "hidpp"),
+                rel: BTreeSet::new(),
+                axes: BTreeMap::new(),
+                vendor: true,
+            },
+        ],
     }
 }
 
@@ -485,9 +511,19 @@ main = { interface = 0 }
             role: Some("main".into()),
             keys: BTreeSet::from([BTN_SIDE, BTN_EXTRA]),
             rel: BTreeSet::new(),
+            axes: BTreeMap::new(),
+            vendor: false,
         }],
     };
-    let plan = &resolve::plans(&c, &info, &PresetTarget::Preset("p".into()), None)[0].1;
+    let plan = &resolve::plans(
+        &c,
+        &info,
+        &PresetTarget::Preset("p".into()),
+        None,
+        None,
+        None,
+    )[0]
+    .1;
     // Default with Toggle toggles what it emits; a default of "nothing" allows only Normal,
     // so the turbo is no changed mapping.
     assert_eq!(plan.bindings.len(), 1);
@@ -574,4 +610,496 @@ fn a_preset_chosen_in_the_menu_ends_the_temporary_one() {
     t.send(Request::EndTemporary(slot.clone()));
     assert_eq!(t.s.temporary(&slot), None);
     assert_eq!(keys(&t.key(SIDE, KEY_1, 1)), [(KEY_LEFTCTRL, 1)]);
+}
+
+fn g910_settings(c: &mut Config, toml: &str) {
+    let ds = DeviceSettings::parse(&format!("version = 1\n{toml}"))
+        .unwrap()
+        .item;
+    c.device_settings
+        .insert(SlotRef::new("logitech-g910", 1), ds);
+    c.profiles.insert(
+        "globals".into(),
+        profile(
+            "Globals",
+            &[("logitech-g910/1", "none-except-global-buttons")],
+        ),
+    );
+}
+
+#[test]
+fn g_keys_are_unlocked_in_any_preset_and_type_f_keys_by_default() {
+    let mut t = T::new(config(), "games");
+    let o = t.add(2, g910());
+    assert!(grabs(&o).contains(&HIDPP), "{o:?}");
+    assert!(o.contains(&Output::CreateVirtual(2)));
+    // G1 has no mapping in "kb": it types F1 through the virtual device.
+    assert_eq!(keys(&t.tap(HIDPP, g("G1"))), [(KEY_F1, 1), (KEY_F1, 0)]);
+    // M1 has no native output: nothing.
+    assert_eq!(keys(&t.tap(HIDPP, g("M1"))), []);
+}
+
+#[test]
+fn g_keys_stay_locked_with_no_preset() {
+    let mut t = T::new(config(), "desktop");
+    assert_eq!(grabs(&t.add(2, g910())), []);
+    // M-keys report without an unlock, and send nothing on their own.
+    assert_eq!(keys(&t.tap(HIDPP, g("M1"))), []);
+}
+
+#[test]
+fn a_mapped_m_key_acts_without_unlocking_the_g_keys() {
+    let mut c = config();
+    g910_settings(
+        &mut c,
+        "[global-buttons.\"hidpp/M1\"]\naction = \"key\"\nkeys = [\"KEY_A\"]\n",
+    );
+    let mut t = T::new(c, "globals");
+    let o = t.add(2, g910());
+    assert_eq!(grabs(&o), []);
+    assert!(o.contains(&Output::CreateVirtual(2)), "{o:?}");
+    assert_eq!(keys(&t.tap(HIDPP, g("M1"))), [(KEY_A, 1), (KEY_A, 0)]);
+}
+
+#[test]
+fn a_global_button_on_a_g_key_unlocks_them_all() {
+    let mut c = config();
+    g910_settings(
+        &mut c,
+        "[global-buttons.\"hidpp/G3\"]\naction = \"key\"\nkeys = [\"KEY_A\"]\n",
+    );
+    let mut t = T::new(c, "globals");
+    assert_eq!(grabs(&t.add(2, g910())), [HIDPP]);
+    assert_eq!(keys(&t.tap(HIDPP, g("G3"))), [(KEY_A, 1), (KEY_A, 0)]);
+    assert_eq!(keys(&t.tap(HIDPP, g("G1"))), [(KEY_F1, 1), (KEY_F1, 0)]);
+    assert_ne!(g("G3"), KEY_F3);
+}
+
+#[test]
+fn vendor_inputs_are_ignored_while_paused() {
+    let mut t = T::new(config(), "games");
+    t.add(2, g910());
+    let o = t.send(Request::Engine(Input::Pause));
+    assert!(o.contains(&Output::Ungrab(HIDPP)), "{o:?}");
+    assert_eq!(keys(&t.tap(HIDPP, g("G1"))), []);
+}
+
+#[test]
+fn g_keys_are_named_in_the_streams() {
+    let mut t = T::new(config(), "games");
+    t.add(2, g910());
+    t.send(Request::Streams {
+        inputs: true,
+        outputs: true,
+    });
+    assert_eq!(
+        streams(&t.key(HIDPP, g("G1"), 1)),
+        [
+            "in logitech-g910/1 hidpp/G1 1",
+            "out logitech-g910/1 KEY_F1 1"
+        ]
+    );
+    assert_eq!(
+        streams(&t.key(HIDPP, g("MR"), 1)),
+        ["in logitech-g910/1 hidpp/MR 1"]
+    );
+}
+
+#[test]
+fn a_key_above_7_proves_the_12_button_panel() {
+    const KEY_8: u16 = 9;
+    let mut t = T::new(config(), "games");
+    t.add(1, naga());
+    t.send(Request::SetVariant {
+        slot: SlotRef::new("razer-naga-trinity", 1),
+        variant: "side7".into(),
+    });
+    assert_eq!(keys(&t.tap(SIDE, KEY_1)), [(KEY_B, 1), (KEY_B, 0)]);
+    let o = t.key(SIDE, KEY_8, 1);
+    assert!(
+        o.contains(&Output::VariantSelected {
+            slot: SlotRef::new("razer-naga-trinity", 1),
+            variant: "side12".into()
+        }),
+        "{o:?}"
+    );
+    t.key(SIDE, KEY_8, 0);
+    assert_eq!(keys(&t.key(SIDE, KEY_1, 1))[..1], [(KEY_LEFTCTRL, 1)]);
+    // Keys both panels have prove nothing; nor does key 8 on the panel in use.
+    assert!(
+        !t.key(SIDE, KEY_8, 1)
+            .iter()
+            .any(|o| matches!(o, Output::VariantSelected { .. }))
+    );
+}
+
+fn dpi_writes(o: &[Output]) -> Vec<u32> {
+    o.iter()
+        .filter_map(|o| match o {
+            Output::SetDpi { dpi, .. } => Some(*dpi),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_naga_s_dpi_follows_its_preset_its_buttons_and_remapping() {
+    const KEY_5: u16 = 6;
+    const KEY_6: u16 = 7;
+    let mut c = config();
+    c.presets
+        .entry("razer-naga-trinity".into())
+        .or_default()
+        .insert(
+            "dpi".into(),
+            preset(
+                "start-dpi-stage = 2\n[mappings.\"side12/KEY_5\"]\naction = \"dpi\"\nmode = \"next\"\n\
+                 [mappings.\"side12/KEY_6\"]\naction = \"dpi\"\nmode = \"hold\"\nstage = 1\n",
+            ),
+        );
+    let ds = DeviceSettings::parse("version = 1\ndpi-stages = [800, 1800, 3200]\n")
+        .unwrap()
+        .item;
+    c.device_settings
+        .insert(SlotRef::new("razer-naga-trinity", 1), ds);
+    c.profiles.insert(
+        "dpi".into(),
+        profile("DPI", &[("razer-naga-trinity/1", "dpi")]),
+    );
+    let mut t = T::new(c, "dpi");
+    // Nothing is written before the mouse's own DPI is known.
+    assert_eq!(dpi_writes(&t.add(1, naga())), Vec::<u32>::new());
+    let own = |t: &mut T| {
+        t.send(Request::DpiOwn {
+            device: 1,
+            own: 1000,
+            current: 1000,
+        })
+    };
+    assert_eq!(dpi_writes(&own(&mut t)), [1800]);
+    // Next: stage 3, with its notification.
+    let o = t.tap(SIDE, KEY_5);
+    assert_eq!(dpi_writes(&o), [3200]);
+    assert!(o.contains(&Output::DpiChanged {
+        slot: SlotRef::new("razer-naga-trinity", 1),
+        dpi: 3200,
+        stage: 3
+    }));
+    // Hold for stage 1 while held, back on release; no notification.
+    let o = t.key(SIDE, KEY_6, 1);
+    assert_eq!(dpi_writes(&o), [800]);
+    assert!(!o.iter().any(|o| matches!(o, Output::DpiChanged { .. })));
+    assert_eq!(dpi_writes(&t.key(SIDE, KEY_6, 0)), [3200]);
+    // Pause: the mouse's own DPI; resume: what it was.
+    assert_eq!(dpi_writes(&t.send(Request::Engine(Input::Pause))), [1000]);
+    assert_eq!(dpi_writes(&t.send(Request::Engine(Input::Resume))), [3200]);
+    // Selecting the profile again starts the preset again.
+    assert_eq!(
+        dpi_writes(&t.send(Request::SelectProfile("dpi".into()))),
+        [1800]
+    );
+    // Suspend: own DPI until woken.
+    assert_eq!(dpi_writes(&t.send(Request::Engine(Input::Suspend))), [1000]);
+    assert_eq!(dpi_writes(&t.send(Request::Woke)), [1800]);
+    assert_eq!(dpi_writes(&t.send(Request::Engine(Input::Exit))), [1000]);
+}
+
+const PAD: u32 = 21;
+const BTN_SOUTH: u16 = 0x130;
+const BTN_NORTH: u16 = 0x133;
+const BTN_WEST: u16 = 0x134;
+const ABS_X: u16 = 0x00;
+const ABS_Z: u16 = 0x02;
+const ABS_HAT0X: u16 = 0x10;
+
+fn pad() -> DeviceInfo {
+    let stick = (-32768, 32767);
+    DeviceInfo {
+        slot: SlotRef::new("xbox-one-controller", 1),
+        definition: Some(def("xbox-one-controller")),
+        nodes: vec![NodeInfo {
+            id: PAD,
+            role: Some("pad".into()),
+            keys: (0x130..=0x13e).collect(),
+            rel: BTreeSet::new(),
+            axes: BTreeMap::from([
+                (0x00, stick),
+                (0x01, stick),
+                (0x03, stick),
+                (0x04, stick),
+                (0x02, (0, 1023)),
+                (0x05, (0, 1023)),
+                (0x10, (-1, 1)),
+                (0x11, (-1, 1)),
+            ]),
+            vendor: false,
+        }],
+    }
+}
+
+fn abs_event(t: &mut T, code: u16, value: i32) -> Vec<Output> {
+    let mut o = t.send(Request::Engine(Input::Event {
+        node: PAD,
+        ty: 3,
+        code,
+        value,
+    }));
+    o.extend(t.send(Request::Engine(Input::Event {
+        node: PAD,
+        ty: EV_SYN,
+        code: SYN_REPORT,
+        value: 0,
+    })));
+    o
+}
+
+fn axes(o: &[Output]) -> Vec<(u16, i32)> {
+    o.iter()
+        .filter_map(|o| match *o {
+            Output::Emit {
+                ty: 3, code, value, ..
+            } => Some((code, value)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pad_with_a_preset_drives_its_virtual_pad() {
+    let mut c = config();
+    c.presets
+        .entry("xbox-one-controller".into())
+        .or_default()
+        .insert(
+            "p".into(),
+            preset(
+                "[mappings.\"pad/ABS_Z\"]\naction = \"controller\"\nbutton = \"BTN_SOUTH\"\n\
+             [mappings.\"pad/BTN_WEST\"]\naction = \"controller\"\nbutton = \"ABS_HAT0X+\"\n\
+             [mappings.\"pad/BTN_NORTH\"]\naction = \"key\"\nkeys = [\"KEY_A\"]\n",
+            ),
+        );
+    c.profiles.insert(
+        "pad".into(),
+        profile("Pad", &[("xbox-one-controller/1", "p")]),
+    );
+    let mut t = T::new(c, "pad");
+    let o = t.add(3, pad());
+    assert_eq!(grabs(&o), [PAD]);
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS)));
+    // Y sends a key: the pad needs its companion keyboard.
+    assert!(o.contains(&Output::CreateCompanion(3)), "{o:?}");
+    // A passes through on the virtual pad; the stick is scaled to its range (the same here).
+    assert_eq!(
+        keys(&t.tap(PAD, BTN_SOUTH)),
+        [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]
+    );
+    assert_eq!(axes(&abs_event(&mut t, ABS_X, 16000)), [(ABS_X, 16000)]);
+    // LT is mapped to A: at its press point (50 %) it presses A, and its analog value isn't
+    // sent; it releases 5 % below.
+    let o = abs_event(&mut t, ABS_Z, 600);
+    assert_eq!(keys(&o), [(BTN_SOUTH, 1)]);
+    assert_eq!(axes(&o), []);
+    assert_eq!(keys(&abs_event(&mut t, ABS_Z, 470)), []);
+    assert_eq!(keys(&abs_event(&mut t, ABS_Z, 400)), [(BTN_SOUTH, 0)]);
+    // The d-pad's left and X mapped to right: neutral while both are held.
+    assert_eq!(axes(&abs_event(&mut t, ABS_HAT0X, -1)), [(ABS_HAT0X, -1)]);
+    assert_eq!(axes(&t.key(PAD, BTN_WEST, 1)), [(ABS_HAT0X, 0)]);
+    assert_eq!(axes(&abs_event(&mut t, ABS_HAT0X, 0)), [(ABS_HAT0X, 1)]);
+    // Y types A (through the companion).
+    assert_eq!(keys(&t.tap(PAD, BTN_NORTH)), [(30, 1), (30, 0)]);
+}
+
+#[test]
+fn an_unmapped_trigger_passes_its_analog_value_scaled() {
+    let mut c = config();
+    c.presets
+        .entry("xbox-one-controller".into())
+        .or_default()
+        .insert("q".into(), preset(""));
+    c.profiles.insert(
+        "pad".into(),
+        profile("Pad", &[("xbox-one-controller/1", "q")]),
+    );
+    let mut t = T::new(c, "pad");
+    let o = t.add(3, pad());
+    // A preset with no changed mapping still goes through the virtual pad.
+    assert_eq!(grabs(&o), [PAD]);
+    assert!(!o.contains(&Output::CreateCompanion(3)));
+    assert_eq!(axes(&abs_event(&mut t, ABS_Z, 1023)), [(ABS_Z, 255)]);
+    assert_eq!(axes(&abs_event(&mut t, ABS_Z, 0)), [(ABS_Z, 0)]);
+}
+
+#[test]
+fn a_pad_with_no_preset_stays_native() {
+    let mut t = T::new(config(), "desktop");
+    assert_eq!(grabs(&t.add(3, pad())), []);
+}
+
+fn pad_in_slot(slot: u32, node: u32) -> DeviceInfo {
+    let mut p = pad();
+    p.slot = SlotRef::new("xbox-one-controller", slot);
+    p.nodes[0].id = node;
+    p
+}
+
+fn pad_config() -> Config {
+    let mut c = config();
+    c.presets
+        .entry("xbox-one-controller".into())
+        .or_default()
+        .insert("q".into(), preset(""));
+    c.profiles.insert(
+        "pad".into(),
+        profile("Pad", &[("xbox-one-controller/1", "q")]),
+    );
+    c.settings.profile_order = vec!["pad".into(), "games".into(), "desktop".into()];
+    c
+}
+
+fn emitted_to(o: &[Output], to: DeviceId) -> Vec<(u16, i32)> {
+    o.iter()
+        .filter_map(|o| match *o {
+            Output::Emit {
+                device,
+                ty: EV_KEY,
+                code,
+                value,
+            } if device == to => Some((code, value)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn co_op_every_pad_of_the_type_gets_a_virtual_pad_in_connection_order() {
+    let mut t = T::new(pad_config(), "pad");
+    let o = t.add(3, pad_in_slot(1, 21));
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS)));
+    // Slot 2 has no preset: virtualised anyway (co-op), as pure pass-through.
+    let o = t.add(4, pad_in_slot(2, 22));
+    assert_eq!(grabs(&o), [22]);
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS + 1)));
+    assert_eq!(
+        emitted_to(&t.tap(22, BTN_SOUTH), PAD_IDS + 1),
+        [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]
+    );
+}
+
+#[test]
+fn a_virtual_pad_survives_its_pad_disconnecting_and_profile_switches() {
+    let mut t = T::new(pad_config(), "pad");
+    t.add(3, pad_in_slot(1, 21));
+    // The pad sleeps: its virtual pad stays, silent.
+    let o = t.send(Request::Engine(Input::DeviceGone(3)));
+    assert!(
+        !o.iter().any(|o| matches!(o, Output::DestroyVirtual(_))),
+        "{o:?}"
+    );
+    assert!(o.contains(&Output::PadAttached {
+        pad: PAD_IDS,
+        device: None
+    }));
+    // It wakes as a new device in the same slot: the same virtual pad.
+    let o = t.add(5, pad_in_slot(1, 23));
+    assert!(o.contains(&Output::PadAttached {
+        pad: PAD_IDS,
+        device: Some(5)
+    }));
+    assert!(!o.contains(&Output::CreateVirtual(PAD_IDS + 1)));
+    assert_eq!(
+        emitted_to(&t.tap(23, BTN_SOUTH), PAD_IDS),
+        [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]
+    );
+    // A profile without the pad keeps it, as pure pass-through.
+    let o = t.send(Request::SelectProfile("desktop".into()));
+    assert!(
+        !o.iter()
+            .any(|o| matches!(o, Output::DestroyVirtual(_) | Output::UngrabWhenUp(_))),
+        "{o:?}"
+    );
+    assert_eq!(
+        emitted_to(&t.tap(23, BTN_SOUTH), PAD_IDS),
+        [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]
+    );
+    // Not needed and no pad drives it: it goes.
+    let o = t.send(Request::Engine(Input::DeviceGone(5)));
+    assert!(o.contains(&Output::DestroyVirtual(PAD_IDS)), "{o:?}");
+}
+
+#[test]
+fn after_a_pause_only_the_pads_the_profile_needs_come_back() {
+    let mut t = T::new(pad_config(), "pad");
+    t.add(3, pad_in_slot(1, 21));
+    t.send(Request::SelectProfile("desktop".into()));
+    let o = t.send(Request::Engine(Input::Pause));
+    assert!(o.contains(&Output::DestroyVirtual(PAD_IDS)));
+    // Desktop doesn't need it: no virtual pad after resuming.
+    let o = t.send(Request::Engine(Input::Resume));
+    assert_eq!(grabs(&o), Vec::<u32>::new());
+    // Back on Pad, a new virtual pad.
+    let o = t.send(Request::SelectProfile("pad".into()));
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS + 1)), "{o:?}");
+}
+
+fn c1_config() -> Config {
+    let mut c = pad_config();
+    c.presets.entry("logitech-g910".into()).or_default().insert(
+        "c1".into(),
+        preset("[mappings.\"keys/KEY_A\"]\naction = \"controller\"\nbutton = \"BTN_SOUTH\"\n"),
+    );
+    c.profiles
+        .insert("c1".into(), profile("C1", &[("logitech-g910/1", "c1")]));
+    c
+}
+
+#[test]
+fn controller1_with_no_pad_gets_a_virtual_pad_that_the_first_pad_takes_over() {
+    let mut t = T::new(c1_config(), "c1");
+    let o = t.add(2, g910());
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS)), "{o:?}");
+    assert_eq!(
+        emitted_to(&t.tap(G910, KEY_A), PAD_IDS),
+        [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]
+    );
+    // A pad connects: it takes the virtual pad over (player 1), as pure pass-through.
+    let o = t.add(3, pad_in_slot(1, 21));
+    assert!(o.contains(&Output::PadAttached {
+        pad: PAD_IDS,
+        device: Some(3)
+    }));
+    assert!(!o.contains(&Output::CreateVirtual(PAD_IDS + 1)));
+    // The key's A and the pad's own A combine.
+    t.key(G910, KEY_A, 1);
+    assert_eq!(emitted_to(&t.key(21, BTN_SOUTH, 1), PAD_IDS), []);
+    assert_eq!(emitted_to(&t.key(G910, KEY_A, 0), PAD_IDS), []);
+    assert_eq!(
+        emitted_to(&t.key(21, BTN_SOUTH, 0), PAD_IDS),
+        [(BTN_SOUTH, 0)]
+    );
+}
+
+#[test]
+fn controller1_virtualises_a_native_pad_and_a_kept_pad_holds_its_slot() {
+    let mut t = T::new(c1_config(), "c1");
+    // The pad has no preset: native until the keyboard needs Controller 1.
+    t.add(3, pad_in_slot(1, 21));
+    let o = t.add(2, g910());
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS)), "{o:?}");
+    // Its pad's node too (and the G910's own nodes for its preset).
+    assert!(grabs(&o).contains(&21));
+    assert_eq!(
+        emitted_to(&t.tap(G910, KEY_A), PAD_IDS),
+        [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]
+    );
+    // The pad sleeps: its virtual pad is kept (Controller 1 is still needed), and its slot
+    // is held for it.
+    let o = t.send(Request::Engine(Input::DeviceGone(3)));
+    assert!(
+        o.contains(&Output::PadsHeld(vec![SlotRef::new(
+            "xbox-one-controller",
+            1
+        )])),
+        "{o:?}"
+    );
+    assert!(!o.iter().any(|o| matches!(o, Output::DestroyVirtual(_))));
 }

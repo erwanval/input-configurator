@@ -1,0 +1,6 @@
+version = 1
+name = "Controller 1"
+
+[mappings."keys/KEY_A"]
+action = "controller"
+button = "BTN_SOUTH"

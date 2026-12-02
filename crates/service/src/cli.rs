@@ -28,6 +28,9 @@ pub fn run(command: &str, args: &[&str]) -> ExitCode {
             slot: (*slot).into(),
             preset: (*preset).into(),
         },
+        ("identify", [slot]) => Request::Identify {
+            slot: (*slot).into(),
+        },
         _ => Request::Status,
     };
     match call(request) {
@@ -120,6 +123,16 @@ fn render(s: &Status) -> String {
     for p in &s.problems {
         out.push_str(&format!("can't use {p}\n"));
     }
+    if s.inputplumber {
+        out.push_str(
+            "InputPlumber is running: it may take controllers; disable it or leave that controller alone\n",
+        );
+    }
+    if let Some(why) = &s.helper_missing {
+        out.push_str(&format!(
+            "controller helper missing ({why}): games see the real controller next to its virtual pad\n"
+        ));
+    }
     if s.devices.is_empty() {
         out.push_str("no keyboard, mouse or controller connected\n");
     }
@@ -148,6 +161,8 @@ mod tests {
             profile: Some("Games".into()),
             problems: vec![],
             latency: None,
+            inputplumber: false,
+            helper_missing: None,
             devices: vec![DeviceStatus {
                 name: "Logitech G910".into(),
                 type_id: "logitech-g910".into(),

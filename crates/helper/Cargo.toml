@@ -4,9 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The root helper that hides remapped controllers (ADR 0001). Static musl; depends only on helper-proto and rustix (ADR 0010, 0013)."
+description = "The root helper that hides remapped controllers (ADR 0001, 0021). Static musl; depends only on helper-proto and rustix (ADR 0010, 0013)."
+
+[features]
+# Test builds only, never in a release (ADR 0012); `--version` lists it. Also accepts simulated
+# pads: virtual input devices whose `phys` starts with `ic-sim/` (ADR 0021).
+simulated-devices = []
 
 [dependencies]
+ic-helper-proto = { path = "../helper-proto" }
+rustix = { version = "1", features = ["event", "fs", "net"] }
 
 [lints]
 workspace = true

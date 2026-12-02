@@ -3,6 +3,10 @@
 //!
 //! Used by the service (virtual devices, `SPEC.md` §5.2 Virtual devices) and the test simulator
 //! (ADR 0012). The device is destroyed when the value is dropped.
+//!
+//! Force feedback: a device created with FF codes receives upload and erase requests on its file
+//! (`EV_UINPUT` events), which [`answer_ff`] accepts at once, and play requests as `EV_FF`
+//! events (`SPEC.md` §5.2 Controllers: rumble requests are answered at once).
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
@@ -19,6 +23,13 @@ pub const EV_ABS: u16 = 0x03;
 pub const EV_MSC: u16 = 0x04;
 pub const EV_SW: u16 = 0x05;
 pub const EV_LED: u16 = 0x11;
+pub const EV_FF: u16 = 0x15;
+/// uinput's own requests on the device's file (force-feedback upload and erase).
+pub const EV_UINPUT: u16 = 0x0101;
+pub const UI_FF_UPLOAD: u16 = 1;
+pub const UI_FF_ERASE: u16 = 2;
+pub const FF_RUMBLE: u16 = 0x50;
+pub const FF_GAIN: u16 = 0x60;
 pub const SYN_REPORT: u16 = 0;
 
 /// One absolute axis: its code and `input_absinfo`.
@@ -51,6 +62,9 @@ pub struct Spec {
     pub switches: Vec<u16>,
     /// Input properties (`INPUT_PROP_*`).
     pub props: Vec<u16>,
+    /// Force-feedback codes (`FF_RUMBLE`, `FF_GAIN`…), and how many effects the device holds.
+    pub ff: Vec<u16>,
+    pub ff_effects_max: u32,
 }
 
 /// An input event as written to or read from the device.
@@ -92,6 +106,11 @@ const UI_SET_LEDBIT: u32 = 0x4004_5569;
 const UI_SET_PHYS: u32 = 0x4008_556c;
 const UI_SET_SWBIT: u32 = 0x4004_556d;
 const UI_SET_PROPBIT: u32 = 0x4004_556e;
+const UI_SET_FFBIT: u32 = 0x4004_556b;
+const UI_BEGIN_FF_UPLOAD: u32 = 0xc068_55c8;
+const UI_END_FF_UPLOAD: u32 = 0x4068_55c9;
+const UI_BEGIN_FF_ERASE: u32 = 0xc00c_55ca;
+const UI_END_FF_ERASE: u32 = 0x400c_55cb;
 const fn ui_get_sysname(len: usize) -> u32 {
     0x8000_552c | ((len as u32) << 16)
 }
@@ -132,6 +151,164 @@ struct AbsInfo {
 struct UinputAbsSetup {
     code: u16,
     absinfo: AbsInfo,
+}
+
+/// `struct ff_effect`, kept as bytes: only the fields [`FfEffect`] needs are read.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+struct RawFfEffect([u8; 48]);
+
+#[repr(C)]
+struct UinputFfUpload {
+    request_id: u32,
+    retval: i32,
+    effect: RawFfEffect,
+    old: RawFfEffect,
+}
+
+#[repr(C)]
+struct UinputFfErase {
+    request_id: u32,
+    retval: i32,
+    effect_id: u32,
+}
+
+/// An effect uploaded to a device: what a game asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FfEffect {
+    /// `FF_RUMBLE`, `FF_PERIODIC`…
+    pub kind: u16,
+    /// The id the kernel gave it, used by play requests.
+    pub id: i16,
+    pub length_ms: u16,
+    pub delay_ms: u16,
+    /// Rumble only: the strong and weak motors' magnitudes.
+    pub strong: u16,
+    pub weak: u16,
+}
+
+impl FfEffect {
+    fn from_raw(raw: &RawFfEffect) -> FfEffect {
+        let u16_at = |o: usize| u16::from_ne_bytes([raw.0[o], raw.0[o + 1]]);
+        let kind = u16_at(0);
+        let rumble = kind == FF_RUMBLE;
+        FfEffect {
+            kind,
+            id: u16_at(2) as i16,
+            length_ms: u16_at(10),
+            delay_ms: u16_at(12),
+            strong: if rumble { u16_at(16) } else { 0 },
+            weak: if rumble { u16_at(18) } else { 0 },
+        }
+    }
+}
+
+/// A force-feedback request read from a device's file, already answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FfRequest {
+    /// The effect, and its `struct ff_effect` as uploaded, to forward to a real device.
+    Upload(FfEffect, [u8; 48]),
+    Erase(i16),
+}
+
+const EVIOCSFF: u32 = 0x4030_4580;
+const EVIOCRMFF: u32 = 0x4004_4581;
+
+/// Uploads an effect (`struct ff_effect`) to a real device's evdev file, as effect `id`
+/// (`-1`: a new one). The id the kernel gave it.
+pub fn upload_ff(file: &impl AsRawFd, raw: &[u8; 48], id: i16) -> io::Result<i16> {
+    let mut effect = RawFfEffect(*raw);
+    effect.0[2..4].copy_from_slice(&id.to_ne_bytes());
+    // SAFETY: EVIOCSFF reads and writes (the id) one `struct ff_effect`, which `effect` is.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), req(EVIOCSFF), &mut effect as *mut _) })?;
+    Ok(i16::from_ne_bytes([effect.0[2], effect.0[3]]))
+}
+
+/// Erases an effect from a real device's evdev file.
+pub fn erase_ff(file: &impl AsRawFd, id: i16) -> io::Result<()> {
+    // SAFETY: EVIOCRMFF takes an int by value.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), req(EVIOCRMFF), libc::c_int::from(id)) })
+}
+
+/// Plays (count > 0) or stops (0) an effect, or sets the gain (`FF_GAIN`), on a real device's
+/// evdev file.
+pub fn play_ff(file: &impl AsRawFd, code: u16, value: i32) -> io::Result<()> {
+    let raw = RawEvent {
+        time: libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        ty: EV_FF,
+        code,
+        value,
+    };
+    // SAFETY: writing one RawEvent, EVENT_SIZE bytes, to an open fd.
+    let n = unsafe {
+        libc::write(
+            file.as_raw_fd(),
+            &raw as *const RawEvent as *const libc::c_void,
+            EVENT_SIZE,
+        )
+    };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Accepts the upload or erase request that `event` (an `EV_UINPUT` event read from the
+/// device's file) announces, and says what it was. Any handle on the file works.
+pub fn answer_ff(file: &impl AsRawFd, event: Event) -> io::Result<FfRequest> {
+    let fd = file.as_raw_fd();
+    match event.code {
+        UI_FF_UPLOAD => {
+            let mut up = UinputFfUpload {
+                request_id: event.value as u32,
+                retval: 0,
+                effect: RawFfEffect([0; 48]),
+                old: RawFfEffect([0; 48]),
+            };
+            // SAFETY: both ioctls read and write one `uinput_ff_upload`, which `up` is.
+            check(unsafe { libc::ioctl(fd, req(UI_BEGIN_FF_UPLOAD), &mut up as *mut _) })?;
+            let effect = FfEffect::from_raw(&up.effect);
+            let raw = up.effect.0;
+            up.retval = 0;
+            check(unsafe { libc::ioctl(fd, req(UI_END_FF_UPLOAD), &up as *const _) })?;
+            Ok(FfRequest::Upload(effect, raw))
+        }
+        UI_FF_ERASE => {
+            let mut er = UinputFfErase {
+                request_id: event.value as u32,
+                retval: 0,
+                effect_id: 0,
+            };
+            // SAFETY: both ioctls read and write one `uinput_ff_erase`, which `er` is.
+            check(unsafe { libc::ioctl(fd, req(UI_BEGIN_FF_ERASE), &mut er as *mut _) })?;
+            let id = er.effect_id as i16;
+            er.retval = 0;
+            check(unsafe { libc::ioctl(fd, req(UI_END_FF_ERASE), &er as *const _) })?;
+            Ok(FfRequest::Erase(id))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a force-feedback request",
+        )),
+    }
+}
+
+/// Splits bytes read from a uinput file into events.
+pub fn parse_events(bytes: &[u8]) -> Vec<Event> {
+    bytes
+        .as_chunks::<EVENT_SIZE>()
+        .0
+        .iter()
+        .map(|chunk| Event {
+            ty: u16::from_ne_bytes([chunk[16], chunk[17]]),
+            code: u16::from_ne_bytes([chunk[18], chunk[19]]),
+            value: i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]),
+        })
+        .collect()
 }
 
 #[repr(C)]
@@ -186,6 +363,12 @@ impl Device {
         for &p in &spec.props {
             set_int(UI_SET_PROPBIT, p)?;
         }
+        if !spec.ff.is_empty() {
+            set_int(UI_SET_EVBIT, EV_FF)?;
+            for &c in &spec.ff {
+                set_int(UI_SET_FFBIT, c)?;
+            }
+        }
         if !spec.abs.is_empty() {
             set_int(UI_SET_EVBIT, EV_ABS)?;
             for a in &spec.abs {
@@ -223,7 +406,7 @@ impl Device {
                 version: spec.version,
             },
             name: [0; NAME_SIZE],
-            ff_effects_max: 0,
+            ff_effects_max: spec.ff_effects_max,
         };
         setup.name[..spec.name.len()].copy_from_slice(spec.name.as_bytes());
         // SAFETY: UI_DEV_SETUP reads one `uinput_setup`, which `setup` is.
@@ -289,15 +472,7 @@ impl Device {
         loop {
             match self.file.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => {
-                    for chunk in buf[..n].as_chunks::<EVENT_SIZE>().0 {
-                        let ty = u16::from_ne_bytes([chunk[16], chunk[17]]);
-                        let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
-                        let value =
-                            i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
-                        out.push(Event { ty, code, value });
-                    }
-                }
+                Ok(n) => out.extend(parse_events(&buf[..n])),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             }
@@ -325,5 +500,34 @@ mod tests {
         assert_eq!(std::mem::size_of::<UinputAbsSetup>(), 28);
         assert_eq!(EVENT_SIZE, 24);
         assert_eq!(ui_get_sysname(64), 0x8040_552c);
+        assert_eq!(std::mem::size_of::<RawFfEffect>(), 48);
+        assert_eq!(std::mem::size_of::<UinputFfUpload>(), 104);
+        assert_eq!(std::mem::size_of::<UinputFfErase>(), 12);
+        // The ioctl numbers carry those sizes.
+        assert_eq!((UI_BEGIN_FF_UPLOAD >> 16) & 0x3fff, 104);
+        assert_eq!((UI_BEGIN_FF_ERASE >> 16) & 0x3fff, 12);
+        assert_eq!((EVIOCSFF >> 16) & 0x3fff, 48);
+    }
+
+    #[test]
+    fn a_rumble_effect_is_read_from_its_bytes() {
+        let mut raw = RawFfEffect([0; 48]);
+        raw.0[0..2].copy_from_slice(&FF_RUMBLE.to_ne_bytes());
+        raw.0[2..4].copy_from_slice(&3i16.to_ne_bytes());
+        raw.0[10..12].copy_from_slice(&300u16.to_ne_bytes());
+        raw.0[16..18].copy_from_slice(&0xc000u16.to_ne_bytes());
+        raw.0[18..20].copy_from_slice(&0x4000u16.to_ne_bytes());
+        let e = FfEffect::from_raw(&raw);
+        assert_eq!(
+            e,
+            FfEffect {
+                kind: FF_RUMBLE,
+                id: 3,
+                length_ms: 300,
+                delay_ms: 0,
+                strong: 0xc000,
+                weak: 0x4000
+            }
+        );
     }
 }

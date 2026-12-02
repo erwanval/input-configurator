@@ -124,6 +124,11 @@ pub enum Request {
         slot: String,
         preset: String,
     },
+    /// Rumble a controller's slot (`<type-id>/<slot>`) twice, so the user can tell identical pads
+    /// apart (`SPEC.md` §5.2 Controllers).
+    Identify {
+        slot: String,
+    },
     /// Start or stop the keystroke streams: physical inputs (press to find, the Test view) and
     /// what the service emits (live feedback). GUI only; they stop when it disconnects.
     Subscribe {
@@ -219,6 +224,13 @@ pub struct Status {
     /// The added latency of remapped events so far (ADR 0016), if any.
     #[serde(default)]
     pub latency: Option<Latency>,
+    /// InputPlumber is running: it may take controllers (`SPEC.md` §6.3 Coexistence).
+    #[serde(default)]
+    pub inputplumber: bool,
+    /// Why the controller helper is missing, when a controller needs it: the real pad stays
+    /// visible next to its virtual pad (`SPEC.md` §5.2 Ghost controller).
+    #[serde(default)]
+    pub helper_missing: Option<String>,
     pub devices: Vec<DeviceStatus>,
 }
 
@@ -367,6 +379,8 @@ mod tests {
                     p99_us: 90,
                     max_us: 120,
                 }),
+                inputplumber: true,
+                helper_missing: Some("the controller helper isn't installed".into()),
                 devices: vec![DeviceStatus {
                     name: "Razer Naga Trinity".into(),
                     type_id: "razer-naga-trinity".into(),

@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ic_sim::description::Description;
-use ic_sim::{guard, gui_stream, record, scenario, settle, watch};
+use ic_sim::description::unhex;
+use ic_sim::live::Live;
+use ic_sim::{client, guard, gui_stream, record, scenario, settle, watch};
 
 const HELP: &str = "\
 ic-sim <command>
@@ -27,6 +29,14 @@ ic-sim <command>
   settle [--count <n>]
       Create a virtual device like the service's n times (default 20) and print how long
       KWin takes to open each one.                                       (test VMs only)
+  hid <phys> write <hex> | read | feature <hex> [--read-ms <n>]
+      Talk to a simulated hidraw node (phys ic-sim/<port>/input<N>) as the service would:
+      write an output report and print the input reports of the next n ms (default 200);
+      only print them; or set a feature report and get one of the same length (report
+      number first).                                                     (test VMs only)
+  rumble <phys> [--ms <n>]
+      Upload a rumble effect to a simulated node with force feedback, play it once for n ms
+      (default 300) and erase it, as a game would.                       (test VMs only)
   check-vm
       Say whether this machine counts as a test VM.
 ";
@@ -59,6 +69,24 @@ fn main() -> ExitCode {
                 .transpose()?
                 .unwrap_or(20);
             settle::settle(n)
+        }),
+        ["hid", phys, cmd, rest @ ..] => in_vm().and_then(|()| {
+            let (data, opts) = match rest {
+                [d, opts @ ..] if !d.starts_with("--") => (Some(unhex(d)?), opts),
+                opts => (None, opts),
+            };
+            let ms = option(opts, "--read-ms")?
+                .map(|s| s.parse::<u64>().map_err(|_| format!("bad --read-ms {s}")))
+                .transpose()?
+                .unwrap_or(200);
+            client::hid(phys, cmd, data.as_deref(), ms)
+        }),
+        ["rumble", phys, rest @ ..] => in_vm().and_then(|()| {
+            let ms = option(rest, "--ms")?
+                .map(|s| s.parse::<u16>().map_err(|_| format!("bad --ms {s}")))
+                .transpose()?
+                .unwrap_or(300);
+            client::rumble(phys, ms)
         }),
         ["check-vm"] => guard::check().map(|why| println!("{why}")),
         [] | ["help"] | ["--help"] | ["-h"] => {
@@ -129,20 +157,12 @@ fn cmd_create(path: &str, rest: &[&str]) -> Result<(), String> {
     let seconds = option(rest, "--seconds")?
         .map(|s| s.parse::<u64>().map_err(|_| format!("bad --seconds {s}")))
         .transpose()?;
-    let mut devices = Vec::new();
-    for (i, n) in desc.nodes.iter().enumerate() {
-        let dev =
-            ic_uinput::Device::create(&n.spec(port, i)?).map_err(|e| format!("node {i}: {e}"))?;
-        println!(
-            "{} node {i}: {} (phys ic-sim/{port}/…)",
-            desc.name,
-            dev.sysname()
-        );
-        devices.push(dev);
-    }
-    if !desc.hidraw.is_empty() {
-        println!("hidraw nodes aren't simulated yet (uhid, ROADMAP M2)");
-    }
+    let dev = Live::create(&desc, port)?;
+    println!(
+        "{}: {} (phys ic-sim/{port}/…)",
+        desc.name,
+        dev.sysnames().join(" ")
+    );
     match seconds {
         Some(s) => std::thread::sleep(Duration::from_secs(s)),
         None => loop {

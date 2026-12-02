@@ -1,0 +1,18 @@
+version = 1
+name = "DPI"
+start-dpi-stage = 2
+
+# Side 1 sends A (a plain remap, to see the mouse still works); side 5 next DPI stage; side 6
+# holds stage 1.
+[mappings."side12/KEY_1"]
+action = "key"
+keys = ["KEY_A"]
+
+[mappings."side12/KEY_5"]
+action = "dpi"
+mode = "next"
+
+[mappings."side12/KEY_6"]
+action = "dpi"
+mode = "hold"
+stage = 1

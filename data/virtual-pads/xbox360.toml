@@ -1,5 +1,5 @@
 # The default virtual pad (SPEC 5.2 Controllers). Values are xpad's for a wired Xbox 360 pad (ADR 0018);
-# stick and trigger ranges and version-id to check on a real pad in M2.
+# stick and trigger ranges and version-id to check on a real pad reporting this identity (ROADMAP After v1, 8BitDo spike).
 version = 1
 name = "Microsoft X-Box 360 pad"
 bus = "usb"

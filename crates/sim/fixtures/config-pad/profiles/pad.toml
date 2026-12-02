@@ -1,0 +1,5 @@
+version = 1
+name = "Pad"
+
+[entries]
+"xbox-one-controller/1" = "p"

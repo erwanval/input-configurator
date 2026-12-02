@@ -22,7 +22,7 @@ use ic_model::config::Config;
 use crate::devices::{self, NodeKind};
 use crate::engine_thread::{self, Command, Report};
 use crate::safety::{Clock, Heartbeat, Safety};
-use crate::{log, nodes, reader};
+use crate::{device_thread, log, nodes, razer_thread, reader};
 
 const LIMIT_SECS: u64 = 60;
 /// The hard timer's exit status.
@@ -145,6 +145,10 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
     let (em_tx, em_rx) = crossbeam_channel::bounded(1);
     let (rep_tx, reports) = async_channel::bounded(256);
     let (pause_tx, pause_rx) = crossbeam_channel::bounded(1);
+    // No vendor node here: the device thread only keeps the engine thread's interface whole.
+    let hid = device_thread::spawn(ev_tx.clone(), async_channel::bounded(1).0)
+        .map_err(|e| e.to_string())?;
+    let razer = razer_thread::spawn(async_channel::bounded(1).0).map_err(|e| e.to_string())?;
     let reader = reader::spawn(reader::Setup {
         events: ev_tx,
         emergency: em_tx,
@@ -162,6 +166,7 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
             BTreeMap::new(),
         ),
         reader.clone(),
+        engine_thread::Vendor { hid, razer },
         engine_thread::Channels {
             emergency: em_rx,
             events: ev_rx,
@@ -188,8 +193,8 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
             if !is_target && !nodes::is_keyboard(&n.raw) {
                 continue;
             }
-            match nodes::attach(&n.raw, next, device_id, &reader, &cmd_tx) {
-                Ok(()) => {
+            match nodes::attach(&n.raw, None, next, device_id, &reader, &cmd_tx) {
+                Ok(_) => {
                     if is_target {
                         target_id = Some(next);
                     }
@@ -206,6 +211,7 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
     let _ = cmd_tx.try_send(Command::Device {
         id: target_device,
         identity,
+        pad: None,
     });
     let _ = cmd_tx.try_send(Command::input(Input::Node {
         node,

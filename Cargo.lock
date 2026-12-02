@@ -2321,6 +2321,10 @@ dependencies = [
 [[package]]
 name = "input-configurator-helper"
 version = "0.1.0"
+dependencies = [
+ "ic-helper-proto",
+ "rustix 1.1.6",
+]
 
 [[package]]
 name = "input-configurator-service"
@@ -2335,6 +2339,7 @@ dependencies = [
  "ic-codes",
  "ic-core",
  "ic-definitions",
+ "ic-helper-proto",
  "ic-ipc",
  "ic-model",
  "ic-uinput",

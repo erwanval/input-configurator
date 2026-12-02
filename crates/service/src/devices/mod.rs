@@ -2,6 +2,8 @@
 //! (`SPEC.md` §4.2, ADR 0009, ADR 0018).
 
 mod group;
+pub mod hidpp;
+pub mod razer;
 mod scan;
 
 use std::collections::BTreeSet;

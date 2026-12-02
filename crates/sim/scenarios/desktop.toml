@@ -84,9 +84,11 @@ exec = ["sh", "-c", "S=$(loginctl show-user $USER -p Display --value); loginctl 
 exec = ["input-configurator-service-sim", "status"]
 expect = ["Logitech G910 (logitech-g910, slot 1): Native", "Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
 within-ms = 4000
+# Destroying the virtual devices comes after the release (50-70 ms each on Bazzite).
 [[steps]]
 exec = ["sh", "../run/journal.sh"]
 expect = ["the session is inactive: everything released, devices closed", "virtual device"]
+within-ms = 3000
 [[steps]]
 exec = ["sh", "-c", "pkexec chvt $(cat ../vt)"]
 [[steps]]

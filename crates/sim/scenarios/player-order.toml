@@ -1,0 +1,64 @@
+# M2 step 7: player order as an SDL game sees it (SPEC §5.2 Controllers, Player order; ADR 0009),
+# through the VM's own SDL3, with the controller helper installed. Virtual pads come in the order
+# they were created, for a game already running and for one started afterwards, even when the
+# second virtual pad reuses a lower event number (a device removed in between frees one). A pad
+# hidden from the start never shows up in a running game; one hidden later shows up until then.
+version = 1
+
+[devices]
+spare = { description = "../devices/razer-naga-trinity.toml", port = "1-2" }
+pad1 = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+pad2 = { description = "../devices/xbox-one-controller.toml", port = "1-8" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-pad"]
+# A game already running.
+[[steps]]
+exec = ["sh", "-c", "python3 -I ../run/pad-order.py watch 20 > ../running.log 2>&1 < /dev/null &"]
+[[steps]]
+create = "spare"
+[[steps]]
+create = "pad1"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["slot 1): Remapped"]
+within-ms = 4000
+# Frees event numbers below the first virtual pad's.
+[[steps]]
+remove = "spare"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+create = "pad2"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["slot 2): Remapped"]
+within-ms = 4000
+# The second virtual pad's event number is lower than the first's.
+[[steps]]
+exec = ["sh", "-c", "n() { for e in /sys/class/input/event*; do [ \"$(cat $e/device/phys)\" = input-configurator/pad/$1 ] && basename $e | tr -dc 0-9; done; }; [ $(n 2) -lt $(n 1) ] && echo reused"]
+expect = ["reused"]
+# A game started now.
+[[steps]]
+exec = ["python3", "-I", "../run/pad-order.py", "list"]
+expect = ["order: input-configurator/pad/1 | input-configurator/pad/2"]
+expect-absent = ["ic-sim/"]
+# The running game: the first pad until it's hidden, then the virtual pads in creation order;
+# the second pad, hidden from the start, never.
+[[steps]]
+exec = ["cat", "../running.log"]
+expect = [
+  "order: ic-sim/1-7/",
+  "order: input-configurator/pad/1",
+  "order: input-configurator/pad/1 | input-configurator/pad/2",
+]
+expect-absent = ["ic-sim/1-8/"]
+within-ms = 25000
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

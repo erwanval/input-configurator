@@ -58,6 +58,11 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Slots whose virtual pad is kept while their pad is away (`SPEC.md` §4.2 rule 1).
+    pub fn hold_slots(&mut self, held: std::collections::BTreeSet<(String, u32)>) {
+        self.slots.hold(held);
+    }
+
     /// Loads the slot map of this session and scans the devices present at start.
     pub fn start(session: &str) -> Result<Registry, String> {
         let file = paths::runtime_dir()?.join("slots.toml");

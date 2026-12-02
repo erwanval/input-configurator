@@ -55,6 +55,10 @@ def describe(d):
     print(f'   driver={os.path.basename(os.path.realpath(sysdir + "/device/driver")) if os.path.exists(sysdir + "/device/driver") else "?"}'
           f'  js={js or "none"}  perms={acl(d.path)}')
     print(f'   hidraw nodes for this VID:PID: {hidraw_nodes(d.info.vendor, d.info.product) or "none"}')
+    # Never print the serial itself (AGENTS.md, Privacy): only whether it could identify a unit.
+    u = (d.uniq or '').strip()
+    kind = 'empty' if not u else 'placeholder' if not u.strip('0-:. ') else 'non-placeholder'
+    print(f'   uniq: {kind}')
     caps = d.capabilities(verbose=True)
     for (tname, _), codes in caps.items():
         if tname in ('EV_SYN',):
@@ -113,7 +117,8 @@ if mode == 'probe':
                     stop |= ev.type == e.EV_KEY and ev.code == e.KEY_PAUSE and ev.value == 0
                 elif ev.type == e.EV_KEY:
                     n = e.BTN.get(ev.code, ev.code)
-                    print(f'+{time.time() - t0:7.3f} {n[0] if isinstance(n, (list, tuple)) else n} {"down" if ev.value else "up"}')
+                    names = '/'.join(n) if isinstance(n, (list, tuple)) else str(n)
+                    print(f'+{time.time() - t0:7.3f} 0x{ev.code:03x} {names} {"down" if ev.value else "up"}')
                 elif ev.type == e.EV_ABS:
                     # print only big moves to keep the output readable
                     if abs(ev.value - last_abs.get(ev.code, 0)) > 4000 or ev.code in (e.ABS_HAT0X, e.ABS_HAT0Y):

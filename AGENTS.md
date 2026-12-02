@@ -50,6 +50,7 @@ Breaking these can leave the author without a working keyboard.
 - Controllers hidden by the root helper are restored on every exit path, including a crash of the service or the helper (ADR 0001).
 - Never write to device firmware or onboard memory (Razer/Logitech) unless the roadmap item explicitly says so, and then only after reading the current value first, with the author present.
 - Simulated input devices (uinput, uhid) and root steps run only in the test VMs, never on the author's desktop: the desktop would receive simulated keys as real input (ADR 0012).
+  - Exception, from ROADMAP M2 step 7: the controller helper's install on the reference machine (its binary and units, as the root step of first run will do). The author runs it from commands the agent gives, with the commands to remove it; the agent never runs root commands there.
 
 ## Privacy
 

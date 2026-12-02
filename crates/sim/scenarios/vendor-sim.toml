@@ -1,0 +1,105 @@
+# M2 step 2: the simulator's vendor protocols and force feedback, before the service speaks them
+# (ADR 0012). The G910's HID++ node and the Naga's Razer and panel nodes are uhid devices with
+# the vendor part of their descriptors, answered by a fake firmware that behaves as
+# spikes/README.md records the real devices; the pad accepts rumble. `ic-sim hid` and
+# `ic-sim rumble` play the service's part.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+pad = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+create = "pad"
+[[steps]]
+wait-ms = 1500
+
+# Only hid-generic binds (the bus is virtual, so no vendor driver claims the ids), and the
+# vendor descriptors make no evdev node.
+[[steps]]
+exec = ["sh", "-c", "for h in /sys/class/hidraw/*; do u=$h/device/uevent; grep -q '^HID_PHYS=ic-sim/' $u && echo \"$(grep ^HID_PHYS= $u) $(basename $(readlink $h/device/driver))\"; done; ls -d /sys/devices/virtual/misc/uhid/*/input 2>/dev/null; echo end"]
+expect = ["HID_PHYS=ic-sim/1-3/input1 hid-generic", "HID_PHYS=ic-sim/1-5/input0 hid-generic", "HID_PHYS=ic-sim/1-5/input1 hid-generic", "end"]
+expect-absent = ["/input\n", "razer", "hidpp"]
+
+# G910: feature lookup; G1 sends F1 in hardware mode.
+[[steps]]
+exec = ["ic-sim", "hid", "ic-sim/1-3/input1", "write", "11ff000e80100000000000000000000000000000"]
+expect = ["report 11 ff 00 0e 08"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch ic-sim/1-3/input0 --for-ms 1500 > ../watch.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/hid/G1"
+[[steps]]
+exec = ["cat", "../watch.log"]
+expect = ["ic-sim/1-3/input0 KEY_F1 1", "ic-sim/1-3/input0 KEY_F1 0"]
+within-ms = 3000
+# Unlocked: G1 is a HID++ report, with the state reports after the reply.
+[[steps]]
+exec = ["ic-sim", "hid", "ic-sim/1-3/input1", "write", "11ff082e01000000000000000000000000000000"]
+expect = ["report 11 ff 08 2e 01", "report 11 ff 08 00 00 00", "report 11 ff 09 00 00", "report 11 ff 0a 00 00"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim hid ic-sim/1-3/input1 read --read-ms 1500 > ../hidpp.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/hid/G1"
+[[steps]]
+exec = ["cat", "../hidpp.log"]
+expect = ["report 11 ff 08 00 01 00", "report 11 ff 08 00 00 00"]
+within-ms = 3000
+[[steps]]
+state = "g910"
+expect = ["g910: software mode", "g910: G-keys unlocked"]
+
+# Naga: DPI read and written volatile; the stored value doesn't change.
+[[steps]]
+exec = ["ic-sim", "hid", "ic-sim/1-5/input0", "feature", "00003f00000007048500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008600"]
+expect = ["feature 00 02 3f 00 00 00 07 04 85 00 03 20 03 20"]
+[[steps]]
+exec = ["ic-sim", "hid", "ic-sim/1-5/input0", "feature", "00003f00000007040500070807080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000600"]
+expect = ["feature 00 02 3f"]
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 1800x1800, stored 800x800"]
+expect-absent = ["STORED"]
+# Panel swap reports on interface 1.
+[[steps]]
+exec = ["sh", "-c", "ic-sim hid ic-sim/1-5/input1 read --read-ms 1500 > ../panel.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+emit = "naga/hid/panel"
+value = 2
+[[steps]]
+exec = ["cat", "../panel.log"]
+expect = ["report 05 0e 02"]
+within-ms = 3000
+# Another transaction id: no answer (the kernel gives up after 5 s), and no more answers.
+[[steps]]
+exec = ["ic-sim", "hid", "ic-sim/1-5/input0", "feature", "0000ff00000007048500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008600"]
+expect = ["set feature"]
+exit-code = 1
+[[steps]]
+state = "naga"
+expect = ["not answering", "transaction id 0xff"]
+
+# The pad: rumble uploaded, played and erased, each request answered at once.
+[[steps]]
+exec = ["ic-sim", "rumble", "ic-sim/1-7/node0", "--ms", "100"]
+expect = ["played and erased"]
+[[steps]]
+state = "pad"
+expect = ["upload id 0 FF_RUMBLE strong 0xc000 weak 0x4000 length 100 ms", "play id 0 count 1", "erase id 0"]
+within-ms = 1000
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

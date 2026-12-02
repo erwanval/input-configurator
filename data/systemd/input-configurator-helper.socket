@@ -1,0 +1,13 @@
+# The controller helper's socket (SPEC §6.3 Controller helper; ADR 0001, 0021). Anyone may
+# connect: the helper checks who asks for what. Installed in /etc/systemd/system/ by the root
+# step (ROADMAP M5) or the test VM runner, and enabled.
+[Unit]
+Description=Input Configurator controller helper socket
+
+[Socket]
+ListenStream=/run/input-configurator-helper.sock
+SocketMode=0666
+Accept=no
+
+[Install]
+WantedBy=sockets.target

@@ -3,7 +3,7 @@
 //! engine and the readers run on their own threads.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_executor::LocalExecutor;
 use async_io::{Async, Timer};
@@ -21,7 +21,7 @@ use async_signal::{Signal, Signals};
 use futures_lite::{AsyncReadExt, AsyncWriteExt, StreamExt, future};
 use ic_core::engine::{DeviceId, Engine, Input, NodeId, PauseReason, Stream};
 use ic_core::resolve;
-use ic_core::resolve::{DeviceInfo, NodeInfo};
+use ic_core::resolve::{DeviceInfo, NodeInfo, variant_keys, vendor_code, vendor_codes};
 use ic_core::session::{Request as SessionRequest, Session};
 use ic_ipc::{
     ClientMessage, Decoder, DeviceStatus, ErrorCode, ErrorReply, Event, HELLO_MAX, Hello, Reply,
@@ -37,17 +37,28 @@ use ic_model::state::{Loaded, State};
 
 use crate::config_files::Store;
 use crate::desktop::{Logind, Note, Notifier};
-use crate::devices::NodeKind;
+use crate::devices::{NodeKind, RawNode};
 use crate::engine_thread::{self, Command, Report};
+use crate::helper;
 use crate::latency::Latency;
 use crate::notify::notify;
+use crate::own_dpi::OwnDpi;
 use crate::registry::{Key, Registry};
 use crate::safety::{Clock, Heartbeat, Safety};
-use crate::{config_files, guard, nodes, paths, reader};
-use ic_definitions::{VirtualDevice, shipped_for};
+use crate::{
+    awake, config_files, device_thread, evdev, guard, nodes, paths, razer_thread, reader, slots,
+};
+use ic_definitions::{
+    Capability, Definition, Kind, VirtualDevice, shipped_for, shipped_virtual_pad,
+};
+use ic_helper_proto::PadType;
 use rustix::fs::inotify;
 
 const KEY_MAX: u16 = 0x2ff;
+/// The device module of keyboards with G-keys over HID++ (the G910's definition).
+const G_KEYS_MODULE: &str = "logitech-g-keys";
+/// The device module of the Naga Trinity: panel swaps (and DPI, ROADMAP M2 step 4b).
+const NAGA_MODULE: &str = "razer-naga-trinity";
 const REL_MAX: u16 = 0x0f;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -59,6 +70,8 @@ const INACTIVE_GRACE: Duration = Duration::from_secs(1);
 const SLEEP_WATCHDOG: Duration = Duration::from_secs(24 * 3600);
 /// How long a request waits for the engine before answering with an error.
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often the service tries to reach a missing controller helper while a pad needs it.
+const HELPER_RETRY: Duration = Duration::from_secs(2);
 
 /// Runs the service until SIGTERM or SIGINT.
 pub fn run() -> ExitCode {
@@ -83,12 +96,32 @@ struct Service {
     temporary: RefCell<BTreeMap<SlotRef, PresetTarget>>,
     reports: async_channel::Receiver<Report>,
     reader: reader::Handle,
+    /// The device thread: vendor hidraw files (ADR 0016), and what it reports.
+    hid: device_thread::Handle,
+    hid_reports: async_channel::Receiver<device_thread::Report>,
+    /// `inputplumber.service` is active (checked at start).
+    inputplumber: Cell<bool>,
+    /// The controller helper: the connection and what it hid for this service (`helper.rs`).
+    helper: RefCell<helper::Link>,
+    /// Wakes [`helper_loop`]: a new connection to watch, or one dropped.
+    helper_kick: async_channel::Sender<()>,
+    helper_kicked: async_channel::Receiver<()>,
+    /// The Naga panel nodes: their device and slot.
+    panels: RefCell<BTreeMap<NodeId, (DeviceId, SlotRef)>>,
+    /// The Razer worker (DPI), each mouse's own DPI across restarts, and the key of each mouse
+    /// in that file.
+    razer: razer_thread::Handle,
+    own_dpi: RefCell<OwnDpi>,
+    dpi_keys: RefCell<BTreeMap<DeviceId, String>>,
     state: Arc<Mutex<State>>,
     state_file: PathBuf,
     paused: Cell<Option<PauseReason>>,
     registry: RefCell<Registry>,
     /// Each connected device's id for the reader and the engine.
     ids: RefCell<BTreeMap<Key, DeviceId>>,
+    /// Each controller's open joystick node, for Identify: a hidden pad's node can't be opened
+    /// again (`SPEC.md` §5.2 Ghost controller).
+    joysticks: RefCell<BTreeMap<DeviceId, Arc<fs::File>>>,
     /// Each open node's device and what the engine thread last reported about it.
     nodes: RefCell<BTreeMap<NodeId, (DeviceId, NodeState)>>,
     /// The configuration files and what the session was last given from them.
@@ -100,6 +133,10 @@ struct Service {
     /// The user's session is active (`SPEC.md` §5.2 Profiles and state): devices are opened
     /// only then.
     session_active: Cell<bool>,
+    /// Between logind's `PrepareForSleep(true)` and `(false)`.
+    sleeping: Cell<bool>,
+    /// When the last `PrepareForSleep(false)` arrived.
+    woke_at: Cell<Option<Instant>>,
     /// Notifications to show, in order (`notify_loop`).
     notes: async_channel::Sender<(Note, String, String)>,
     notes_rx: async_channel::Receiver<(Note, String, String)>,
@@ -192,6 +229,12 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
     let (stream_tx, stream_rx) = async_channel::bounded(1024);
     let overflow = Arc::new(AtomicBool::new(false));
     let latency = Arc::new(Mutex::new(Latency::default()));
+    let (dev_tx, dev_rx) = async_channel::bounded(64);
+    let razer = razer_thread::spawn(dev_tx.clone())
+        .map_err(|e| format!("can't start the Razer worker: {e}"))?;
+    let hid = device_thread::spawn(ev_tx.clone(), dev_tx)
+        .map_err(|e| format!("can't start the device thread: {e}"))?;
+    let own_dpi = OwnDpi::load(&runtime.join("dpi.toml"), &session);
     let reader = reader::spawn(reader::Setup {
         events: ev_tx,
         emergency: em_tx,
@@ -209,6 +252,10 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
             variants,
         ),
         reader.clone(),
+        engine_thread::Vendor {
+            hid: hid.clone(),
+            razer: razer.clone(),
+        },
         engine_thread::Channels {
             emergency: em_rx,
             events: ev_rx,
@@ -226,6 +273,7 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
 
     let registry = Registry::start(&session)?;
     let (notes_tx, notes_rx) = async_channel::unbounded();
+    let (kick_tx, kick_rx) = async_channel::bounded(1);
     let socket = runtime.join(ic_ipc::SOCKET);
     let listener = bind(&socket)?;
     let svc = Rc::new(Service {
@@ -236,15 +284,28 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
         temporary: RefCell::new(BTreeMap::new()),
         reports: rep_rx,
         reader,
+        hid,
+        hid_reports: dev_rx,
+        inputplumber: Cell::new(false),
+        helper: RefCell::default(),
+        helper_kick: kick_tx,
+        helper_kicked: kick_rx,
+        panels: RefCell::new(BTreeMap::new()),
+        razer,
+        own_dpi: RefCell::new(own_dpi),
+        dpi_keys: RefCell::new(BTreeMap::new()),
         state,
         state_file,
         paused: Cell::new(paused),
         registry: RefCell::new(registry),
         ids: RefCell::new(BTreeMap::new()),
+        joysticks: RefCell::new(BTreeMap::new()),
         nodes: RefCell::new(BTreeMap::new()),
         store: store.map(RefCell::new),
         logind,
         session_active: Cell::new(true),
+        sleeping: Cell::new(false),
+        woke_at: Cell::new(None),
         notes: notes_tx,
         notes_rx,
         config: RefCell::new(config),
@@ -426,6 +487,9 @@ fn serve(svc: Rc<Service>, listener: Async<UnixListener>) -> Result<(), String> 
     let ex = LocalExecutor::new();
     async_io::block_on(ex.run(async {
         ex.spawn(report_loop(svc.clone())).detach();
+        ex.spawn(device_report_loop(svc.clone())).detach();
+        ex.spawn(inputplumber_check(svc.clone())).detach();
+        ex.spawn(helper_loop(svc.clone())).detach();
         ex.spawn(hotplug_loop(svc.clone())).detach();
         ex.spawn(watchdog_loop(svc.clone())).detach();
         ex.spawn(config_loop(svc.clone())).detach();
@@ -473,7 +537,7 @@ impl Service {
             })
             .map_err(|_| "the engine isn't answering".to_string())?;
         let finished = future::or(async { wait.recv().await.is_ok() }, async {
-            Timer::after(ENGINE_TIMEOUT).await;
+            awake::after(ENGINE_TIMEOUT).await;
             false
         })
         .await;
@@ -549,6 +613,32 @@ impl Service {
                     tracing::error!("couldn't save the active profile: {e}");
                 }
             }
+            Report::Virtualised { types, devices } => {
+                {
+                    let mut link = self.helper.borrow_mut();
+                    link.types = types;
+                    link.devices = devices;
+                }
+                self.sync_helper();
+            }
+            Report::PadsHeld(slots) => {
+                self.registry
+                    .borrow_mut()
+                    .hold_slots(slots.into_iter().map(|s| (s.type_id, s.slot)).collect());
+            }
+            Report::DpiChanged { slot, dpi, stage } => {
+                tracing::info!("{}: DPI {dpi}, stage {stage}", self.slot_name(&slot));
+                if self.config.borrow().settings.notify_dpi_change {
+                    self.note(
+                        Note::Dpi,
+                        format!("DPI {dpi}, stage {stage}"),
+                        String::new(),
+                    );
+                }
+            }
+            Report::VariantSelected { slot, variant } => {
+                self.panel_in_use(&slot, &variant, "a key only that panel has", false);
+            }
             Report::PresetSwitched { slot, preset } => {
                 self.temporary
                     .borrow_mut()
@@ -587,29 +677,118 @@ impl Service {
             let id = self.next_id.get();
             self.next_id.set(id + 1);
             self.ids.borrow_mut().insert(key.clone(), id);
+            let definition = c
+                .device
+                .shipped
+                .then(|| shipped_for(c.device.bus, c.device.vid, c.device.pid))
+                .flatten()
+                .map(|d| Arc::new(d.clone()));
+            // A controller's virtual device is its virtual pad (its identity from data, Xbox
+            // 360 by default); its keyboard and mouse outputs go to a companion (`SPEC.md`
+            // §5.2 Controllers, Virtual devices).
+            let controller = c.device.kind == Kind::Controller;
+            let pad = controller
+                .then(|| {
+                    let id = definition
+                        .as_ref()
+                        .and_then(|d| d.virtual_pad.clone())
+                        .unwrap_or_else(|| "xbox360".to_owned());
+                    shipped_virtual_pad(&id)
+                })
+                .flatten();
+            let identity = if controller {
+                VirtualDevice::companion
+            } else {
+                VirtualDevice::for_device
+            };
             let _ = self.engine.try_send(Command::Device {
                 id,
-                identity: VirtualDevice::for_device(
+                identity: identity(
                     &c.device.name,
                     &c.device.type_id,
                     c.slot,
                     c.device.vid,
                     c.device.pid,
                 ),
+                pad,
             });
             let mut opened = 0;
             let mut infos = Vec::new();
             // Keyboard nodes for the emergency stop, and every node with a role, which the
             // session may grab. Nothing is grabbed here.
             for node in &c.device.nodes {
+                if node.raw.kind == NodeKind::Hidraw {
+                    if let (Some(def), Some(role)) = (&definition, &node.role)
+                        && def.module.as_deref() == Some(NAGA_MODULE)
+                        && role == "dpi"
+                    {
+                        match (open_hidraw(&node.raw.devnode), slots::device_key(&c.device)) {
+                            (Ok(file), Some(key)) => {
+                                self.dpi_keys.borrow_mut().insert(id, key);
+                                self.razer
+                                    .send(razer_thread::Command::Add { device: id, file });
+                            }
+                            (Err(e), _) => tracing::warn!("{}: {e}", node.raw.devnode),
+                            (_, None) => {
+                                tracing::warn!("{}: no serial or port path", c.device.name)
+                            }
+                        }
+                    } else if let (Some(def), Some(role)) = (&definition, &node.role)
+                        && def.module.as_deref() == Some(NAGA_MODULE)
+                        && role == "panel"
+                    {
+                        let node_id = self.next_id.get();
+                        self.next_id.set(node_id + 1);
+                        match open_hidraw(&node.raw.devnode) {
+                            Ok(file) => {
+                                let slot = SlotRef::new(c.device.type_id.clone(), c.slot);
+                                self.panels.borrow_mut().insert(node_id, (id, slot));
+                                self.hid.send(device_thread::Command::AddPanel {
+                                    node: node_id,
+                                    file,
+                                });
+                            }
+                            Err(e) => tracing::warn!("{}: {e}", node.raw.devnode),
+                        }
+                    } else if let (Some(def), Some(role)) = (&definition, &node.role)
+                        && def.module.as_deref() == Some(G_KEYS_MODULE)
+                        && role == "hidpp"
+                    {
+                        let node_id = self.next_id.get();
+                        self.next_id.set(node_id + 1);
+                        match self.add_g_keys(node_id, id, &node.raw.devnode, def, role) {
+                            Ok(info) => {
+                                self.nodes
+                                    .borrow_mut()
+                                    .insert(node_id, (id, NodeState::Open));
+                                infos.push(info);
+                            }
+                            Err(e) => tracing::warn!("{}: {e}", node.raw.devnode),
+                        }
+                    }
+                    continue;
+                }
                 let keyboard = nodes::is_keyboard(&node.raw);
                 if node.raw.kind != NodeKind::Event || (!keyboard && node.role.is_none()) {
                     continue;
                 }
                 let node_id = self.next_id.get();
                 self.next_id.set(node_id + 1);
-                match nodes::attach(&node.raw, node_id, id, &self.reader, &self.engine) {
-                    Ok(()) => {
+                let joystick = controller && node.raw.capabilities.contains(&Capability::Joystick);
+                let hidden = joystick.then(|| self.helper_open(&node.raw)).flatten();
+                match nodes::attach(&node.raw, hidden, node_id, id, &self.reader, &self.engine) {
+                    Ok(file) => {
+                        if joystick {
+                            self.joysticks.borrow_mut().insert(id, file.clone());
+                        }
+                        // Keys that show which panel is attached, grabbed or not.
+                        if let (Some(def), Some(role)) = (&definition, &node.role) {
+                            let codes = variant_keys(def, role);
+                            if !codes.is_empty() {
+                                self.reader
+                                    .send(reader::Command::Notice { id: node_id, codes });
+                            }
+                        }
                         opened += usize::from(keyboard);
                         self.nodes
                             .borrow_mut()
@@ -617,6 +796,8 @@ impl Service {
                         infos.push(NodeInfo {
                             id: node_id,
                             role: node.role.clone(),
+                            vendor: false,
+                            axes: axis_ranges(&node.raw, &file),
                             keys: (0..=KEY_MAX).filter(|c| node.raw.keys.has(*c)).collect(),
                             rel: (0..=REL_MAX).filter(|c| node.raw.rel.has(*c)).collect(),
                         });
@@ -631,12 +812,6 @@ impl Service {
                     c.slot
                 );
             }
-            let definition = c
-                .device
-                .shipped
-                .then(|| shipped_for(c.device.bus, c.device.vid, c.device.pid))
-                .flatten()
-                .map(|d| Arc::new(d.clone()));
             let _ = self
                 .engine
                 .try_send(Command::request(SessionRequest::AddDevice {
@@ -650,15 +825,277 @@ impl Service {
         }
     }
 
+    /// Opens a G910's HID++ node for the device thread, which puts the keyboard back in
+    /// hardware mode at once (`SPEC.md` §5.2 Device state after an abnormal exit).
+    fn add_g_keys(
+        &self,
+        node_id: NodeId,
+        device: DeviceId,
+        devnode: &str,
+        def: &Definition,
+        role: &str,
+    ) -> std::io::Result<NodeInfo> {
+        let file = open_hidraw(devnode)?;
+        let codes: Vec<(String, u16)> = def
+            .inputs
+            .iter()
+            .filter_map(|i| {
+                let (r, name) = i.id.split_once('/')?;
+                (r == role).then(|| Some((name.to_owned(), vendor_code(def, role, name)?)))?
+            })
+            .collect();
+        let _ = self.engine.try_send(Command::VendorNode {
+            id: node_id,
+            device,
+        });
+        self.hid.send(device_thread::Command::AddGKeys {
+            node: node_id,
+            file,
+            codes,
+        });
+        Ok(NodeInfo {
+            id: node_id,
+            role: Some(role.to_owned()),
+            vendor: true,
+            keys: vendor_codes(def, role),
+            rel: BTreeSet::new(),
+            axes: BTreeMap::new(),
+        })
+    }
+
+    /// *Identify*: two 300 ms rumble pulses on the slot's pad (`SPEC.md` §5.2 Controllers),
+    /// on a thread of its own, through a second file on its joystick node.
+    fn identify(&self, slot: &str) -> Result<(), String> {
+        let slot =
+            SlotRef::parse(slot).ok_or_else(|| format!("`{slot}` isn't <type-id>/<slot>"))?;
+        let registry = self.registry.borrow();
+        let (key, c) = registry
+            .connected()
+            .into_iter()
+            .find(|(_, c)| c.device.type_id == slot.type_id && c.slot == slot.slot)
+            .ok_or_else(|| format!("no controller connected in slot {slot}"))?;
+        // The node the service holds open (a hidden pad's can't be opened again), else its own.
+        let open = self
+            .ids
+            .borrow()
+            .get(key)
+            .and_then(|id| self.joysticks.borrow().get(id).cloned());
+        let file = match open {
+            Some(f) => f,
+            None => {
+                let devnode = c
+                    .device
+                    .nodes
+                    .iter()
+                    .find(|n| n.raw.capabilities.contains(&Capability::Joystick))
+                    .map(|n| n.raw.devnode.clone())
+                    .ok_or_else(|| format!("no controller connected in slot {slot}"))?;
+                Arc::new(evdev::open(Path::new(&devnode)).map_err(|e| format!("{devnode}: {e}"))?)
+            }
+        };
+        std::thread::spawn(move || {
+            if let Err(e) = evdev::rumble_twice(&file) {
+                tracing::warn!("identify: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    /// The Naga's panel in use changed: a swap report (`from_report`) or a key only one panel
+    /// has (the session already applied it). Saved per slot in the state file (`SPEC.md` §5.2
+    /// Naga side panels).
+    fn panel_in_use(&self, slot: &SlotRef, variant: &str, why: &str, from_report: bool) {
+        let text = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = s.slots.entry(slot.to_string()).or_default();
+            if entry.variant.as_deref() == Some(variant) {
+                return;
+            }
+            entry.variant = Some(variant.to_owned());
+            s.to_toml()
+        };
+        if from_report {
+            let _ = self
+                .engine
+                .try_send(Command::request(SessionRequest::SetVariant {
+                    slot: slot.clone(),
+                    variant: variant.to_owned(),
+                }));
+        }
+        let name = shipped_for_type(&slot.type_id)
+            .and_then(|d| d.variants.get(variant).map(|v| v.name.clone()))
+            .unwrap_or_else(|| variant.to_owned());
+        tracing::info!("{}: {name} in use ({why})", self.slot_name(slot));
+        if let Err(e) = paths::write_atomic(&self.state_file, &text) {
+            tracing::error!("couldn't save the panel in use: {e}");
+        }
+        self.broadcast();
+    }
+
     /// Closes the nodes of devices that went away, and tells the engine.
     fn close_devices(&self, keys: &[Key]) {
         for key in keys {
             if let Some(id) = self.ids.borrow_mut().remove(key) {
+                let gone: Vec<NodeId> = self
+                    .panels
+                    .borrow()
+                    .iter()
+                    .filter(|(_, (d, _))| *d == id)
+                    .map(|(n, _)| *n)
+                    .collect();
+                for n in gone {
+                    self.panels.borrow_mut().remove(&n);
+                    self.hid.send(device_thread::Command::Remove(n));
+                }
+                if self.dpi_keys.borrow_mut().remove(&id).is_some() {
+                    self.razer.send(razer_thread::Command::Remove(id));
+                }
                 self.nodes.borrow_mut().retain(|_, (d, _)| *d != id);
+                self.joysticks.borrow_mut().remove(&id);
                 self.reader.send(reader::Command::RemoveDevice(id));
                 let _ = self.engine.try_send(Command::input(Input::DeviceGone(id)));
             }
         }
+    }
+
+    /// Hides the types that have virtual pads and restores those whose last virtual pad went
+    /// (`SPEC.md` §5.2 Ghost controller). Connects to the controller helper first when needed.
+    fn sync_helper(&self) {
+        // Each pad driving a virtual pad: its type as its node reports it, its input device, and
+        // its device type.
+        let pads: Vec<(PadType, String, String)> = {
+            let link = self.helper.borrow();
+            if link.devices.is_empty() && link.hidden.is_empty() {
+                return;
+            }
+            let registry = self.registry.borrow();
+            self.ids
+                .borrow()
+                .iter()
+                .filter(|(_, d)| link.devices.contains(d))
+                .filter_map(|(key, _)| registry.get(key))
+                .filter_map(|c| {
+                    let raw = &c
+                        .device
+                        .nodes
+                        .iter()
+                        .find(|n| {
+                            n.raw.kind == NodeKind::Event
+                                && n.raw.capabilities.contains(&Capability::Joystick)
+                        })?
+                        .raw;
+                    let ty = PadType {
+                        vid: raw.vid,
+                        pid: raw.pid,
+                    };
+                    Some((ty, input_path(raw)?, c.device.type_id.clone()))
+                })
+                .collect()
+        };
+        let mut link = self.helper.borrow_mut();
+        if link.client.is_none() {
+            match helper::Client::connect() {
+                Ok(c) => {
+                    tracing::info!("controller helper connected (build {})", c.build);
+                    link.client = Some(c);
+                    link.missing = None;
+                }
+                Err(e) => {
+                    if link.missing.as_ref() != Some(&e) {
+                        tracing::warn!("{e}: games see the real controllers");
+                    }
+                    link.missing = Some(e);
+                }
+            }
+            let _ = self.helper_kick.try_send(());
+        }
+        let mut lost = None;
+        for (ty, input, type_id) in pads {
+            if link.hidden.contains_key(&ty) {
+                continue;
+            }
+            let Some(client) = link.client.as_mut() else {
+                break;
+            };
+            match client.hide(&input) {
+                Ok(t) => {
+                    tracing::info!("{type_id} ({t}): hidden from other programs");
+                    link.hidden.insert(t, type_id);
+                }
+                Err(helper::Error::Refused(e)) => {
+                    tracing::warn!("{type_id}: the helper didn't hide it: {e}")
+                }
+                Err(helper::Error::Lost(e)) => {
+                    lost = Some(e);
+                    break;
+                }
+            }
+        }
+        let gone: Vec<(PadType, String)> = link
+            .hidden
+            .iter()
+            .filter(|(_, type_id)| !link.types.contains(*type_id))
+            .map(|(t, type_id)| (*t, type_id.clone()))
+            .collect();
+        for (t, type_id) in gone {
+            let Some(client) = link.client.as_mut().filter(|_| lost.is_none()) else {
+                break;
+            };
+            match client.restore(t) {
+                Ok(()) => tracing::info!("{type_id} ({t}): shown to other programs again"),
+                // Already restored by the helper (the session was inactive for a while).
+                Err(helper::Error::Refused(e)) => tracing::info!("{type_id}: {e}"),
+                Err(helper::Error::Lost(e)) => {
+                    lost = Some(e);
+                    break;
+                }
+            }
+            link.hidden.remove(&t);
+        }
+        drop(link);
+        if let Some(e) = lost {
+            self.helper_lost(e);
+        }
+        self.broadcast();
+    }
+
+    /// A pad of a type the helper hid for this service connected: it's hidden from the start, so
+    /// its node comes from the helper.
+    fn helper_open(&self, raw: &RawNode) -> Option<fs::File> {
+        let ty = PadType {
+            vid: raw.vid,
+            pid: raw.pid,
+        };
+        let mut link = self.helper.borrow_mut();
+        if !link.hidden.contains_key(&ty) {
+            return None;
+        }
+        let input = input_path(raw)?;
+        let result = link.client.as_mut()?.open(&input);
+        drop(link);
+        match result {
+            Ok(fd) => {
+                tracing::info!("{}: hidden, opened through the helper", raw.devnode);
+                Some(fs::File::from(fd))
+            }
+            Err(helper::Error::Refused(e)) => {
+                tracing::warn!("{}: the helper didn't open it: {e}", raw.devnode);
+                None
+            }
+            Err(helper::Error::Lost(e)) => {
+                self.helper_lost(e);
+                None
+            }
+        }
+    }
+
+    /// The connection to the helper broke: the helper restores what it hid when a connection
+    /// closes, so nothing is hidden any more.
+    fn helper_lost(&self, why: String) {
+        tracing::warn!("{why}: games see the real controllers until it's back");
+        self.helper.borrow_mut().drop_client(why);
+        let _ = self.helper_kick.try_send(());
+        self.broadcast();
     }
 
     /// *Reset* of a broken configuration file (`SPEC.md` §5.2 Emergency stop and failures).
@@ -895,6 +1332,15 @@ impl Service {
         }
     }
 
+    /// Whether a suspend is under way or ended less than 1 s ago.
+    fn suspend_in_progress(&self) -> bool {
+        self.sleeping.get()
+            || self
+                .woke_at
+                .get()
+                .is_some_and(|t| t.elapsed() < INACTIVE_GRACE)
+    }
+
     /// The session became inactive (another user, a text console): a full release, every node
     /// closed so the other user's keys are never read; reopened when it's active again
     /// (`SPEC.md` §5.2 Profiles and state).
@@ -988,6 +1434,12 @@ impl Service {
                 .as_ref()
                 .map(|s| s.borrow().problems())
                 .unwrap_or_default(),
+            inputplumber: self.inputplumber.get(),
+            helper_missing: {
+                let link = self.helper.borrow();
+                let needed = !link.devices.is_empty() && link.client.is_none();
+                link.missing.clone().filter(|_| needed)
+            },
             devices,
         }
     }
@@ -1012,6 +1464,7 @@ impl Service {
                 Request::Reset { path } => self.reset(&path),
                 Request::SelectProfile { profile } => self.select_profile(&profile).await,
                 Request::SetPreset { slot, preset } => self.set_preset(&slot, &preset).await,
+                Request::Identify { slot } => self.identify(&slot),
                 Request::Subscribe { inputs, outputs } => {
                     self.set_streams(inputs, outputs).await;
                     Ok(())
@@ -1031,10 +1484,117 @@ impl Service {
         if let Err(e) = self.engine_do(Input::Exit).await {
             tracing::error!("full release on exit: {e}");
         }
+        // The mice's own DPI, queued by the release (`--restore-devices` writes it again).
+        self.razer.flush(Duration::from_millis(500));
         let _ = fs::remove_file(&self.socket);
         // A clean exit: the crash-loop guard doesn't count it.
         let _ = fs::remove_file(&self.marker);
         tracing::info!("stopped");
+    }
+}
+
+/// Watches the controller helper's connection. When the helper closes it (stopped, crashed,
+/// updated), it has shown every pad again: the service hides them again through a new
+/// connection (`SPEC.md` §5.2 Ghost controller). While a pad needs the helper and it's missing,
+/// tries again every [`HELPER_RETRY`].
+async fn helper_loop(svc: Rc<Service>) {
+    loop {
+        let watch = svc
+            .helper
+            .borrow()
+            .client
+            .as_ref()
+            .and_then(|c| c.watch_fd().ok())
+            .and_then(|fd| Async::new_nonblocking(fd).ok());
+        let kicked = async {
+            let _ = svc.helper_kicked.recv().await;
+        };
+        if let Some(w) = watch {
+            future::or(
+                async {
+                    let _ = w.readable().await;
+                },
+                kicked,
+            )
+            .await;
+            drop(w);
+            let closed = svc
+                .helper
+                .borrow()
+                .client
+                .as_ref()
+                .is_some_and(helper::Client::closed);
+            if closed {
+                svc.helper_lost("the controller helper closed the connection".into());
+                svc.sync_helper();
+            }
+        } else if svc.helper.borrow().devices.is_empty() {
+            kicked.await;
+        } else {
+            Timer::after(HELPER_RETRY).await;
+            while svc.helper_kicked.try_recv().is_ok() {}
+            svc.sync_helper();
+        }
+    }
+}
+
+/// The input device (`/sys/devices/…/inputN`) an event node belongs to.
+fn input_path(raw: &RawNode) -> Option<String> {
+    raw.ancestors
+        .first()
+        .filter(|a| a.subsystem == "input")
+        .map(|a| a.syspath.clone())
+}
+
+/// InputPlumber may already grab controllers: the service says so and never fights for the
+/// device (`SPEC.md` §6.3 Coexistence).
+async fn inputplumber_check(svc: Rc<Service>) {
+    if crate::desktop::inputplumber_active().await {
+        tracing::warn!(
+            "InputPlumber is running: it may take controllers; disable it or leave that controller alone"
+        );
+        svc.inputplumber.set(true);
+        svc.broadcast();
+    }
+}
+
+/// Applies the device thread's reports.
+async fn device_report_loop(svc: Rc<Service>) {
+    while let Ok(r) = svc.hid_reports.recv().await {
+        match r {
+            device_thread::Report::Panel { node, panel } => {
+                let Some((_, slot)) = svc.panels.borrow().get(&node).cloned() else {
+                    continue;
+                };
+                // 1 two-button, 2 seven-button, 3 twelve-button (`spikes/README.md`).
+                let variant = match panel {
+                    1 => "side2",
+                    2 => "side7",
+                    3 => "side12",
+                    _ => continue,
+                };
+                svc.panel_in_use(&slot, variant, "swap report", true);
+            }
+            device_thread::Report::Dpi { device, current } => {
+                let Some(key) = svc.dpi_keys.borrow().get(&device).cloned() else {
+                    continue;
+                };
+                // Kept across a restart in the session: the mouse may still be on the app's
+                // DPI (`SPEC.md` §5.2 Emergency stop and failures).
+                let kept = svc.own_dpi.borrow().get(&key);
+                let Some(own) = kept.or(current) else {
+                    continue;
+                };
+                svc.own_dpi.borrow_mut().set(&key, own);
+                let _ = svc
+                    .engine
+                    .try_send(Command::request(SessionRequest::DpiOwn {
+                        device,
+                        own,
+                        current: current.unwrap_or(own),
+                    }));
+            }
+        }
     }
 }
 
@@ -1212,16 +1772,20 @@ async fn session_loop(svc: Rc<Service>) {
         let Ok(mut active) = change.get().await else {
             continue;
         };
-        // A session can be inactive for a moment around suspend (the kernel switches the
-        // virtual terminal): only an inactive period of 1 s or more counts, so a resume doesn't
-        // cost a full release.
+        // A session can be inactive for a moment around suspend: the kernel switches the virtual
+        // terminal, and NVIDIA's sleep scripts switch to their own for 1.5 s before the freeze
+        // and 1.3 s after it on the reference machine (spikes/README.md). Only an inactive
+        // period of 1 s or more counts, not counting time frozen for suspend, and none while a
+        // suspend is in progress or less than 1 s after it, so a resume doesn't cost a full
+        // release (suspend isn't one, SPEC.md §5.2 Profiles and state).
         while !active {
             let next = future::or(async { Some(changes.next().await) }, async {
-                Timer::after(INACTIVE_GRACE).await;
+                awake::after(INACTIVE_GRACE).await;
                 None
             })
             .await;
             match next {
+                None if svc.suspend_in_progress() => continue,
                 None => break,
                 Some(None) => return,
                 Some(Some(c)) => active = c.get().await.unwrap_or(active),
@@ -1256,6 +1820,7 @@ async fn sleep_loop(svc: Rc<Service>) {
             continue;
         };
         if going {
+            svc.sleeping.set(true);
             tracing::info!("suspending: releasing everything held");
             if let Err(e) = svc.engine_do(Input::Suspend).await {
                 tracing::error!("release before suspend: {e}");
@@ -1266,6 +1831,11 @@ async fn sleep_loop(svc: Rc<Service>) {
             drop(lock.take());
         } else {
             tracing::info!("resumed");
+            // The G910 may have lost power: its G-key mode again; the mice their DPI.
+            svc.hid.send(device_thread::Command::Reapply);
+            let _ = svc.engine.try_send(Command::request(SessionRequest::Woke));
+            svc.sleeping.set(false);
+            svc.woke_at.set(Some(Instant::now()));
             notify(&format!("WATCHDOG_USEC={}", WATCHDOG.as_micros()));
             lock = logind.inhibit_sleep().await.ok();
         }
@@ -1276,9 +1846,15 @@ async fn sleep_loop(svc: Rc<Service>) {
 /// up in the last 2 s (`SPEC.md` §5.2 Emergency stop and failures, ADR 0016).
 async fn watchdog_loop(svc: Rc<Service>) {
     let limit = Duration::from_secs(2);
+    let tick = Duration::from_secs(1);
     let mut stalled = false;
     loop {
-        Timer::after(Duration::from_secs(1)).await;
+        let start = Instant::now();
+        Timer::after(tick).await;
+        if awake::was_frozen(tick, start.elapsed()) {
+            // Thawed after suspend: the reader and the engine haven't had a chance to run yet.
+            continue;
+        }
         let reader = svc.reader_beat.recent(&svc.clock, limit);
         let engine = svc.engine_beat.recent(&svc.clock, limit);
         if reader && engine {
@@ -1403,4 +1979,28 @@ async fn read_line(stream: &Async<UnixStream>) -> io::Result<String> {
         }
     }
     Err(io::Error::other("hello line too long"))
+}
+
+/// A vendor hidraw node, opened for the device thread.
+fn open_hidraw(devnode: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(devnode)
+}
+
+/// The shipped definition of a type id.
+fn shipped_for_type(type_id: &str) -> Option<&'static Definition> {
+    ic_definitions::shipped().iter().find(|d| d.id == type_id)
+}
+
+/// The ranges of a node's absolute axes (a pad's sticks, triggers and hat), read from its open
+/// file without reading events.
+fn axis_ranges(raw: &crate::devices::RawNode, file: &fs::File) -> BTreeMap<u16, (i32, i32)> {
+    (0..=0x3f)
+        .filter(|c| raw.abs.has(*c))
+        .filter_map(|c| evdev::abs_info(file, c).map(|(_, min, max)| (c, (min, max))))
+        .collect()
 }

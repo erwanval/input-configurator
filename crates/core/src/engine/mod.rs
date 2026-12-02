@@ -20,11 +20,14 @@ use std::time::Duration;
 
 use ic_codes::{Code, EventType, Sign};
 use ic_model::ids::SlotRef;
-pub use ic_model::mapping::{Behaviour, PresetAction, PresetTarget, ProfileAction, WheelDirection};
+pub use ic_model::mapping::{
+    Behaviour, DpiAction, PresetAction, PresetTarget, ProfileAction, WheelDirection,
+};
 pub use ic_model::millis::Millis;
 
 use act::{Act, ActId, Kind};
 use outputs::{NOTCH, Outputs};
+pub use outputs::{PAD_DOWN, PAD_LEFT, PAD_LT, PAD_RIGHT, PAD_RT, PAD_UP};
 use rng::Rng;
 
 /// A physical device, numbered by the service.
@@ -35,6 +38,7 @@ pub type NodeId = u32;
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
+pub const EV_ABS: u16 = 3;
 pub const SYN_REPORT: u16 = 0;
 pub const SYN_DROPPED: u16 = 3;
 pub const REL_HWHEEL: u16 = 0x06;
@@ -110,8 +114,14 @@ pub enum Out {
     Wheel(WheelDirection),
     /// Swallowed: *Disabled*, or an action this build can't perform yet.
     Nothing,
-    /// A profile or device-preset switch, fired on press (`SPEC.md` §5.2 Behaviours).
+    /// A profile or device-preset switch, or a DPI change, fired on press (`SPEC.md` §5.2
+    /// Behaviours).
     Switch(Switch),
+    /// *Hold for DPI stage N*: active while held.
+    DpiHold(u32),
+    /// Pad buttons or directions sent to a virtual pad other than the device's own: Controller
+    /// 1, for a keyboard or mouse (`SPEC.md` §5.2 Controllers).
+    Pad(DeviceId, Vec<u16>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +132,8 @@ pub enum Switch {
         slot: SlotRef,
         action: PresetAction,
     },
+    /// This mouse's DPI: set a stage, next or previous stage (`SPEC.md` §5.1 DPI).
+    Dpi(DpiAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,7 +153,78 @@ pub struct NodePlan {
     /// 120 units per step and adds the hi-res code when passing a step through.
     pub hires_wheel: bool,
     pub hires_hwheel: bool,
+    /// A vendor node (the G910's HID++ interface): the desktop never sees its inputs, so they
+    /// are handled whether or not it's "grabbed", and an input without a binding sends nothing.
+    /// Its grab is a device state (G-keys unlocked), changed at once: the keyboard itself ends
+    /// a key held across the change (`SPEC.md` §5.2 Presses, releases and grabs).
+    pub vendor: bool,
+    /// A real pad driving its virtual pad (`SPEC.md` §5.2 Controllers). Like a vendor node,
+    /// an input without a binding sends nothing: every input the virtual pad has is bound.
+    pub pad: Option<PadPlan>,
 }
+
+/// Whether a pad's bindings send something a virtual pad never sends: keys, mouse buttons, the
+/// wheel.
+fn needs_companion(plan: &NodePlan) -> bool {
+    plan.pad.is_some()
+        && plan.bindings.values().any(|b| match &b.out {
+            Out::Keys(keys) => keys.iter().any(|&k| !is_pad_output(k)),
+            Out::Wheel(_) => true,
+            _ => false,
+        })
+}
+
+/// A gamepad button (`BTN_SOUTH`…`BTN_THUMBR`, `BTN_TRIGGER_HAPPY*`) or a counted pad axis.
+pub fn is_pad_output(code: u16) -> bool {
+    (0x130..=0x13e).contains(&code)
+        || (0x2c0..=0x2e7).contains(&code)
+        || (outputs::PAD_UP..=outputs::PAD_RT).contains(&code)
+}
+
+/// Virtual pads have device ids of their own, from here up (`SPEC.md` §5.2 Controllers): a
+/// virtual pad belongs to a slot, not to the real pad driving it, and outlives it.
+pub const PAD_IDS: DeviceId = 0x4000_0000;
+
+/// How a real pad's node drives its virtual pad.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PadPlan {
+    /// The virtual pad it drives (an id from [`PAD_IDS`] up).
+    pub target: DeviceId,
+    /// Real axis → virtual axis, scaled to its range: sticks and triggers.
+    pub axes: BTreeMap<u16, AxisMap>,
+    /// Trigger axes, by real code: pressed at or above the first value, released below the
+    /// second (its press point minus 5 % of its travel, so it doesn't flicker).
+    pub triggers: BTreeMap<u16, (i32, i32)>,
+    /// Triggers whose analog value passes through: *Default* with *Normal*.
+    pub analog: BTreeSet<u16>,
+    /// The virtual pad's full trigger values, by virtual axis.
+    pub full: BTreeMap<u16, i32>,
+}
+
+/// A real axis on a virtual axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisMap {
+    pub to: u16,
+    pub from: (i32, i32),
+    pub into: (i32, i32),
+}
+
+impl AxisMap {
+    pub fn scale(&self, v: i32) -> i32 {
+        let (a, b) = self.from;
+        let (c, d) = self.into;
+        if b == a {
+            return c;
+        }
+        let v = i64::from(v.clamp(a.min(b), a.max(b)));
+        (i64::from(c)
+            + (v - i64::from(a)) * (i64::from(d) - i64::from(c)) / (i64::from(b) - i64::from(a)))
+            as i32
+    }
+}
+
+pub const ABS_HAT0X: u16 = 0x10;
+pub const ABS_HAT0Y: u16 = 0x11;
 
 impl NodePlan {
     /// Grabbed, every input passed through (`--test-grab`).
@@ -209,12 +292,23 @@ pub enum Input {
     EmergencyStop,
     /// A clean exit: a full release, nothing saved.
     Exit,
+    /// Create this virtual pad now (one with no real pad: Controller 1 for keyboard and mouse
+    /// output, ROADMAP M2 step 5b), unless paused.
+    MakePad(DeviceId),
+    /// Destroy this virtual pad: the active profile no longer needs it and no real pad drives
+    /// it (`SPEC.md` §5.2 Controllers). What it holds is released first.
+    DropPad(DeviceId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
-    /// Create the device's virtual device; ready before any of its nodes is grabbed.
+    /// Create the device's virtual device (a virtual pad for a pad); ready before any of its
+    /// nodes is grabbed.
     CreateVirtual(DeviceId),
+    /// Create a pad's companion keyboard and mouse: one of its inputs sends keys, mouse buttons
+    /// or the wheel, which a virtual pad never sends (`SPEC.md` §5.2 Virtual devices). Destroyed
+    /// with the virtual pad.
+    CreateCompanion(DeviceId),
     /// Grab the node once none of its keys is held (`SPEC.md` §5.2).
     Grab(NodeId),
     Emit {
@@ -251,6 +345,12 @@ pub enum Output {
         id: String,
         by_button: bool,
     },
+    /// A key showed which variant is attached (the Naga's 12-button panel): save it in the
+    /// state file.
+    VariantSelected {
+        slot: SlotRef,
+        variant: String,
+    },
     /// A device's preset changed for the session only, from a button (notify).
     PresetSwitched {
         slot: SlotRef,
@@ -260,6 +360,40 @@ pub enum Output {
     SavePaused(bool),
     /// A full release is complete (what the emergency stop's safety thread waits for).
     Released,
+    /// A virtual pad's real pad changed (`None`: none drives it now). Made by the session; the
+    /// service routes rumble by it and takes the identity of the real pad's type.
+    PadAttached {
+        pad: DeviceId,
+        device: Option<DeviceId>,
+    },
+    /// A *Hold for DPI stage* button pressed or released: the session keeps the holds.
+    DpiHold {
+        device: DeviceId,
+        node: NodeId,
+        code: u16,
+        stage: u32,
+        on: bool,
+    },
+    /// Write this DPI to the mouse (volatile, `SPEC.md` §5.1 DPI). Made by the session.
+    SetDpi {
+        device: DeviceId,
+        dpi: u32,
+    },
+    /// Slots whose virtual pad is kept while their pad is away: no other pad takes them
+    /// (`SPEC.md` §4.2 Slot assignment, rule 1). Made by the session when it changes.
+    PadsHeld(Vec<SlotRef>),
+    /// The device types that have virtual pads, and the pads driving one now: the helper hides
+    /// those types (`SPEC.md` §5.2 Ghost controller). Made by the session when they change.
+    Virtualised {
+        types: BTreeSet<String>,
+        devices: BTreeSet<DeviceId>,
+    },
+    /// A button changed the DPI (*Set*, *Next*, *Previous*; not a hold): notify.
+    DpiChanged {
+        slot: SlotRef,
+        dpi: u32,
+        stage: usize,
+    },
 }
 
 /// One event of the keystroke streams (ADR 0014).
@@ -297,6 +431,10 @@ struct Node {
     failed: bool,
     /// Keys physically down, as the engine saw them.
     pressed: BTreeSet<u16>,
+    /// Pad inputs from axes held now (d-pad directions, triggers past their press point), and
+    /// the last hat value per hat axis.
+    axis_held: BTreeSet<InputKey>,
+    hats: BTreeMap<u16, i32>,
     /// After `SYN_DROPPED`, events are dropped until the next `SYN_REPORT`.
     dropping: bool,
     /// Hi-res units added up per remapped wheel direction.
@@ -313,6 +451,8 @@ impl Node {
             ungrabbing: false,
             failed: false,
             pressed: BTreeSet::new(),
+            axis_held: BTreeSet::new(),
+            hats: BTreeMap::new(),
             dropping: false,
             units: BTreeMap::new(),
             taps: BTreeMap::new(),
@@ -321,6 +461,8 @@ impl Node {
 
     fn forget_input(&mut self) {
         self.pressed.clear();
+        self.axis_held.clear();
+        self.hats.clear();
         self.dropping = false;
         self.units.clear();
         self.taps.clear();
@@ -333,6 +475,8 @@ enum Handler {
     Act(ActId),
     /// A toggle's press: its release does nothing.
     Nothing,
+    /// A DPI hold: its release ends it.
+    DpiHold(u32),
 }
 
 #[derive(Debug)]
@@ -342,6 +486,7 @@ pub struct Engine {
     inactive: bool,
     nodes: BTreeMap<NodeId, Node>,
     virtuals: BTreeSet<DeviceId>,
+    companions: BTreeSet<DeviceId>,
     outputs: Outputs,
     acts: BTreeMap<ActId, Act>,
     next_act: ActId,
@@ -360,6 +505,7 @@ impl Engine {
             inactive: false,
             nodes: BTreeMap::new(),
             virtuals: BTreeSet::new(),
+            companions: BTreeSet::new(),
             outputs: Outputs::default(),
             acts: BTreeMap::new(),
             next_act: 0,
@@ -475,6 +621,19 @@ impl Engine {
                 self.nodes.clear();
                 out.push(Output::Released);
             }
+            Input::MakePad(pad) => {
+                if self.paused.is_none() && !self.inactive && self.virtuals.insert(pad) {
+                    out.push(Output::CreateVirtual(pad));
+                }
+            }
+            Input::DropPad(pad) => {
+                self.cancel(|a| a.device == pad, &mut out);
+                self.outputs.release_all(Some(pad), &mut out);
+                if self.virtuals.remove(&pad) {
+                    self.outputs.forget(pad);
+                    out.push(Output::DestroyVirtual(pad));
+                }
+            }
         }
         self.advance(now, &mut out);
         if !mid_report {
@@ -567,7 +726,11 @@ impl Engine {
         let Some(n) = self.nodes.get_mut(&node_id) else {
             return;
         };
-        if !n.grabbed {
+        if n.plan.vendor {
+            if self.paused.is_some() || self.inactive {
+                return; // everything is native (`SPEC.md` §5.2 Full release)
+            }
+        } else if !n.grabbed {
             return; // the desktop gets it from the real device
         }
         if n.dropping {
@@ -584,10 +747,11 @@ impl Engine {
             EV_SYN => {}
             EV_KEY => match value {
                 1 => self.press(node_id, code, now, out),
-                0 => self.release(node_id, code, now),
+                0 => self.release(node_id, code, now, out),
                 _ => {} // kernel repeat is never a press (`SPEC.md` §5.2)
             },
             EV_REL => self.rel(node_id, code, value, out),
+            EV_ABS => self.abs(node_id, code, value, now, out),
             _ => {} // EV_MSC and the rest: not in the virtual devices' set
         }
     }
@@ -599,11 +763,31 @@ impl Engine {
         if !n.pressed.insert(code) {
             return; // already down (after a resync)
         }
+        self.press_input(node_id, InputKey::key(code), now, out);
+    }
+
+    /// A press of any input: a key or button, or a pad input from an axis.
+    fn press_input(
+        &mut self,
+        node_id: NodeId,
+        key: InputKey,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        let Some(n) = self.nodes.get_mut(&node_id) else {
+            return;
+        };
         let device = n.device;
-        let key = InputKey::key(code);
+        let pad_target = n.plan.pad.as_ref().map(|p| p.target);
+        let code = key.code.code;
         let origin = (node_id, key);
+        let passes = key.code.ty == EventType::Key && !n.plan.vendor && n.plan.pad.is_none();
         let b = n.plan.bindings.get(&key).cloned().unwrap_or(Binding {
-            out: Out::Keys(vec![code]),
+            out: if passes {
+                Out::Keys(vec![code])
+            } else {
+                Out::Nothing
+            },
             behaviour: Behaviour::Normal,
             interval: Millis::Fixed(100),
         });
@@ -617,7 +801,25 @@ impl Engine {
             self.handlers.insert(origin, Handler::Nothing);
             return;
         }
-        let start = |kind| Act::start(device, origin, kind, b.out.clone(), b.interval, now);
+        if let Out::DpiHold(stage) = b.out {
+            out.push(Output::DpiHold {
+                device,
+                node: node_id,
+                code,
+                stage,
+                on: true,
+            });
+            self.handlers.insert(origin, Handler::DpiHold(stage));
+            return;
+        }
+        // A pad's own pad outputs go to its virtual pad; keys and mouse output to its device
+        // (the companion).
+        let (to, act_out) = match (&b.out, pad_target) {
+            (Out::Pad(t, k), _) => (*t, Out::Keys(k.clone())),
+            (Out::Keys(k), Some(t)) if k.iter().all(|&c| is_pad_output(c)) => (t, b.out.clone()),
+            _ => (device, b.out.clone()),
+        };
+        let start = |kind| Act::start(to, origin, kind, act_out.clone(), b.interval, now);
         let handler = match b.behaviour {
             Behaviour::Normal => Handler::Act(self.add(start(Kind::Hold))),
             Behaviour::Turbo => Handler::Act(self.add(start(Kind::Repeat))),
@@ -641,17 +843,103 @@ impl Engine {
         self.handlers.insert(origin, handler);
     }
 
-    fn release(&mut self, node_id: NodeId, code: u16, now: Duration) {
+    fn release(&mut self, node_id: NodeId, code: u16, now: Duration, out: &mut Vec<Output>) {
         let Some(n) = self.nodes.get_mut(&node_id) else {
             return;
         };
         if !n.pressed.remove(&code) {
             return; // its press was never seen: nothing to end
         }
-        if let Some(Handler::Act(id)) = self.handlers.remove(&(node_id, InputKey::key(code)))
-            && let Some(a) = self.acts.get_mut(&id)
-        {
-            a.stop(now);
+        self.release_input(node_id, InputKey::key(code), now, out);
+    }
+
+    fn release_input(
+        &mut self,
+        node_id: NodeId,
+        key: InputKey,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        let Some(n) = self.nodes.get(&node_id) else {
+            return;
+        };
+        let device = n.device;
+        let code = key.code.code;
+        match self.handlers.remove(&(node_id, key)) {
+            Some(Handler::Act(id)) => {
+                if let Some(a) = self.acts.get_mut(&id) {
+                    a.stop(now);
+                }
+            }
+            Some(Handler::DpiHold(stage)) => out.push(Output::DpiHold {
+                device,
+                node: node_id,
+                code,
+                stage,
+                on: false,
+            }),
+            _ => {}
+        }
+    }
+
+    /// A pad's axes (`SPEC.md` §5.2 Controllers): sticks pass through scaled; a trigger is a
+    /// button at its press point and passes its analog value through only with *Default* and
+    /// *Normal*; each d-pad direction is a button. Other nodes' axes aren't in the virtual
+    /// devices' set.
+    fn abs(
+        &mut self,
+        node_id: NodeId,
+        code: u16,
+        value: i32,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        let Some(n) = self.nodes.get_mut(&node_id) else {
+            return;
+        };
+        let Some(pad) = n.plan.pad.clone() else {
+            return;
+        };
+        if code == ABS_HAT0X || code == ABS_HAT0Y {
+            let old = n.hats.insert(code, value.signum()).unwrap_or(0);
+            let new = value.signum();
+            if old == new {
+                return;
+            }
+            let dir = |v: i32| InputKey {
+                code: Code::new(EventType::Abs, code),
+                sign: Some(if v < 0 { Sign::Minus } else { Sign::Plus }),
+            };
+            if old != 0 && n.axis_held.remove(&dir(old)) {
+                self.release_input(node_id, dir(old), now, out);
+            }
+            if new != 0
+                && let Some(n) = self.nodes.get_mut(&node_id)
+                && n.axis_held.insert(dir(new))
+            {
+                self.press_input(node_id, dir(new), now, out);
+            }
+            return;
+        }
+        if let Some(&(press, release)) = pad.triggers.get(&code) {
+            let key = InputKey {
+                code: Code::new(EventType::Abs, code),
+                sign: None,
+            };
+            let held = n.axis_held.contains(&key);
+            if !held && value >= press {
+                n.axis_held.insert(key);
+                self.press_input(node_id, key, now, out);
+            } else if held && value < release {
+                n.axis_held.remove(&key);
+                self.release_input(node_id, key, now, out);
+            }
+            if !pad.analog.contains(&code) {
+                return;
+            }
+        }
+        if let Some(map) = pad.axes.get(&code) {
+            self.outputs.axis(pad.target, map.to, map.scale(value), out);
         }
     }
 
@@ -718,7 +1006,9 @@ impl Engine {
                     device,
                     switch: switch.clone(),
                 }),
-                Out::Nothing => {}
+                // A wheel step can't be held (the model makes such a mapping *Default*); a
+                // wheel step to a pad does nothing in v1.
+                Out::Nothing | Out::DpiHold(_) | Out::Pad(..) => {}
             }
         }
     }
@@ -736,7 +1026,7 @@ impl Engine {
         let released: Vec<u16> = n.pressed.difference(&now_down).copied().collect();
         let pressed: Vec<u16> = now_down.difference(&n.pressed).copied().collect();
         for k in released {
-            self.release(node_id, k, now);
+            self.release(node_id, k, now, out);
         }
         for k in pressed {
             self.press(node_id, k, now, out);
@@ -785,6 +1075,9 @@ impl Engine {
             n.units.remove(&k);
             n.taps.remove(&k);
         }
+        if let Some(pad) = &plan.pad {
+            self.outputs.set_pad(pad.target, pad.full.clone());
+        }
         n.plan = plan;
         n.device = device;
         n.failed = false;
@@ -799,12 +1092,17 @@ impl Engine {
             return;
         }
         for (&id, n) in &mut self.nodes {
+            // A vendor node acts without a grab: its outputs need the virtual device.
+            if n.plan.vendor && !n.plan.bindings.is_empty() && self.virtuals.insert(n.device) {
+                out.push(Output::CreateVirtual(n.device));
+            }
             if n.plan.grab && n.ungrabbing {
                 n.ungrabbing = false;
                 out.push(Output::Grab(id)); // cancels the waiting ungrab
             } else if n.plan.grab && !n.grabbed && !n.failed {
-                if self.virtuals.insert(n.device) {
-                    out.push(Output::CreateVirtual(n.device));
+                let v = n.plan.pad.as_ref().map_or(n.device, |p| p.target);
+                if self.virtuals.insert(v) {
+                    out.push(Output::CreateVirtual(v));
                 }
                 n.grabbed = true;
                 out.push(Output::Grab(id));
@@ -812,6 +1110,9 @@ impl Engine {
                 // Until its keys are up, the node follows its new plan: passed through.
                 n.ungrabbing = true;
                 out.push(Output::UngrabWhenUp(id));
+            }
+            if n.plan.grab && needs_companion(&n.plan) && self.companions.insert(n.device) {
+                out.push(Output::CreateCompanion(n.device));
             }
         }
     }
@@ -862,6 +1163,7 @@ impl Engine {
         if !self.nodes.values().any(|n| n.device == device && n.grabbed)
             && self.virtuals.remove(&device)
         {
+            self.companions.remove(&device);
             self.outputs.forget(device);
             out.push(Output::DestroyVirtual(device));
         }
@@ -876,7 +1178,22 @@ impl Engine {
             .collect();
         self.cancel(|a| a.device == device || nodes.contains(&a.origin.0), out);
         self.handlers.retain(|(n, _), _| !nodes.contains(n));
+        // Its virtual pad stays (`SPEC.md` §5.2 Controllers), with its sticks and triggers back
+        // to rest.
+        let pads: Vec<DeviceId> = self
+            .nodes
+            .values()
+            .filter(|n| n.device == device)
+            .filter_map(|n| n.plan.pad.as_ref().map(|p| p.target))
+            .collect();
+        for pad in pads {
+            self.outputs.clear_axes(pad, out);
+        }
+        if self.companions.remove(&device) {
+            out.push(Output::DestroyVirtual(device));
+        }
         self.nodes.retain(|id, _| !nodes.contains(id)); // closed with the device: nothing to ungrab
+        self.companions.remove(&device);
         if self.virtuals.remove(&device) {
             self.outputs.release_all(Some(device), out);
             self.outputs.forget(device);
@@ -916,6 +1233,7 @@ impl Engine {
                 out.push(Output::Ungrab(id));
             }
         }
+        self.companions.clear();
         for device in std::mem::take(&mut self.virtuals) {
             self.outputs.forget(device);
             out.push(Output::DestroyVirtual(device));

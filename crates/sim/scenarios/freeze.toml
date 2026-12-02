@@ -1,0 +1,43 @@
+# M2 step 1: the service frozen around suspend (SPEC §5.2 Profiles and state). On the reference
+# machine, the kernel froze every process for 11 s while devices suspended and resumed, with the
+# monotonic clock running (spikes/README.md): on thaw, the 1 s inactive-session grace, the 2 s
+# engine timeout and the watchdog check all expired before the other threads had run, which cost
+# a full release. SIGSTOP / SIGCONT play the freeze: the session is inactive (a text console)
+# when the service is stopped, and active again right after it continues.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-remap"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Games", "Logitech G910 (logitech-g910, slot 1): Remapped", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+
+# Inactive for 0.2 s, frozen for 3 s, then active again: 0.2 s of running time, not 3.2 s.
+[[steps]]
+exec = ["sh", "-c", "S=$(loginctl show-user $USER -p Display --value); VT=$(loginctl show-session $S -p VTNr --value); pkexec chvt 3 </dev/null; sleep 0.2; systemctl --user kill -s STOP input-configurator; sleep 3; systemctl --user kill -s CONT input-configurator; pkexec chvt $VT </dev/null"]
+[[steps]]
+wait-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: running", "Logitech G910 (logitech-g910, slot 1): Remapped", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect-absent = ["the session is inactive", "didn't answer", "watchdog not fed", "destroyed", "status="]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

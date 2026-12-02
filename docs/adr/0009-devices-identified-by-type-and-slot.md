@@ -63,3 +63,7 @@ The detailed rules are in `SPEC.md` §4.2 and §5.1.
 - **The keyboard-only Controller 1 pad is taken over first**, before any serial or port-path match.
 - **Serials:** one seen on two devices of the same type in a session is unusable for that type.
 - **`$XDG_RUNTIME_DIR`** is cleared when the user's last session ends (not at every logout) and at reboot; its files carry a version and a session tag (`SPEC.md` §4.2).
+
+### 2026-12-02
+- **Player order verified for SDL3 games** in the Nobara and Bazzite test VMs (ROADMAP M2 step 7, `spikes/README.md`, Player order in SDL games): a game already running and a game started afterwards both list virtual pads in creation order, not by event number nor by sysfs path as text. A Proton game with several pads is untested: one pad on hand.
+

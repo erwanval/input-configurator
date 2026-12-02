@@ -261,7 +261,7 @@ fn reference_machine_groups_and_roles() {
             ("/dev/input/event6".into(), Some(1), Some("extra")),
             ("/dev/input/event7".into(), Some(1), Some("extra")), // sibling, same role
             ("/dev/input/event8".into(), Some(2), Some("side")),
-            ("/dev/hidraw3".into(), Some(0), None),
+            ("/dev/hidraw3".into(), Some(0), Some("dpi")),
             ("/dev/hidraw4".into(), Some(1), Some("panel")),
             ("/dev/hidraw5".into(), Some(2), None),
         ]

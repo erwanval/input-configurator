@@ -22,6 +22,8 @@ pub enum Note {
     Switch,
     /// Configuration files that can't be used.
     Files,
+    /// A DPI change from a button.
+    Dpi,
 }
 
 /// Desktop notifications (`org.freedesktop.Notifications`).
@@ -155,4 +157,42 @@ impl Logind {
             .map_err(|e| e.to_string())?;
         Ok(fd.into())
     }
+}
+
+/// Whether `inputplumber.service` is active (systemd over D-Bus): it may grab controllers, and
+/// two programs remapping one controller fight over it (`SPEC.md` §6.3 Coexistence). The service
+/// never fights for the device; it tells the user.
+pub async fn inputplumber_active() -> bool {
+    let Ok(conn) = Connection::system().await else {
+        return false;
+    };
+    let Ok(manager) = Proxy::new(
+        &conn,
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+    )
+    .await
+    else {
+        return false;
+    };
+    // An error here is "no such unit": not installed, or not loaded.
+    let Ok(unit): Result<OwnedObjectPath, _> =
+        manager.call("GetUnit", &("inputplumber.service",)).await
+    else {
+        return false;
+    };
+    let Ok(unit) = Proxy::new(
+        &conn,
+        "org.freedesktop.systemd1",
+        unit,
+        "org.freedesktop.systemd1.Unit",
+    )
+    .await
+    else {
+        return false;
+    };
+    unit.get_property::<String>("ActiveState")
+        .await
+        .is_ok_and(|s| s == "active")
 }

@@ -9,7 +9,7 @@
 //! Safety-critical: keep it small. It never takes a lock the engine holds, never does a blocking
 //! call besides `epoll_wait`, and never logs an event (ADR 0019).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -55,12 +55,23 @@ pub enum Command {
     /// Read every node, grabbed or not, and pass the events of nodes that aren't grabbed on as
     /// observations (the GUI's input stream, press to find); or stop.
     Observe(bool),
+    /// Key presses of a node that are always passed on as observations, grabbed or not: keys
+    /// that show which panel is attached (`SPEC.md` §5.2 Naga side panels).
+    Notice {
+        id: NodeId,
+        codes: BTreeSet<u16>,
+    },
     /// A virtual device's file: what the desktop sends it (LEDs) goes to the engine.
     AddVirtual {
         device: DeviceId,
         file: File,
     },
     RemoveVirtual(DeviceId),
+    /// The real pad driving a virtual pad changed (`None`: none for now); its rumble goes there.
+    PadAttached {
+        pad: DeviceId,
+        device: Option<DeviceId>,
+    },
     /// Close every node of the device (unplugged, or the service is releasing devices).
     RemoveDevice(DeviceId),
 }
@@ -102,11 +113,20 @@ struct Reader {
     nodes: HashMap<NodeId, Node>,
     /// Virtual devices' files: their LED changes go to the engine.
     virtuals: HashMap<DeviceId, File>,
+    /// Rumble effects: (virtual pad, its effect id) → the real pad's.
+    ff_ids: HashMap<(DeviceId, i16), i16>,
+    /// Effects uploaded to each virtual pad, kept for its next real pad (`SPEC.md` §5.2
+    /// Controllers: stored while none is attached, uploaded when one attaches).
+    ff_effects: HashMap<(DeviceId, i16), [u8; 48]>,
+    /// Each virtual pad's real pad.
+    pad_real: HashMap<DeviceId, DeviceId>,
     /// Nodes in the epoll set, and the ones the engine thread asked for (grabbed).
     watched: HashSet<NodeId>,
     grab_watched: HashSet<NodeId>,
     /// The GUI wants the input stream: every node is read.
     observe: bool,
+    /// Keys always observed, per node.
+    notice: HashMap<NodeId, BTreeSet<u16>>,
     combos: HashMap<DeviceId, Combo>,
     setup: Setup,
     dropped: u64,
@@ -138,9 +158,13 @@ pub fn spawn(setup: Setup) -> io::Result<Handle> {
         commands: rx,
         nodes: HashMap::new(),
         virtuals: HashMap::new(),
+        ff_ids: HashMap::new(),
+        ff_effects: HashMap::new(),
+        pad_real: HashMap::new(),
         watched: HashSet::new(),
         grab_watched: HashSet::new(),
         observe: false,
+        notice: HashMap::new(),
         combos: HashMap::new(),
         setup,
         dropped: 0,
@@ -245,6 +269,9 @@ impl Reader {
                     }
                     self.update_watch(id);
                 }
+                Command::Notice { id, codes } => {
+                    self.notice.insert(id, codes);
+                }
                 Command::Observe(on) => {
                     self.observe = on;
                     let ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -267,6 +294,29 @@ impl Reader {
                     if let Some(file) = self.virtuals.remove(&device) {
                         epoll_del(&self.epoll, file.as_raw_fd());
                     }
+                    self.ff_ids.retain(|(d, _), _| *d != device);
+                    self.ff_effects.retain(|(d, _), _| *d != device);
+                    self.pad_real.remove(&device);
+                }
+                Command::PadAttached { pad, device } => {
+                    self.ff_ids.retain(|(d, _), _| *d != pad);
+                    match device {
+                        Some(d) => {
+                            self.pad_real.insert(pad, d);
+                            let kept: Vec<(i16, [u8; 48])> = self
+                                .ff_effects
+                                .iter()
+                                .filter(|((p, _), _)| *p == pad)
+                                .map(|((_, id), raw)| (*id, *raw))
+                                .collect();
+                            for (id, raw) in kept {
+                                self.upload_real(pad, id, &raw);
+                            }
+                        }
+                        None => {
+                            self.pad_real.remove(&pad);
+                        }
+                    }
                 }
                 Command::RemoveDevice(device) => {
                     let ids: Vec<NodeId> = self
@@ -277,6 +327,7 @@ impl Reader {
                         .collect();
                     for id in ids {
                         self.close(id);
+                        self.notice.remove(&id);
                     }
                     self.combos.remove(&device);
                 }
@@ -323,26 +374,100 @@ impl Reader {
         }
     }
 
-    /// LED changes the desktop made on a virtual device.
+    /// What comes back on a virtual device: LED changes the desktop made (keyboards), and
+    /// rumble a game asked for (virtual pads), forwarded to the real pad (`SPEC.md` §5.2
+    /// Controllers). Rumble requests are answered at once: a game waits for the answer.
     fn read_virtual(&mut self, device: DeviceId, events: &mut Vec<RawEvent>) {
         let Some(file) = self.virtuals.get(&device) else {
             return;
         };
         events.clear();
         let result = evdev::read_events(file, events);
+        let file = file.try_clone();
         for ev in events.drain(..) {
-            if ev.ty == evdev::EV_LED {
-                let _ = self.setup.events.try_send(Timed::new(Input::Led {
-                    device,
-                    code: ev.code,
-                    value: ev.value,
-                }));
+            match ev.ty {
+                evdev::EV_LED => {
+                    let _ = self.setup.events.try_send(Timed::new(Input::Led {
+                        device,
+                        code: ev.code,
+                        value: ev.value,
+                    }));
+                }
+                ic_uinput::EV_UINPUT => {
+                    if let Ok(f) = &file {
+                        let request = ic_uinput::Event::new(ev.ty, ev.code, ev.value);
+                        match ic_uinput::answer_ff(f, request) {
+                            Ok(r) => self.forward_ff(device, r),
+                            Err(e) => tracing::warn!("rumble request on device {device}: {e}"),
+                        }
+                    }
+                }
+                ic_uinput::EV_FF => self.play_ff(device, ev.code, ev.value),
+                _ => {}
             }
         }
         if result.is_err()
             && let Some(file) = self.virtuals.remove(&device)
         {
             epoll_del(&self.epoll, file.as_raw_fd());
+        }
+    }
+
+    /// The files of the real pad behind a virtual pad.
+    fn real_files(&self, pad: DeviceId) -> Vec<Arc<File>> {
+        let Some(device) = self.pad_real.get(&pad) else {
+            return Vec::new();
+        };
+        self.nodes
+            .values()
+            .filter(|n| n.device == *device)
+            .map(|n| n.file.clone())
+            .collect()
+    }
+
+    fn upload_real(&mut self, pad: DeviceId, id: i16, raw: &[u8; 48]) {
+        let known = self.ff_ids.get(&(pad, id)).copied();
+        for f in self.real_files(pad) {
+            if let Ok(real) = ic_uinput::upload_ff(&*f, raw, known.unwrap_or(-1)) {
+                self.ff_ids.insert((pad, id), real);
+                break;
+            }
+        }
+    }
+
+    /// An effect uploaded to (or erased from) a virtual pad, done on the real pad, which numbers
+    /// it its own way.
+    fn forward_ff(&mut self, device: DeviceId, r: ic_uinput::FfRequest) {
+        match r {
+            ic_uinput::FfRequest::Upload(effect, raw) => {
+                self.ff_effects.insert((device, effect.id), raw);
+                self.upload_real(device, effect.id, &raw);
+            }
+            ic_uinput::FfRequest::Erase(id) => {
+                self.ff_effects.remove(&(device, id));
+                if let Some(real) = self.ff_ids.remove(&(device, id)) {
+                    for f in self.real_files(device) {
+                        let _ = ic_uinput::erase_ff(&*f, real);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Play, stop or gain on a virtual pad, on the real pad.
+    fn play_ff(&self, device: DeviceId, code: u16, value: i32) {
+        let code = if code == ic_uinput::FF_GAIN {
+            code
+        } else {
+            match self.ff_ids.get(&(device, code as i16)) {
+                Some(real) => *real as u16,
+                None => return,
+            }
+        };
+        for f in self.real_files(device) {
+            if ic_uinput::play_ff(&*f, code, value).is_ok() {
+                break;
+            }
         }
     }
 
@@ -408,7 +533,10 @@ impl Reader {
             };
             if g && f.value != 2 {
                 self.hand_on(node, ev);
-            } else if !g && self.observe && f.value != 2 {
+            } else if !g
+                && f.value != 2
+                && (self.observe || self.notice.get(&node).is_some_and(|c| c.contains(&f.code)))
+            {
                 self.observed(node, ev);
             }
         }

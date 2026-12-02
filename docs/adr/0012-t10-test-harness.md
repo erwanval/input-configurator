@@ -129,3 +129,17 @@ From ROADMAP M1 step 3:
 - **Scenario helpers:** `run/led.sh <phys> <led>` prints a LED's brightness from sysfs; `run/classify.sh <phys>` prints a device's udev `ID_INPUT*` properties and KWin's view of it over D-Bus; `run/kwin-devices.sh <s>` prints KWin's device signals with their time.
 - **`ic-sim settle`** times how long KWin takes to add a new virtual device, and how long after udev finished with it.
 - **`cargo xtask test 2|5 --only <name>`** runs only the scenarios or scripts whose file name starts with `<name>`, for iterating on one.
+
+### 2026-12-01, vendor protocols and force feedback
+From ROADMAP M2 step 2, with the author's agreement (`spikes/README.md`, Simulated HID devices):
+- **Simulated HID devices are uhid devices on the virtual bus (`0x06`)**, so only `hid-generic` binds to them: on the real bus and ids, Bazzite's OpenRazer driver would claim a simulated Naga and expect a USB device behind it. This settles the open point on which kernel driver binds.
+- **Only the vendor part of a real descriptor is simulated.** A description's `[[hidraw]]` entry gets a hand-written `simulate` descriptor holding only vendor-page application collections, so the kernel makes no evdev node from it (the `[[nodes]]` are the evdev side); reports keep the real device's bytes. A hand-written top-level `firmware` names the fake firmware in `ic-sim` that answers it: the G910's HID++ (feature lookup, G-key unlock and lock, G1–G9 as F-keys or HID++ reports, a request left unanswered on demand) and the Naga's Razer reports (DPI current and stored, panel swaps, no more answers after another transaction id), as `spikes/README.md` records the real devices.
+- **Force feedback on simulated pads:** each upload and erase is accepted at once and every request logged. The helpers that accept them are in `ic-uinput`, shared with the service's virtual pads.
+- **Scenario steps:** a target `<device>/hid/<input>` presses, releases or sets a vendor input through the firmware (`G1`, `panel`…); `state = "<device>"` prints the firmware's state and the force-feedback log, checked with `expect` and `within-ms` like a command. `ic-sim hid` (write, read, feature) and `ic-sim rumble` talk to simulated devices only, as the service will.
+- **Layer 2** loads `uhid` and gives the test user `/dev/uhid` and every hidraw node made through uhid (matched by device path). A unit test parses every tracked description.
+
+### 2026-12-02, the controller helper
+From ROADMAP M2 step 6 (ADR 0021):
+- **Layer 2 installs the helper's test build** (feature `simulated-devices`, static like a release build) in `/usr/local/libexec/input-configurator/`, with its socket and service units from `data/systemd/` in `/etc/systemd/system/`, and enables the socket, as the root step of first run will. Scenarios with simulated pads therefore run with their pads hidden, as on a desktop with the helper installed.
+- **Scenario helpers:** `run/access.sh <phys prefix>` prints each event and `js` node's mode, owner and whether the test user can open it; `run/away.sh <seconds> <phys prefix>` switches to a text console for that long and prints `access.sh` just before coming back; `run/helper-client.py` sends raw requests to the helper's socket (ones the service never sends, too) or holds a hide open; `run/helper-journal.sh` prints the helper's journal since the scenario's reset.
+

@@ -1,0 +1,6 @@
+version = 1
+name = "G-keys"
+
+# Only vendor inputs changed: no evdev node is grabbed, the G-keys are unlocked.
+[entries]
+"logitech-g910/1" = "g"

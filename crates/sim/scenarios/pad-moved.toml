@@ -1,0 +1,54 @@
+# M2 step 5b: SPEC §4.2 rule 3 for a pad with no usable serial (simulated pads have none, so
+# they're matched by USB port path). Its virtual pad is kept while it's away; back on another
+# port, neither its serial nor its port path matches, and it takes over the only kept virtual
+# pad of its type whose last pad had no usable serial: the same slot and player number.
+# Untested with a real pad (the reference pad has a serial).
+version = 1
+
+[devices]
+pad = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+moved = { description = "../devices/xbox-one-controller.toml", port = "1-9" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-pad"]
+[[steps]]
+create = "pad"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+remove = "pad"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+# Back on another port: slot 1 and its virtual pad, not slot 2 and a new one.
+[[steps]]
+create = "moved"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+expect-absent = ["slot 2"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../moved.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "moved/#0/BTN_SOUTH"
+[[steps]]
+exec = ["cat", "../moved.log"]
+expect = ["pad/1 BTN_SOUTH 1", "pad/1 BTN_SOUTH 0"]
+expect-absent = ["pad/2"]
+within-ms = 3000
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

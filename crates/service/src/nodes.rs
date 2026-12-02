@@ -1,5 +1,6 @@
 //! Opening a device's nodes for the reader and the engine thread (ADR 0016).
 
+use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,16 +27,25 @@ pub fn is_keyboard(raw: &RawNode) -> bool {
 }
 
 /// Opens a node once and hands the same open file to the reader (which reads it) and the
-/// engine thread (which may grab it). A keyboard node is read all the time (the emergency
-/// stop); another only while the engine thread holds its grab.
+/// engine thread (which may grab it), and returns it. A keyboard node is read all the time (the
+/// emergency stop); another only while the engine thread holds its grab.
+///
+/// `hidden`: the node the controller helper handed over, for a pad hidden from the start: no
+/// program saw its state, so its grab doesn't wait for its buttons (`SPEC.md` §5.2 Presses,
+/// releases and grabs).
 pub fn attach(
     raw: &RawNode,
+    hidden: Option<File>,
     id: NodeId,
     device: DeviceId,
     reader: &reader::Handle,
     engine: &crossbeam_channel::Sender<Command>,
-) -> std::io::Result<()> {
-    let file = Arc::new(evdev::open(Path::new(&raw.devnode))?);
+) -> std::io::Result<Arc<File>> {
+    let fresh = hidden.is_some();
+    let file = Arc::new(match hidden {
+        Some(f) => evdev::prepare(f),
+        None => evdev::open(Path::new(&raw.devnode))?,
+    });
     let grabbed = Arc::default();
     let always = is_keyboard(raw);
     let _ = engine.try_send(Command::Node {
@@ -44,13 +54,14 @@ pub fn attach(
         file: file.clone(),
         grabbed: Arc::clone(&grabbed),
         always,
+        fresh,
     });
     reader.send(reader::Command::Add(reader::Node {
         id,
         device,
-        file,
+        file: file.clone(),
         grabbed,
         always,
     }));
-    Ok(())
+    Ok(file)
 }

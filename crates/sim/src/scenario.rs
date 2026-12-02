@@ -16,6 +16,14 @@
 //! emit = "naga/if0/REL_WHEEL"          # any event, with its value
 //! value = -1
 //! [[steps]]
+//! tap = "g910/hid/G1"                  # a vendor input, through the device's fake firmware
+//! [[steps]]
+//! emit = "naga/hid/panel"              # (G1-G9, M1-M3, MR, drop-reply; panel = 0-3)
+//! value = 2
+//! [[steps]]
+//! state = "naga"                       # the firmware's state and force-feedback requests,
+//! expect = ["dpi 800x800"]             # checked like a command's output
+//! [[steps]]
 //! inputs = "naga"                      # prints the inputN of each node
 //! [[steps]]
 //! exec = ["input-configurator-service", "--list"]
@@ -40,6 +48,7 @@ use ic_uinput::Event;
 use serde::Deserialize;
 
 use crate::description::Description;
+use crate::live::Live;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +70,7 @@ struct Step {
     emit: Option<String>,
     value: Option<i32>,
     inputs: Option<String>,
+    state: Option<String>,
     exec: Option<Vec<String>>,
     expect: Option<Vec<String>>,
     expect_absent: Option<Vec<String>>,
@@ -84,6 +94,7 @@ enum Action {
     Wait(u64),
     Emit(Target, Vec<i32>, u64),
     Inputs(String),
+    State(String, Expect),
     Exec(Vec<String>, Expect),
 }
 
@@ -123,12 +134,17 @@ impl Expect {
     }
 }
 
-/// An event source: a device, one of its nodes, and a code.
+/// An event source: a device, and one of its nodes and a code, or a vendor input.
 #[derive(Debug, PartialEq)]
 struct Target {
     device: String,
-    node: usize,
-    code: Code,
+    input: Input,
+}
+
+#[derive(Debug, PartialEq)]
+enum Input {
+    Node(usize, Code),
+    Vendor(String),
 }
 
 #[derive(Debug)]
@@ -172,20 +188,15 @@ impl Scenario {
 
     /// Plays the steps. Creating devices needs the VM check to have passed.
     pub fn play(&self) -> Result<(), String> {
-        let mut live: BTreeMap<&str, Vec<ic_uinput::Device>> = BTreeMap::new();
+        let mut live: BTreeMap<&str, Live> = BTreeMap::new();
         for action in &self.actions {
             match action {
                 Action::Create(name) => {
                     let (desc, port) = &self.devices[name];
-                    let mut nodes = Vec::new();
-                    for (i, n) in desc.nodes.iter().enumerate() {
-                        let spec = n.spec(port, i)?;
-                        let dev = ic_uinput::Device::create(&spec)
-                            .map_err(|e| format!("creating {name} node {i}: {e}"))?;
-                        nodes.push(dev);
-                    }
+                    let dev =
+                        Live::create(desc, port).map_err(|e| format!("creating {name} {e}"))?;
                     println!("created {name} ({}) on port {port}", desc.name);
-                    live.insert(name, nodes);
+                    live.insert(name, dev);
                 }
                 Action::Remove(name) => {
                     live.remove(name.as_str());
@@ -193,31 +204,41 @@ impl Scenario {
                 }
                 Action::Wait(ms) => std::thread::sleep(Duration::from_millis(*ms)),
                 Action::Emit(t, values, hold) => {
-                    let nodes = live
-                        .get_mut(t.device.as_str())
+                    let dev = live
+                        .get(t.device.as_str())
                         .ok_or_else(|| format!("{} isn't created", t.device))?;
                     for (k, v) in values.iter().enumerate() {
                         if k > 0 {
                             std::thread::sleep(Duration::from_millis(*hold));
                         }
-                        nodes[t.node]
-                            .write(&[Event::new(t.code.ty as u16, t.code.code, *v), Event::syn()])
-                            .map_err(|e| format!("writing to {}: {e}", t.device))?;
+                        match &t.input {
+                            Input::Node(node, code) => dev.write(
+                                *node,
+                                &[Event::new(code.ty as u16, code.code, *v), Event::syn()],
+                            ),
+                            Input::Vendor(input) => dev.vendor(input, *v),
+                        }
+                        .map_err(|e| format!("{}: {e}", t.device))?;
                     }
                 }
                 Action::Inputs(name) => {
-                    let nodes = live
+                    let dev = live
                         .get(name.as_str())
                         .ok_or_else(|| format!("{name} isn't created"))?;
-                    let list: Vec<&str> = nodes.iter().map(|n| n.sysname()).collect();
-                    println!("{name}: {}", list.join(" "));
+                    println!("{name}: {}", dev.sysnames().join(" "));
+                }
+                Action::State(name, expect) => {
+                    println!("state of {name}");
+                    checked(&format!("state of {name}"), expect, || {
+                        let dev = live
+                            .get(name.as_str())
+                            .ok_or_else(|| format!("{name} isn't created"))?;
+                        Ok((dev.state(), None))
+                    })?;
                 }
                 Action::Exec(cmd, expect) => {
                     println!("$ {}", cmd.join(" "));
-                    let start = Instant::now();
-                    let mut tries = 0;
-                    loop {
-                        tries += 1;
+                    checked(&format!("`{}`", cmd.join(" ")), expect, || {
                         let out = Command::new(&cmd[0])
                             .args(&cmd[1..])
                             .output()
@@ -227,31 +248,48 @@ impl Scenario {
                             String::from_utf8_lossy(&out.stdout),
                             String::from_utf8_lossy(&out.stderr)
                         );
-                        let result = match out.status.code() {
-                            Some(c) if c == expect.exit_code => expect.check(&text),
-                            _ => Err(format!(
-                                "ended with {} instead of exit status {}",
-                                out.status, expect.exit_code
-                            )),
-                        };
-                        let late = start.elapsed() >= Duration::from_millis(expect.within_ms);
-                        if result.is_ok() || late {
-                            print!("{text}");
-                            result.map_err(|e| format!("`{}`: {e}", cmd.join(" ")))?;
-                            if !expect.is_empty() || tries > 1 {
-                                println!(
-                                    "(expectations met after {tries} tries, {} ms)",
-                                    start.elapsed().as_millis()
-                                );
-                            }
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
+                        Ok((text, Some(out.status)))
+                    })?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Runs `run` until its output meets `expect`, every 200 ms for at most `within-ms`, then
+/// prints the last output. `run` gives the output, and an exit status for a command.
+fn checked(
+    what: &str,
+    expect: &Expect,
+    mut run: impl FnMut() -> Result<(String, Option<std::process::ExitStatus>), String>,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let (text, status) = run()?;
+        let result = match status.map(|s| (s, s.code())) {
+            Some((_, Some(c))) if c == expect.exit_code => expect.check(&text),
+            Some((s, _)) => Err(format!(
+                "ended with {s} instead of exit status {}",
+                expect.exit_code
+            )),
+            None => expect.check(&text),
+        };
+        let late = start.elapsed() >= Duration::from_millis(expect.within_ms);
+        if result.is_ok() || late {
+            print!("{text}");
+            result.map_err(|e| format!("{what}: {e}"))?;
+            if !expect.is_empty() || tries > 1 {
+                println!(
+                    "(expectations met after {tries} tries, {} ms)",
+                    start.elapsed().as_millis()
+                );
+            }
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -269,8 +307,14 @@ fn action(s: Step, devices: &BTreeMap<String, (Description, String)>) -> Result<
         exit_code: s.exit_code.unwrap_or(0),
         within_ms: s.within_ms.unwrap_or(0),
     };
-    if (!expect.is_empty() || expect.within_ms > 0) && s.exec.is_none() {
-        return Err("`expect`, `expect-absent`, `exit-code` and `within-ms` go with `exec`".into());
+    if (!expect.is_empty() || expect.within_ms > 0) && s.exec.is_none() && s.state.is_none() {
+        return Err(
+            "`expect`, `expect-absent`, `exit-code` and `within-ms` go with `exec` or `state`"
+                .into(),
+        );
+    }
+    if s.state.is_some() && s.exit_code.is_some() {
+        return Err("`exit-code` goes with `exec`".into());
     }
     let set = [
         s.create.is_some(),
@@ -281,6 +325,7 @@ fn action(s: Step, devices: &BTreeMap<String, (Description, String)>) -> Result<
         s.tap.is_some(),
         s.emit.is_some(),
         s.inputs.is_some(),
+        s.state.is_some(),
         s.exec.is_some(),
     ];
     if set.iter().filter(|b| **b).count() != 1 {
@@ -312,6 +357,7 @@ fn action(s: Step, devices: &BTreeMap<String, (Description, String)>) -> Result<
         Step {
             inputs: Some(d), ..
         } => Action::Inputs(known(&d)?),
+        Step { state: Some(d), .. } => Action::State(known(&d)?, expect),
         Step {
             exec: Some(cmd), ..
         } if !cmd.is_empty() => Action::Exec(cmd, expect),
@@ -319,7 +365,7 @@ fn action(s: Step, devices: &BTreeMap<String, (Description, String)>) -> Result<
     })
 }
 
-/// `naga/if2/KEY_1` or `pad/#0/BTN_SOUTH`.
+/// `naga/if2/KEY_1`, `pad/#0/BTN_SOUTH` or `g910/hid/G1`.
 fn target(s: &str, devices: &BTreeMap<String, (Description, String)>) -> Result<Target, String> {
     let mut parts = s.splitn(3, '/');
     let (Some(device), Some(node), Some(code)) = (parts.next(), parts.next(), parts.next()) else {
@@ -328,6 +374,15 @@ fn target(s: &str, devices: &BTreeMap<String, (Description, String)>) -> Result<
     let (desc, _) = devices
         .get(device)
         .ok_or_else(|| format!("no device `{device}`"))?;
+    if node == "hid" {
+        if desc.firmware.is_none() {
+            return Err(format!("{device} has no fake firmware for `{code}`"));
+        }
+        return Ok(Target {
+            device: device.to_owned(),
+            input: Input::Vendor(code.to_owned()),
+        });
+    }
     let code = Code::from_name(code).ok_or_else(|| format!("unknown code `{code}`"))?;
     let node = if let Some(i) = node.strip_prefix('#') {
         let i: usize = i.parse().map_err(|_| format!("`{node}`: bad node index"))?;
@@ -347,8 +402,7 @@ fn target(s: &str, devices: &BTreeMap<String, (Description, String)>) -> Result<
     }
     Ok(Target {
         device: device.to_owned(),
-        node,
-        code,
+        input: Input::Node(node, code),
     })
 }
 
@@ -397,11 +451,16 @@ keys = ["KEY_1"]
         let Action::Emit(t, values, hold) = &s.actions[1] else {
             panic!()
         };
-        assert_eq!((t.node, values.as_slice(), *hold), (1, &[1, 0][..], 40));
+        assert_eq!(t.input, Input::Node(1, Code::from_name("KEY_1").unwrap()));
+        assert_eq!((values.as_slice(), *hold), (&[1, 0][..], 40));
         let Action::Emit(t, values, _) = &s.actions[2] else {
             panic!()
         };
-        assert_eq!((t.node, values.as_slice()), (0, &[-1][..]));
+        assert_eq!(
+            t.input,
+            Input::Node(0, Code::from_name("REL_WHEEL").unwrap())
+        );
+        assert_eq!(values.as_slice(), &[-1][..]);
     }
 
     #[test]
@@ -453,6 +512,11 @@ keys = ["KEY_1"]
             (
                 "[[steps]]\ncreate = \"m\"\nexpect = [\"x\"]\n",
                 "go with `exec`",
+            ),
+            ("[[steps]]\ntap = \"m/hid/G1\"\n", "no fake firmware"),
+            (
+                "[[steps]]\nstate = \"m\"\nexit-code = 1\n",
+                "goes with `exec`",
             ),
         ] {
             let e = parse(steps).err().unwrap_or_default();

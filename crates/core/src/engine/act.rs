@@ -91,7 +91,7 @@ impl Act {
                 a.script.push_back((now, Op::Notch(dir)));
                 a.ending = true;
             }
-            (_, Out::Nothing | Out::Switch(_)) => a.ending = true,
+            (_, Out::Nothing | Out::Switch(_) | Out::DpiHold(_) | Out::Pad(..)) => a.ending = true,
         }
         a
     }
@@ -154,7 +154,7 @@ impl Act {
                 self.release(keys, start + period / 2);
             }
             Out::Wheel(dir) => self.script.push_back((start, Op::Notch(dir))),
-            Out::Nothing | Out::Switch(_) => {}
+            Out::Nothing | Out::Switch(_) | Out::DpiHold(_) | Out::Pad(..) => {}
         }
         self.next = start + period;
     }

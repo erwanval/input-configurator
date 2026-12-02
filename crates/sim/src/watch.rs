@@ -62,8 +62,16 @@ pub fn watch(prefix: &str, for_ms: u64, times: bool) -> Result<(), String> {
                     let ty = u16::from_ne_bytes([e[16], e[17]]);
                     let code = u16::from_ne_bytes([e[18], e[19]]);
                     let value = i32::from_ne_bytes([e[20], e[21], e[22], e[23]]);
-                    if ty == EventType::Key as u16 {
-                        let name = Code::new(EventType::Key, code).name().unwrap_or("?");
+                    // Keys, buttons and absolute axes (a virtual pad's sticks, triggers, hat).
+                    let kind = if ty == EventType::Key as u16 {
+                        Some(EventType::Key)
+                    } else if ty == EventType::Abs as u16 {
+                        Some(EventType::Abs)
+                    } else {
+                        None
+                    };
+                    if let Some(kind) = kind {
+                        let name = Code::new(kind, code).name().unwrap_or("?");
                         if times {
                             let sec = u64::from_ne_bytes(e[0..8].try_into().unwrap_or_default());
                             let usec = u64::from_ne_bytes(e[8..16].try_into().unwrap_or_default());

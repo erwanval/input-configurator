@@ -1,0 +1,116 @@
+# M2 step 5b: virtual pads belong to slots (SPEC §5.2 Controllers), with two simulated pads of
+# one type. One pad with a preset virtualises every pad of its type (co-op); a virtual pad
+# survives its pad disconnecting, and the pad gets it back when it reconnects; a profile that
+# no longer needs it keeps it as pure pass-through while its pad is there; it goes when the
+# pad goes too, or on a pause, after which only the pads the profile needs come back.
+version = 1
+
+[devices]
+pad1 = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+pad2 = { description = "../devices/xbox-one-controller.toml", port = "1-8" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-pad"]
+[[steps]]
+create = "pad1"
+[[steps]]
+create = "pad2"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+# Slot 1 has the preset; slot 2 has none and is virtualised too, in connection order.
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped", "Xbox One controller (xbox-one-controller, slot 2): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/2"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../coop.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad1/#0/BTN_SOUTH"
+[[steps]]
+tap = "pad2/#0/BTN_SOUTH"
+# Pad 2 passes through: its LT is a trigger, not A.
+[[steps]]
+emit = "pad2/#0/ABS_Z"
+value = 1023
+[[steps]]
+exec = ["sh", "-c", "grep pad/1 ../coop.log; echo ---; grep pad/2 ../coop.log"]
+expect = ["pad/1 BTN_SOUTH 1", "pad/1 BTN_SOUTH 0", "---", "pad/2 BTN_SOUTH 1", "pad/2 BTN_SOUTH 0", "pad/2 ABS_Z 255"]
+within-ms = 3000
+
+# Pad 1 sleeps: its virtual pad stays.
+[[steps]]
+remove = "pad1"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+# It wakes: the same virtual pad, no new one.
+[[steps]]
+create = "pad1"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../wake.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad1/#0/BTN_SOUTH"
+[[steps]]
+exec = ["cat", "../wake.log"]
+expect = ["pad/1 BTN_SOUTH 1", "pad/1 BTN_SOUTH 0"]
+expect-absent = ["pad/3"]
+within-ms = 3000
+
+# Desktop doesn't need them: kept as pure pass-through while their pads are there.
+[[steps]]
+exec = ["input-configurator-service-sim", "profile", "Desktop"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../desk.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+emit = "pad1/#0/ABS_Z"
+value = 1023
+[[steps]]
+exec = ["cat", "../desk.log"]
+expect = ["pad/1 ABS_Z 255"]
+expect-absent = ["BTN_SOUTH"]
+within-ms = 3000
+# Pad 1 goes while not needed: its virtual pad goes too.
+[[steps]]
+remove = "pad1"
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+exit-code = 1
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/2"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+# A pause removes the rest; resuming on Desktop brings none back.
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+exec = ["input-configurator-service-sim", "resume"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 2): Native"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/2"]
+exit-code = 1
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

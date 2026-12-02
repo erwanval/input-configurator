@@ -66,6 +66,14 @@ pub fn record(vid: u16, pid: u16, phys_prefix: Option<&str>) -> Result<Descripti
 
         let mut abs = Vec::new();
         let abs_codes = codes("abs");
+        let ff_codes = codes("ff");
+        let mut ff_effects = 0;
+        if !ff_codes.is_empty() {
+            let devnode = Path::new("/dev/input").join(&sysname);
+            let device = evdev::Device::open(&devnode)
+                .map_err(|e| format!("{}: {e} (needed for force feedback)", devnode.display()))?;
+            ff_effects = device.max_ff_effects() as u32;
+        }
         if !abs_codes.is_empty() {
             let devnode = Path::new("/dev/input").join(&sysname);
             let device = evdev::Device::open(&devnode)
@@ -107,6 +115,15 @@ pub fn record(vid: u16, pid: u16, phys_prefix: Option<&str>) -> Result<Descripti
                 msc: NodeDef::codes_of(EventType::Msc, &codes("msc")),
                 leds: NodeDef::codes_of(EventType::Led, &codes("led")),
                 switches: NodeDef::codes_of(EventType::Sw, &codes("sw")),
+                ff: ff_codes
+                    .iter()
+                    .map(|&c| {
+                        crate::description::ff_name(c)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("{c:#x}"))
+                    })
+                    .collect(),
+                ff_effects,
             },
         });
     }
@@ -140,6 +157,7 @@ pub fn record(vid: u16, pid: u16, phys_prefix: Option<&str>) -> Result<Descripti
         name,
         nodes: found.into_iter().map(|f| f.node).collect(),
         hidraw: hidraw_nodes(vid, pid, &prefix),
+        firmware: None,
     })
 }
 
@@ -181,6 +199,7 @@ fn hidraw_nodes(vid: u16, pid: u16, prefix: &str) -> Vec<HidrawDef> {
             vid,
             pid,
             report_descriptor: descriptor.iter().map(|b| format!("{b:02x}")).collect(),
+            simulate: None,
         });
     }
     out.sort_by_key(|h| h.interface);

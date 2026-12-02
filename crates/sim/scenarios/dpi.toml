@@ -1,0 +1,128 @@
+# M2 step 4b: the Naga's DPI (SPEC §5.1 DPI; §5.2 Behaviours, Emergency stop and failures),
+# against the simulator's fake firmware (ADR 0012), whose own DPI is 800. Always written to the
+# mouse's working memory, never stored; the preset's starting stage, next stage, a hold; the
+# mouse's own DPI while paused and after a killed service (--restore-devices); a mouse that
+# stops answering never holds up remapping or the emergency stop.
+# `state` prints the firmware's current DPI first ("naga: dpi X, stored Y"), then every write
+# so far ("naga: dpi X"): checks match the first.
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-dpi"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+# The preset starts on stage 2.
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 1800x1800, stored 800x800"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "cat $XDG_RUNTIME_DIR/input-configurator/dpi.toml"]
+expect = ["\"razer-naga-trinity port 1-5\" = 800"]
+
+# Next stage, with its notification.
+[[steps]]
+exec = ["sh", "-c", "timeout 3 dbus-monitor --session \"interface='org.freedesktop.Notifications',member='Notify'\" > ../notes.log 2>&1 &"]
+[[steps]]
+wait-ms = 500
+[[steps]]
+tap = "naga/if2/KEY_5"
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 3200x3200, stored 800x800"]
+within-ms = 2000
+[[steps]]
+exec = ["cat", "../notes.log"]
+expect = ["string \"DPI 3200, stage 3\""]
+within-ms = 3000
+# Hold for stage 1 while held.
+[[steps]]
+press = "naga/if2/KEY_6"
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 800x800, stored 800x800"]
+within-ms = 2000
+[[steps]]
+release = "naga/if2/KEY_6"
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 3200x3200, stored 800x800"]
+within-ms = 2000
+# Paused: the mouse's own DPI; resumed: what it was.
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 800x800, stored 800x800"]
+within-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "resume"]
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 3200x3200, stored 800x800"]
+within-ms = 2000
+
+# A killed service: ExecStopPost writes the mouse's own DPI back; the restart starts on stage 2.
+[[steps]]
+exec = ["systemctl", "--user", "kill", "-s", "KILL", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["Razer Naga Trinity: its own DPI 800 back"]
+within-ms = 3000
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 1800x1800, stored 800x800"]
+within-ms = 5000
+
+# The mouse stops answering (as the reference mouse once did): remapping and the emergency
+# stop go on.
+[[steps]]
+exec = ["ic-sim", "hid", "ic-sim/1-5/input0", "feature", "0000ff00000007048500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008600"]
+exit-code = 1
+[[steps]]
+tap = "naga/if2/KEY_5"
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 1500 > ../out.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+exec = ["cat", "../out.log"]
+expect = ["KEY_A 1", "KEY_A 0"]
+within-ms = 3000
+[[steps]]
+press = "naga/if2/KEY_LEFTCTRL"
+[[steps]]
+press = "naga/if2/KEY_LEFTALT"
+[[steps]]
+press = "naga/if2/KEY_BACKSPACE"
+[[steps]]
+wait-ms = 2400
+[[steps]]
+release = "naga/if2/KEY_BACKSPACE"
+[[steps]]
+release = "naga/if2/KEY_LEFTALT"
+[[steps]]
+release = "naga/if2/KEY_LEFTCTRL"
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["emergency stop: the combo was held for 2 s", "doesn't answer"]
+expect-absent = ["within 200 ms", "status=3"]
+within-ms = 8000
+# Nothing was ever written to the mouse's onboard storage.
+[[steps]]
+state = "naga"
+expect-absent = ["STORED"]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

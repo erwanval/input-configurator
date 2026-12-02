@@ -44,6 +44,7 @@ pid = 0x0067
 main  = { interface = 0 }                       # pointer, buttons, wheel
 extra = { interface = 1 }                       # two sibling nodes; nothing observed on them
 panel = { interface = 1, node = "hidraw" }      # side-panel swap reports (05 0e <panel>)
+dpi   = { interface = 0, node = "hidraw" }      # Razer reports: DPI (90-byte feature report)
 side  = { interface = 2, variants = ["side12", "side7", "side2"] }
 
 [variants]
@@ -52,6 +53,7 @@ side7  = { name = "7-button panel" }
 side2  = { name = "2-button panel", supported = false }   # its buttons emit nothing (Razer protocol, after v1)
 
 [dpi]
-min = 100      # to check in the M2 DPI spike
-max = 16000    # to check in the M2 DPI spike
-step = 50      # to check in the M2 DPI spike
+# The mouse accepts any value from 100 to 30,000; 16,000 is its sensor's rated maximum (spikes/README.md).
+min = 100
+max = 16000
+step = 50

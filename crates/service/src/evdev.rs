@@ -40,11 +40,17 @@ pub fn open(path: &Path) -> io::Result<File> {
                 .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
                 .open(path)
         })?;
+    Ok(prepare(file))
+}
+
+/// Readies a node opened here or handed over by the controller helper (already non-blocking
+/// and close-on-exec).
+pub fn prepare(file: File) -> File {
     // Event timestamps on the monotonic clock, to measure the added latency (ADR 0016).
     let clock: libc::c_int = libc::CLOCK_MONOTONIC;
     // SAFETY: EVIOCSCLOCKID reads one int from the pointer; the fd is open.
     unsafe { libc::ioctl(file.as_raw_fd(), EVIOCSCLOCKID, &clock) };
-    Ok(file)
+    file
 }
 
 /// `_IOW('E', 0xa0, int)`
@@ -115,7 +121,9 @@ fn eviocgkey(len: usize) -> libc::c_ulong {
     (2 << 30) | ((len as libc::c_ulong) << 16) | (0x45 << 8) | 0x18
 }
 
-/// Whether any key or button is held on the node right now.
+/// Whether any key or button is held on the node right now, or, on a pad, a d-pad direction,
+/// a trigger past half its travel or a stick more than 25 % of its travel from centre
+/// (`SPEC.md` §5.2 Presses, releases and grabs).
 pub fn any_key_held(file: &File) -> io::Result<bool> {
     let mut bits = [0u8; KEY_MAX / 8 + 1];
     // SAFETY: the kernel writes at most `bits.len()` bytes into the buffer.
@@ -123,7 +131,46 @@ pub fn any_key_held(file: &File) -> io::Result<bool> {
     if r < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(bits.iter().any(|b| *b != 0))
+    Ok(bits.iter().any(|b| *b != 0) || pad_axes_held(file))
+}
+
+/// `struct input_absinfo`.
+#[repr(C)]
+#[derive(Default)]
+struct AbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+
+/// `EVIOCGABS(code)`: `_IOR('E', 0x40 + code, struct input_absinfo)`.
+fn eviocgabs(code: u16) -> libc::c_ulong {
+    (2 << 30) | (24 << 16) | (0x45 << 8) | (0x40 + libc::c_ulong::from(code))
+}
+
+/// An axis's value and range; `None` on a node without that axis.
+pub fn abs_info(file: &File, code: u16) -> Option<(i32, i32, i32)> {
+    let mut info = AbsInfo::default();
+    // SAFETY: EVIOCGABS writes one `struct input_absinfo` into `info`.
+    let r = unsafe { libc::ioctl(file.as_raw_fd(), eviocgabs(code), &mut info as *mut AbsInfo) };
+    (r >= 0 && info.minimum != info.maximum).then_some((info.value, info.minimum, info.maximum))
+}
+
+fn pad_axes_held(file: &File) -> bool {
+    const STICKS: [u16; 4] = [0x00, 0x01, 0x03, 0x04];
+    const TRIGGERS: [u16; 2] = [0x02, 0x05];
+    const HATS: [u16; 2] = [0x10, 0x11];
+    let held = |codes: &[u16], f: &dyn Fn(i64, i64, i64) -> bool| {
+        codes.iter().any(|&c| {
+            abs_info(file, c).is_some_and(|(v, a, b)| f(i64::from(v), i64::from(a), i64::from(b)))
+        })
+    };
+    held(&HATS, &|v, _, _| v != 0)
+        || held(&TRIGGERS, &|v, a, b| (v - a) * 2 > b - a)
+        || held(&STICKS, &|v, a, b| ((v - (a + b) / 2) * 8).abs() > b - a)
 }
 
 /// The keys and buttons held on the node right now (after lost events, `SPEC.md` §5.2).
@@ -137,6 +184,23 @@ pub fn keys_held(file: &File) -> io::Result<Vec<u16>> {
     Ok((0..=KEY_MAX as u16)
         .filter(|c| bits[usize::from(*c) / 8] & (1 << (c % 8)) != 0)
         .collect())
+}
+
+/// Two 300 ms rumble pulses, 300 ms apart, on a pad's joystick node (*Identify*). Uses a file of
+/// its own; blocks for about a second.
+pub fn rumble_twice(file: &File) -> io::Result<()> {
+    // `struct ff_effect`: FF_RUMBLE, new id, 300 ms, strong 0xc000, weak 0x4000.
+    let mut raw = [0u8; 48];
+    raw[0..2].copy_from_slice(&ic_uinput::FF_RUMBLE.to_ne_bytes());
+    raw[10..12].copy_from_slice(&300u16.to_ne_bytes());
+    raw[16..18].copy_from_slice(&0xc000u16.to_ne_bytes());
+    raw[18..20].copy_from_slice(&0x4000u16.to_ne_bytes());
+    let id = ic_uinput::upload_ff(file, &raw, -1)?;
+    for _ in 0..2 {
+        ic_uinput::play_ff(file, id as u16, 1)?;
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
+    ic_uinput::erase_ff(file, id)
 }
 
 #[cfg(test)]

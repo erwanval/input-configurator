@@ -154,24 +154,117 @@ Checked by the author with the release build run in a terminal and `crates/sim/f
 - **KDE's per-device settings** for the Naga's virtual device are kept under `[Libinput][5426][103][Razer Naga Trinity (Input Configurator)]` in `kcminputrc` (vendor 0x1532, product 0x0067, and the virtual device's own name), apart from the real mouse's section.
 - The security key's keyboard node (no access without the app's udev rule) is skipped with a "permission denied" line, as before.
 
+### Device facts for the device modules (ROADMAP M2 step 1, 2026-12-01)
+Checked by the author on the reference machine with `naga_dpi.py`, `g910_gkeys.py` and `pad_test.py`, and read from udev.
+- **Naga DPI over the Razer protocol** (`naga_dpi.py`; protocol from OpenRazer's driver, `razercommon.h` and `razerchromacommon.c`):
+  - A 90-byte report sent as a HID feature report on **USB interface 0's hidraw node** (its report descriptor declares a 90-byte vendor feature report, usage page `0xff00`, no report id), read back with a get-feature request about 1 ms later. Get DPI: class `0x04`, command `0x85`, data size 7, argument 0 = storage; the reply carries X and Y as big-endian 16-bit values in arguments 1–4. Set DPI: class `0x04`, command `0x05`, data size 7, arguments storage, X, Y.
+  - **Transaction id `0x3f`** answers. OpenRazer's driver uses `0xff` for this mouse's DPI commands, and OpenRGB's lighting replies seen on it carry `0x3f`.
+  - **The mouse can stop answering until it's replugged:** before the author's checklist, every request timed out in the kernel (5 s, the set-feature request never completed), with any transaction id and any command, while a get-feature request still returned a stale reply. The first request sent that day used transaction id `0xff`; whether that caused it isn't known. A request can therefore block for 5 s.
+  - **`NOSTORE` (storage `0x00`) is volatile:** setting 800 from 8000 slowed the pointer at once, the stored value (read with storage `0x01`) stayed 8000, and a replug gave the mouse its own 8000 back. OpenRazer's own set command always sends `0x01`, i.e. the stored value; the app never does.
+  - **Range and step:** every value written between 100 and 30,000 read back unchanged, including 125, 175, 860, 16,050 and 30,000. The mouse doesn't clamp or round; the sensor's rated maximum is 16,000. Below 100 wasn't tried.
+- **G910 G-keys in hardware mode:** G1–G9 send exactly the same events as F1–F9 on the same node (interface 0): `MSC_SCAN` `0x7003a`…`0x70042` and `KEY_F1`…`KEY_F9`. The service can't tell them apart, so press to find on G1 under No preset selects F1 (`SPEC.md` §5.2 Default action).
+- **G910 mode change with a G-key held** (`g910_gkeys.py mode-change`, G1 held across each change): nothing stays stuck in either direction, because the keyboard ends the held key itself.
+  - Hardware to software mode: with the unlock's reply, interface 0 sends the release of `KEY_F1`, and the G-key report says no G-key is held. G1, still held, isn't reported as pressed; its later release sends one more empty G-key report.
+  - Software to hardware mode: with the lock's reply, the G-key report says no G-key is held, and no `KEY_F1` press arrives on evdev; the later release of G1 sends nothing.
+  - After each mode change the keyboard also reports the state of M1–M3 (`0x8020`) and MR (`0x8030`), all released.
+  - Once, in an earlier run, an unlock request sent while G1 was held got no reply within 1 s; the lock request right after was answered. It didn't happen again, so the service retries a request that isn't answered.
+- **Xbox pad button codes:** over the adapter and over a USB cable, A sends `BTN_SOUTH` (0x130), B `BTN_EAST` (0x131), **X `BTN_NORTH` (0x133)** and **Y `BTN_WEST` (0x134)**, as xpad does (`BTN_X` and `BTN_Y` are the same codes), so the pad's roles match the Xbox 360 identity's labels.
+- **The pad over a USB cable** on the reference machine is handled by xone too, not `xpad`: the same `045e:02ea`, bus `0x0006`, version `0x0511`, name, buttons, axis ranges (sticks ±32768 with fuzz 16 and flat 128, triggers 0–1023) and force feedback, a non-placeholder `uniq`, with `phys` `gip1.0/input0` (a second GIP bus) instead of the adapter's `gip0.0/input0`. Plugging the cable in while the adapter was connected was enough. With `xpad` (a distro without xone): not checked.
+- **Udev properties of an xone pad:** the pad's own ids (`045e:02ea`) are only on its input device (`PRODUCT=6/45e/2ea/511` and the sysfs `id/` attributes, `ATTRS{id/vendor}` and `ATTRS{id/product}` in a rule). `ID_VENDOR_ID`, `ID_MODEL_ID`, `ID_USB_VENDOR_ID` and `ID_USB_MODEL_ID` carry the adapter's `045e:02fe` (`ID_MODEL=XBOX_ACC`), on the event node and on the input device.
+- **Suspend on hardware** (the M1 retry, `config-checklist`, deep sleep): the side panel's remaps worked again after resume, with no key stuck. But the service did a full release on the way: the kernel spent **11.4 s between suspend entry and exit**, with every process frozen and the monotonic clock running, so on thaw the service's 1 s grace for an inactive session and its 2 s engine timeout had both expired before the engine thread had run ("the engine didn't answer within 2 s", virtual devices destroyed and re-created). Fixed in M2 step 1: those waits count only time the service was running, and the watchdog check skips a tick that woke late; the `freeze` scenario plays this with `SIGSTOP` and `SIGCONT` in the VMs.
+  - **With that fix, a second run still released everything:** NVIDIA's sleep scripts switch to their own virtual terminal, so the session is really inactive while the service runs. `nvidia-suspend.service` switched about 1.5 s before the freeze (KWin then lost the display, "EACCES"); after the thaw, `PrepareForSleep(false)` and `nvidia-resume.service`'s switch back came about 1.3 s later. Both exceed the 1 s grace.
+  - **With the second fix** (no release for an inactive session while a suspend is under way or in the second after it), a third run kept everything: no release and no virtual device destroyed; in a fourth, the side panel's remaps worked before suspend and after resume.
+- **The Xbox Wireless Adapter after suspend:** on resume, xone removes the adapter's GIP bus, so the pad disappears (its node removed). The pad comes back as a new input device (a new `inputN`) once it reconnects, about 50 s later in this run.
+
+### G-keys on hardware (ROADMAP M2 step 3, 2026-12-01)
+Checked by the author with the release build run in a terminal and `crates/sim/fixtures/config-g-keys/` (G2 → A, M1 → B, MR → next profile), all as expected:
+- The keyboard is put in hardware mode when the service starts, then unlocked for the preset (about 20 ms after its virtual keyboard was created); G2 and M1 send their mappings and G1, unmapped, types F1 through the virtual keyboard.
+- MR switches profile; the G-keys are locked again (G1 types F1 from the keyboard) and unlocked when the profile comes back.
+- The emergency stop locks them; resuming unlocks them.
+- After suspend and resume the G-keys stay remapped (the mode is sent again on resume).
+- After the service is killed, the G-keys stay unlocked and send nothing; `--restore-devices` puts them back in hardware mode.
+
+### Naga panel in use on hardware (ROADMAP M2 step 4a, 2026-12-01)
+Checked by the author with the release build run in a terminal and `crates/sim/fixtures/config-panels/` (side 1 → A on the 12-button panel, B on the 7-button panel), all as expected:
+- Swapping to the 7-button, 2-button and 12-button panels selects each one a moment later (the swap report held for 1 s); side 1 follows the panel in use.
+- The panel in use is saved per slot and used at the next start.
+- With a wrong saved panel (the 12-button panel attached while the service was stopped, the 7-button panel saved), a press of side 8 selects the 12-button panel; that press itself goes through unchanged.
+
+### Naga DPI on hardware (ROADMAP M2 step 4b, 2026-12-01)
+Checked by the author with the release build run in a terminal and `crates/sim/fixtures/config-dpi/` (stages 800, 1800, 3200, starting on stage 2; side 5 next stage, side 6 holds stage 1), all as expected:
+- The preset starts on stage 2; side 5 steps through the stages with their notifications; side 6 holds stage 1 while held.
+- Pause, the emergency stop and suspend give the mouse its own DPI (8000) back; resuming and waking put the stage back.
+- Replugged, the mouse comes back on stage 2.
+- Killed, the service leaves the stage DPI; `--restore-devices` writes the own DPI back.
+- Afterwards the mouse's current and stored DPI were both 8000 (`naga_dpi.py read`): nothing was written to its onboard storage.
+
+### Virtual pad on hardware (ROADMAP M2 step 5a, 2026-12-01)
+Checked by the author with the release build run in a terminal, `crates/sim/fixtures/config-pad/` (LT → A, X → key A, RB with turbo) and KDE's Game Controller settings page:
+- *Identify* rumbles the pad twice.
+- The virtual "Microsoft X-Box 360 pad" works: A, the sticks, the d-pad; LT past half its travel presses A and its axis stays still; RT moves its axis smoothly; X types A (`q` on AZERTY) through the companion keyboard while the viewer shows nothing for X.
+- The real "Microsoft Xbox Controller" is listed next to it and stays still (the ghost, until the helper, step 6).
+- Paused, the virtual pad goes and the real pad works again.
+- RB with turbo can't be judged in the settings viewer, which redraws too rarely for 50 ms presses (pressed, released or flickering at random); in the test VMs the virtual pad's RB goes down every 100.0 ms and stays down 50 ms (`pad` scenario, kernel timestamps).
+
+### Virtual pads by slot and Controller 1 on hardware (ROADMAP M2 step 5b, 2026-12-02)
+Checked by the author with the release build run in a terminal and KDE's Game Controller settings page, all as expected:
+- `config-pad`: the pad switched off keeps its "Microsoft X-Box 360 pad"; switched on again, it drives the same one (still a single virtual pad). On *Desktop* (no entry) the virtual pad stays as pure pass-through (LT moves its own axis); the pad switched off there, the virtual pad goes.
+- `config-c1` (the G910's A key → A on Controller 1, the pad has no preset): with the pad off, a virtual pad appears at start and the key presses its A; the pad switched on takes it over (still a single virtual pad), and both the pad's buttons and the key work on it.
+- Two identical pads (co-op) are supported in theory and covered by the `coop` scenario, untested on hardware (one pad on hand).
+- A pad without a usable serial that comes back on another port takes over the only kept virtual pad of its type whose last pad had none (`SPEC.md` §4.2 rule 3): covered by the `pad-moved` scenario with simulated pads, untested with a real pad (the reference pad has a serial).
+
+### The controller helper on the reference machine (ROADMAP M2 step 7, 2026-12-02)
+The author's checklist, with the helper's release build installed by the author and the service run from a terminal, the xone pad through the adapter, preset `config-pad` (`crates/sim/fixtures/`).
+- **Hidden while remapped:** the pad's event and `js` nodes `0 root:root`; Identify rumbles it through the service's open file.
+- **Ember Knights (Proton):** works with **Steam Input off and on**; one player, the remaps (LT as A, RB repeating) apply in both; Steam lists one controller. Steam Input's own remapping on top of ours wasn't tried.
+- **Rumble forwarding:** another game rumbled the pad while it was remapped (through the virtual pad). Ember Knights didn't rumble during the check; what makes it rumble is unknown.
+- **Pad turned off and on** during the game: the same player again, remapped, hidden from the start.
+- **A switch to a text console** (about 10 s) and back, and **suspend and resume**: remapped and hidden again.
+- **Service killed:** the nodes back to `660 root:input` at once; hidden again when it restarts. **Helper killed** (twice): its cleanup shows the pad, the socket starts a new helper and the service hides it again, all within about 0.2 s (journal timestamps). **Clean stop:** `660 root:input`.
+- The controller's companion device (the service's virtual keyboard and mouse for it) carries the pad's ids; it's virtual and not a joystick, so it's never hidden.
+
+### Player order in SDL games (ROADMAP M2 step 7, 2026-12-02)
+`run/pad-order.py` lists the controllers in SDL's index order (what games number players by) through the VM's own SDL3 (3.4, with `sdl2-compat`), in the Nobara KDE and Bazzite KDE test VMs with simulated pads and the controller helper installed (scenario `player-order`).
+- **A game already running** adds pads in the order they appear: the virtual pads in creation order.
+- **A game started afterwards** lists them in creation order too, **not by event number** (the second virtual pad on `event6`, the first on `event10`: still first, second) **and not by sysfs path as text** (the first on `input7`, the second on `input10`: still first, second). `inputN` numbers only grow, so this is creation order.
+- **No ghost pad:** a pad hidden from the start never shows up in a running game's list; a pad hidden later shows up until its hide, then only its virtual pad.
+- Inferred, not checked: since the order isn't by path, a Native pad of another type lands by when its device was created, physical or not; physical pads can't be simulated. Proton's own enumeration (`winebus`) isn't covered: only with a game.
+
+### Root helper spike (ROADMAP M2 step 6, 2026-12-02)
+`helper_hide.sh` (the hide and restore rules by hand) and `fd_pass.py` (root hands the hidden node to the user), as root in the Nobara KDE and Bazzite KDE test VMs, with the author's pad passed through from the reference machine (libvirt USB passthrough).
+- **xone doesn't work through USB passthrough.** With the Xbox Wireless Adapter, `xone_dongle` loaded its firmware but the pad never connected (pairing included); with the pad on a USB cable, `xone_wired` made its GIP bus but the pad never registered on it. After the VM released it, the adapter didn't enumerate on the host (`Invalid ep0 maxpacket`) until it was unplugged and plugged in again. The VM also binds the adapter to `mt76x2u` (Wi-Fi) first; the reference machine has a local rule that gives it to `xone_dongle`. So the spike used the wired pad with **`xpad`**, which works through passthrough; the hide rules don't depend on the driver.
+- **The pad over a USB cable with `xpad`:** "Microsoft X-Box One S pad", bus **USB (`0x0003`)**, `045e:02ea`, version `0x0511`, `phys` `usb-…-4/input0`; the same buttons (A `BTN_SOUTH`, B `BTN_EAST`, X `BTN_NORTH`, Y `BTN_WEST`…), axes (sticks, triggers, hat) and force feedback as over xone. Over xone (adapter or cable) its bus is `0x0006`, so its definition lists both.
+- **Hide** (rules in `/run/udev/rules.d/`, `72-` and `99-zz-`, matching `ATTRS{id/vendor}` / `ATTRS{id/product}` and not `/devices/virtual/`): the joystick event and `js` nodes become mode 0, `root:root`, with no ACL and no `uaccess` tag; the user can't open them (`EACCES`). Both rule files pass `udevadm verify`.
+- **Handing the node out:** root opens the hidden node and passes the open file over a Unix socket (`SCM_RIGHTS`), then closes its own copy; the user grabs it and reads every press.
+- **Programs that already had it open:** the announce (a synthetic remove, then add, `udevadm trigger`) shows them the pad removed and added again, which is what SDL and Steam act on; reopening it then fails. A program that ignores udev keeps its file without errors and, with the service's grab, reads nothing. The input device's `inputN` doesn't change with a hide.
+- **Session switch:** after a switch to a text console and back, the hidden nodes stay without ACL (logind doesn't grant it back without the `uaccess` tag). Nobara and Bazzite alike.
+- **Reconnect while hidden** (the USB device re-authorized): the pad comes back as a new input device (a new `inputN`), hidden from the start.
+- **Restore** must announce (remove, then add): with a change event only, the nodes came back mode `060`, `root:root`. With the announce: `root:input`, 660 (664 for `js` on Nobara), the ACL and the `uaccess` tag back.
+- **The app's own virtual pads:** under a rule for `045e:028e`, a uinput pad with that id stays visible (`root:input` 660): the `/devices/virtual/` exclusion works.
+- **InputPlumber** is active in the Nobara VM, as on a fresh Nobara install (installed but disabled on the reference machine), and inactive in the Bazzite VM; in both it left the `xpad` pad alone. No SELinux denial from the rules on Bazzite.
+
+### Simulated HID devices in the test VMs (ROADMAP M2 step 2, 2026-12-01)
+Checked with the `vendor-sim` scenario on Nobara KDE and Bazzite KDE.
+- **Bazzite ships OpenRazer** (`openrazer` and `kmod-openrazer` packages): its `razermouse` module claims `hid:b0003g*v00001532p00000067`, i.e. a Naga Trinity on the USB bus, so on Bazzite a real Naga is driven by OpenRazer's driver rather than `hid-generic`. `hid-logitech-hidpp` doesn't claim the G910 (`046d:c335`).
+- **uhid devices on the virtual bus (`0x06`) get `hid-generic` only**, whatever their vendor and product ids, so the simulator uses that bus; a USB bus with the Naga's ids would let OpenRazer's driver bind to a device that has no USB device behind it.
+- **The kernel makes evdev nodes only from application collections it maps** (Generic Desktop, consumer…): a uhid device whose descriptor holds only vendor-page collections gets a hidraw node and no evdev node. The Naga's real interface 1 collections on Generic Desktop usage 0 are what give its `ABS_MISC`-only node.
+- **A set-feature request uhid never answers fails with `EIO` after about 5.2 s**; on the real Naga the same stall gave `ETIMEDOUT` after 5 s.
+- **Access to a simulated hidraw node:** a udev rule matching the parent HID device's `HID_PHYS` through `IMPORT{parent}` gave no ACL; matching `DEVPATH=="/devices/virtual/misc/uhid/*"` works.
+
 ## Not verified yet
 Each item names the roadmap item that will check it.
-- **Root helper** on the xone pad: hide and restore, programs that already had it open drop it, logind behaviour on a session change, crash cases, reconnect while hidden, a new pad of a type that has virtual pads created hidden from the start (ROADMAP M2, controller helper spike).
+- **Root helper with xone pads** (the spike used `xpad`, xone fails through USB passthrough), and the helper's crash cases (service killed, helper killed, both): with the helper itself, on the reference machine (ROADMAP M2 steps 6 and 7).
 - **Ghost controller** in a game that gives player 1 to the first pad it finds, to confirm the helper fixes it. Needs such a game (ROADMAP M2).
-- **Rumble forwarding** from the virtual pad to the real one (ROADMAP M2).
-- **Xbox Wireless Adapter after suspend:** whether it re-enumerates on resume, so its pads reconnect (ROADMAP M2).
-- **Naga DPI** over the Razer protocol, with its allowed range and step (ROADMAP M2, DPI spike).
-- **G910 G-keys in hardware mode:** whether G1–G9 send `MSC_SCAN` values different from the real F1–F9 keys, so press to find can tell them apart under No preset (ROADMAP M2).
-- **Xbox pad over a USB cable** (`xpad`): its VID:PID and `uniq`, compared with the same pad over the adapter (ROADMAP M2).
+- Low priority: **Steam Input's own remapping layered on ours** (a Steam Input layout applied to our virtual pad). Expected to work like on any Xbox 360 pad; a README note for friends in M5.
+- **The pad's `uniq` over a cable and over the adapter:** whether it's the same value (ROADMAP M2).
 - Optional: Ember Knights' usable turbo rate on X (attack) (ROADMAP M2).
-- **Virtual pad creation order vs player order:** that games number virtual pads in the order they are created, for a game already running and for one started afterwards (`eventN` numbers are reused; each game library enumerates its own way: by sysfs path as text, physical pads would come before `/devices/virtual/` ones) (ROADMAP M2, ADR 0009).
-- **G910 mode change with a G-key held:** what the keyboard sends when the G-key mode changes while a G-key is held, in both directions (ROADMAP M2).
-- **Udev properties of xone pads:** which carry the adapter's `045e:02fe` and which the pad's `045e:02ea` (ROADMAP M2).
-- **Helper hide rules across a session switch:** that the pad's ACL stays removed after a VT switch, also on Bazzite with InputPlumber (ROADMAP M2).
+- **Player order under Proton** (`winebus`): checked for native SDL3 games (Player order in SDL games, above), not for a Proton game, and not with a physical Native pad of another type (ROADMAP M2 step 7, ADR 0009).
+- **The hide rules with InputPlumber managing the pad** (it was inactive in Bazzite and left the `xpad` pad alone in Nobara) (ROADMAP M5, Bazzite test matrix).
+- **A Naga Trinity on Bazzite with OpenRazer's driver:** its evdev and hidraw nodes, whether DPI requests from the app work alongside `openrazer-daemon`, and whether the daemon changes the DPI by itself (ROADMAP M5).
 - **ACLs after the access rule is installed or removed:** whether `/dev/uinput` and the input nodes get or lose their ACL without a replug (ROADMAP M5).
-- **Steam Input on** with the real pad hidden by the helper: whether games then work through Steam Input wrapping our virtual pad, or Steam Input must stay off (ROADMAP M2).
-- **Suspend and resume on hardware** (the service releases what it holds before suspend and keeps running after): checked only in the test VM; the reference machine doesn't resume reliably for reasons outside the app (ROADMAP M1, to retry once that's fixed).
+- **InputPlumber running** while the service starts: the warning and the `status` line (ROADMAP M2 step 5b; InputPlumber isn't active in the Bazzite test VM, so only its absence is tested).
 - **Absolute cursor with display scaling** other than 100 %: that KWin's logical coordinates match the absolute pointer's range (ROADMAP M3).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
 - **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).
+- **The Xbox 360 identity's stick and trigger ranges and version** (`data/virtual-pads/xbox360.toml`) on a real pad that reports it, e.g. the 8BitDo in XInput mode; read from the xpad source until then (ROADMAP, After v1).
 - **Steam Controller (newer model)**, once on hand: kernel driver and evdev nodes, hidraw use by Steam, back buttons, trackpad and gyro events, behaviour without the Steam client (ROADMAP, After v1).

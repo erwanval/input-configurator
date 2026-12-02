@@ -1,0 +1,126 @@
+# M2 step 5a: a controller through its virtual Xbox 360 pad (SPEC §5.2 Controllers, Virtual
+# devices), with the simulated Xbox One pad. A preset sends the pad through a virtual pad that
+# udev and KWin see as a joystick: buttons by standard role, sticks scaled, a trigger as a button
+# at its press point or its analog value scaled, the d-pad, keys through the companion keyboard;
+# rumble a game sends the virtual pad reaches the real one; Identify rumbles it twice.
+version = 1
+
+[devices]
+pad = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-pad"]
+[[steps]]
+create = "pad"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+expect-absent = ["ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1"]
+within-ms = 3000
+
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 4000 > ../out.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+# A by its standard role; the left stick scaled (the same range here).
+[[steps]]
+tap = "pad/#0/BTN_SOUTH"
+[[steps]]
+emit = "pad/#0/ABS_X"
+value = 16000
+# LT past its press point (50 % of 0-1023) presses A; released 5 % below.
+[[steps]]
+emit = "pad/#0/ABS_Z"
+value = 800
+[[steps]]
+emit = "pad/#0/ABS_Z"
+value = 0
+# RT unmapped: its analog value, scaled to 0-255.
+[[steps]]
+emit = "pad/#0/ABS_RZ"
+value = 1023
+[[steps]]
+emit = "pad/#0/ABS_HAT0X"
+value = -1
+[[steps]]
+emit = "pad/#0/ABS_HAT0X"
+value = 0
+# X (BTN_NORTH) types A on the companion keyboard.
+[[steps]]
+tap = "pad/#0/BTN_NORTH"
+# `ic-sim watch` reads each node in turn: the order holds per node, not across them.
+[[steps]]
+exec = ["grep", "pad/1", "../out.log"]
+expect = [
+  "input-configurator/pad/1 BTN_SOUTH 1", "input-configurator/pad/1 BTN_SOUTH 0",
+  "input-configurator/pad/1 ABS_X 16000",
+  "input-configurator/pad/1 BTN_SOUTH 1", "input-configurator/pad/1 BTN_SOUTH 0",
+  "input-configurator/pad/1 ABS_RZ 255",
+  "input-configurator/pad/1 ABS_HAT0X -1", "input-configurator/pad/1 ABS_HAT0X 0",
+]
+expect-absent = ["ABS_Z ", "KEY_A"]
+within-ms = 5000
+[[steps]]
+exec = ["grep", "companion", "../out.log"]
+expect = [
+  "input-configurator/companion/xbox-one-controller/1 KEY_A 1",
+  "input-configurator/companion/xbox-one-controller/1 KEY_A 0",
+]
+expect-absent = ["BTN_SOUTH"]
+within-ms = 5000
+
+# RB with turbo (100 ms): held about half a second, it presses and releases RB several times.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/1 --for-ms 1500 --times on > ../turbo.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+press = "pad/#0/BTN_TR"
+[[steps]]
+wait-ms = 520
+[[steps]]
+release = "pad/#0/BTN_TR"
+[[steps]]
+exec = ["sh", "-c", "grep 'BTN_TR' ../turbo.log; [ $(grep -c 'BTN_TR 1' ../turbo.log) -ge 5 ]"]
+within-ms = 3000
+
+# Rumble from a game on the virtual pad reaches the real pad.
+[[steps]]
+exec = ["ic-sim", "rumble", "input-configurator/pad/1", "--ms", "100"]
+expect = ["played and erased"]
+[[steps]]
+state = "pad"
+expect = ["upload id 0 FF_RUMBLE strong 0xc000 weak 0x4000 length 100 ms", "play id 0 count 1", "erase id 0"]
+within-ms = 2000
+# Identify: two pulses of 300 ms.
+[[steps]]
+exec = ["input-configurator-service-sim", "identify", "xbox-one-controller/1"]
+[[steps]]
+state = "pad"
+expect = ["length 300 ms", "count 1", "count 1", "erase"]
+within-ms = 3000
+
+# Paused: the virtual pad goes, the real pad is native again.
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Paused"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+exit-code = 1
+within-ms = 3000
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

@@ -51,6 +51,8 @@ impl T {
                 bindings: bindings.iter().cloned().collect(),
                 hires_wheel: true,
                 hires_hwheel: true,
+                vendor: false,
+                pad: None,
             },
         })
     }
@@ -789,6 +791,8 @@ fn a_node_without_hi_res_codes() {
             bindings: [(up(), to_keys(&[KEY_A]))].into_iter().collect(),
             hires_wheel: false,
             hires_hwheel: false,
+            vendor: false,
+            pad: None,
         },
     });
     // Each step counts as 120 units; passed-through steps get the hi-res code.

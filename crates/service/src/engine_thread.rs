@@ -4,7 +4,7 @@
 //! grabs), and reports state changes. It never does a blocking call besides device ioctls and
 //! uinput writes: files and the IPC belong to the control thread.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,15 +12,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, select_biased};
+use ic_codes::{Code, EventType};
+use ic_core::engine::PAD_IDS;
 use ic_core::engine::{DeviceId, Input, NodeId, Output, PauseReason, Stream};
 use ic_core::session::{Request, Session};
-use ic_definitions::VirtualDevice;
+use ic_definitions::{OWN_PHYS, VirtualDevice, VirtualPad, shipped_virtual_pad};
 use ic_model::ids::SlotRef;
 use ic_model::mapping::PresetTarget;
 
 use crate::latency::Latency;
 use crate::safety::{Clock, Heartbeat, Safety};
-use crate::{evdev, reader};
+use crate::{device_thread, evdev, razer_thread, reader};
 
 /// A node is grabbed for a new virtual device only once udev has processed the device's event
 /// node, plus this margin: the compositor opens it then, and events sent before that are lost
@@ -48,11 +50,18 @@ pub enum Command {
         grabbed: Arc<AtomicBool>,
         /// Read all the time by the reader; otherwise the reader is told while it's grabbed.
         always: bool,
+        /// A pad hidden from the start: grabbed at once (`nodes::attach`).
+        fresh: bool,
     },
-    /// What the device's virtual device is made from.
+    /// A vendor node (the G910's HID++ interface), served by the device thread: its grab is
+    /// the G-key unlock.
+    VendorNode { id: NodeId, device: DeviceId },
+    /// What the device's virtual device is made from: its keyboard and mouse identity (a
+    /// controller's companion), and for a controller, its virtual pad's identity.
     Device {
         id: DeviceId,
         identity: VirtualDevice,
+        pad: Option<VirtualPad>,
     },
 }
 
@@ -86,6 +95,24 @@ pub enum Report {
         id: String,
         by_button: bool,
     },
+    /// A key showed which panel is attached: save it in the state file.
+    VariantSelected {
+        slot: SlotRef,
+        variant: String,
+    },
+    /// Slots held by kept virtual pads, for slot assignment.
+    PadsHeld(Vec<SlotRef>),
+    /// The types that have virtual pads and the pads driving one, for the controller helper.
+    Virtualised {
+        types: BTreeSet<String>,
+        devices: BTreeSet<DeviceId>,
+    },
+    /// A button changed a mouse's DPI: notify.
+    DpiChanged {
+        slot: SlotRef,
+        dpi: u32,
+        stage: usize,
+    },
     /// A device preset switched from a button, for this session only.
     PresetSwitched {
         slot: SlotRef,
@@ -106,6 +133,14 @@ impl Timed {
     }
 }
 
+/// The threads that talk to vendor protocols (ADR 0016).
+pub struct Vendor {
+    /// HID++ and panel reports.
+    pub hid: device_thread::Handle,
+    /// Razer requests (DPI).
+    pub razer: razer_thread::Handle,
+}
+
 pub struct Channels {
     pub emergency: Receiver<()>,
     pub events: Receiver<Timed>,
@@ -123,6 +158,8 @@ struct NodeFile {
     file: Arc<File>,
     grabbed: Arc<AtomicBool>,
     always: bool,
+    /// Hidden from the start: its grab doesn't wait for its buttons.
+    fresh: bool,
 }
 
 /// The devices the engine thread acts on.
@@ -132,8 +169,22 @@ struct Devices {
     event_time: Option<u64>,
     latency: Arc<Mutex<Latency>>,
     nodes: HashMap<NodeId, NodeFile>,
+    /// Vendor nodes and their device; the ones unlocked.
+    vendor: HashMap<NodeId, DeviceId>,
+    unlocked: HashSet<NodeId>,
+    hid: device_thread::Handle,
+    razer: razer_thread::Handle,
     identities: HashMap<DeviceId, VirtualDevice>,
+    pads: HashMap<DeviceId, VirtualPad>,
     virtuals: HashMap<DeviceId, (ic_uinput::Device, Settle)>,
+    /// Pads' companion keyboards and mice.
+    companions: HashMap<DeviceId, ic_uinput::Device>,
+    /// Virtual pads are numbered in creation order: `input-configurator/pad/<n>` (ADR 0018).
+    pads_made: u32,
+    /// Each virtual pad's `<n>` (its `phys`), for the log.
+    pad_numbers: HashMap<DeviceId, u32>,
+    /// Each virtual pad's real pad, if one drives it now.
+    pad_device: HashMap<DeviceId, Option<DeviceId>>,
     /// Grabs waiting for the settle delay or for keys to be released.
     pending: Vec<NodeId>,
     waiting: HashSet<NodeId>,
@@ -144,6 +195,7 @@ struct Devices {
 pub fn spawn(
     mut session: Session,
     reader: reader::Handle,
+    vendor: Vendor,
     ch: Channels,
     safety: Safety,
     clock: Arc<Clock>,
@@ -163,8 +215,17 @@ pub fn spawn(
                 event_time: None,
                 latency: ch.latency.clone(),
                 nodes: HashMap::new(),
+                vendor: HashMap::new(),
+                unlocked: HashSet::new(),
+                hid: vendor.hid,
+                razer: vendor.razer,
                 identities: HashMap::new(),
+                pads: HashMap::new(),
                 virtuals: HashMap::new(),
+                companions: HashMap::new(),
+                pads_made: 0,
+                pad_device: HashMap::new(),
+                pad_numbers: HashMap::new(),
                 pending: Vec::new(),
                 waiting: HashSet::new(),
                 releasing: Vec::new(),
@@ -201,12 +262,35 @@ pub fn spawn(
                     },
                     recv(ch.commands) -> m => match m {
                         Ok(Command::Do { request, done }) => (request, done),
-                        Ok(Command::Node { id, device, file, grabbed, always }) => {
-                            devices.nodes.insert(id, NodeFile { device, file, grabbed, always });
+                        Ok(Command::Node {
+                            id,
+                            device,
+                            file,
+                            grabbed,
+                            always,
+                            fresh,
+                        }) => {
+                            devices.nodes.insert(
+                                id,
+                                NodeFile {
+                                    device,
+                                    file,
+                                    grabbed,
+                                    always,
+                                    fresh,
+                                },
+                            );
                             continue;
                         }
-                        Ok(Command::Device { id, identity }) => {
+                        Ok(Command::VendorNode { id, device }) => {
+                            devices.vendor.insert(id, device);
+                            continue;
+                        }
+                        Ok(Command::Device { id, identity, pad }) => {
                             devices.identities.insert(id, identity);
+                            if let Some(pad) = pad {
+                                devices.pads.insert(id, pad);
+                            }
                             continue;
                         }
                         Err(_) => return,
@@ -325,6 +409,26 @@ fn perform_all(
                 Output::PresetSwitched { slot, preset } => {
                     report(Report::PresetSwitched { slot, preset })
                 }
+                Output::VariantSelected { slot, variant } => {
+                    report(Report::VariantSelected { slot, variant })
+                }
+                Output::PadsHeld(slots) => report(Report::PadsHeld(slots)),
+                Output::Virtualised { types, devices } => {
+                    report(Report::Virtualised { types, devices })
+                }
+                Output::PadAttached { pad, device } => {
+                    devices.pad_device.insert(pad, device);
+                    devices
+                        .reader
+                        .send(reader::Command::PadAttached { pad, device });
+                }
+                Output::DpiChanged { slot, dpi, stage } => {
+                    report(Report::DpiChanged { slot, dpi, stage })
+                }
+                // Queued, never waited for: a stuck mouse blocks a request for 5 s.
+                Output::SetDpi { device, dpi } => devices
+                    .razer
+                    .send(razer_thread::Command::Set { device, dpi }),
                 // Answered at once, before the next queued event (`SPEC.md` §5.2 Lost events).
                 Output::Resync(node) => {
                     match devices.nodes.get(&node).map(|n| evdev::keys_held(&n.file)) {
@@ -345,6 +449,7 @@ impl Devices {
     fn perform(&mut self, out: Output, report: &impl Fn(Report)) {
         match out {
             Output::CreateVirtual(d) => self.create(d),
+            Output::CreateCompanion(d) => self.create_companion(d),
             Output::Grab(node) => {
                 // A waiting ungrab is cancelled: the node stays grabbed.
                 if let Some(i) = self.releasing.iter().position(|n| *n == node) {
@@ -366,6 +471,16 @@ impl Devices {
                 code,
                 value,
             } => {
+                // A real pad's own outputs are its keys and mouse output: its companion's. Its
+                // pad outputs go to its virtual pad, which has an id of its own.
+                if self.pads.contains_key(&device) {
+                    if let Some(c) = self.companions.get_mut(&device)
+                        && let Err(e) = c.write(&[ic_uinput::Event::new(ty, code, value)])
+                    {
+                        tracing::warn!("writing to the companion of device {device}: {e}");
+                    }
+                    return;
+                }
                 if let Some((v, _)) = self.virtuals.get_mut(&device) {
                     if let Err(e) = v.write(&[ic_uinput::Event::new(ty, code, value)]) {
                         // Never the event itself (ADR 0019).
@@ -381,7 +496,11 @@ impl Devices {
                 self.pending.retain(|n| *n != node);
                 self.releasing.retain(|n| *n != node);
                 self.waiting.remove(&node);
-                if let Some(n) = self.nodes.get(&node)
+                if self.vendor.contains_key(&node) {
+                    if self.lock(node) {
+                        report(Report::Ungrabbed(node));
+                    }
+                } else if let Some(n) = self.nodes.get(&node)
                     && n.grabbed.swap(false, Ordering::AcqRel)
                 {
                     if let Err(e) = evdev::grab(&n.file, false) {
@@ -402,9 +521,16 @@ impl Devices {
                 }
             }
             Output::DestroyVirtual(d) => {
+                self.companions.remove(&d);
+                if d >= PAD_IDS {
+                    self.pad_device.remove(&d);
+                }
                 self.reader.send(reader::Command::RemoveVirtual(d));
                 if self.virtuals.remove(&d).is_some() {
-                    tracing::info!("virtual device {d} destroyed");
+                    match self.pad_numbers.remove(&d) {
+                        Some(n) => tracing::info!("virtual pad {n} destroyed"),
+                        None => tracing::info!("virtual device {d} destroyed"),
+                    }
                 }
             }
             Output::SavePaused(_)
@@ -413,11 +539,37 @@ impl Devices {
             | Output::Switch { .. }
             | Output::Stream(_)
             | Output::ProfileSelected { .. }
-            | Output::PresetSwitched { .. } => {}
+            | Output::PresetSwitched { .. }
+            | Output::VariantSelected { .. }
+            | Output::PadAttached { .. }
+            | Output::PadsHeld(_)
+            | Output::Virtualised { .. }
+            | Output::DpiHold { .. }
+            | Output::SetDpi { .. }
+            | Output::DpiChanged { .. } => {}
         }
     }
 
     fn create(&mut self, d: DeviceId) {
+        if d >= PAD_IDS {
+            // The identity of its real pad's type (`SPEC.md` §5.2 Controllers), else Xbox 360.
+            let pad = self
+                .pad_device
+                .get(&d)
+                .copied()
+                .flatten()
+                .and_then(|real| self.pads.get(&real).cloned())
+                .or_else(|| shipped_virtual_pad("xbox360"));
+            let Some(pad) = pad else {
+                tracing::error!("no virtual pad identity");
+                return;
+            };
+            self.pads_made += 1;
+            self.pad_numbers.insert(d, self.pads_made);
+            let spec = pad_spec(&pad, self.pads_made);
+            self.created(d, &pad.name, ic_uinput::Device::create(&spec));
+            return;
+        }
         let Some(id) = self.identities.get(&d) else {
             tracing::error!("no identity for virtual device {d}");
             return;
@@ -434,14 +586,46 @@ impl Devices {
             leds: id.leds.clone(),
             ..ic_uinput::Spec::default()
         };
+        let name = id.name.clone();
+        self.created(d, &name, ic_uinput::Device::create(&spec));
+    }
+
+    /// A pad's companion keyboard and mouse.
+    fn create_companion(&mut self, d: DeviceId) {
+        let Some(id) = self.identities.get(&d) else {
+            return;
+        };
+        let spec = ic_uinput::Spec {
+            name: id.name.clone(),
+            bus: id.bus,
+            vendor: id.vid,
+            product: id.pid,
+            version: 1,
+            phys: id.phys.clone(),
+            keys: id.keys.clone(),
+            rel: id.rel.clone(),
+            leds: id.leds.clone(),
+            ..ic_uinput::Spec::default()
+        };
         match ic_uinput::Device::create(&spec) {
             Ok(v) => {
-                tracing::info!("virtual device \"{}\" created ({})", id.name, v.sysname());
+                tracing::info!("companion \"{}\" created ({})", id.name, v.sysname());
+                self.companions.insert(d, v);
+            }
+            Err(e) => tracing::error!("can't create the companion \"{}\": {e}", id.name),
+        }
+    }
+
+    fn created(&mut self, d: DeviceId, name: &str, made: std::io::Result<ic_uinput::Device>) {
+        match made {
+            Ok(v) => {
+                tracing::info!("virtual device \"{name}\" created ({})", v.sysname());
+                // LED changes (keyboards) and rumble requests (pads) come back on it.
                 match v.reader() {
                     Ok(file) => self
                         .reader
                         .send(reader::Command::AddVirtual { device: d, file }),
-                    Err(e) => tracing::warn!("no LED forwarding for \"{}\": {e}", id.name),
+                    Err(e) => tracing::warn!("nothing read back from \"{name}\": {e}"),
                 }
                 self.virtuals.insert(
                     d,
@@ -454,7 +638,7 @@ impl Devices {
                     ),
                 );
             }
-            Err(e) => tracing::error!("can't create \"{}\": {e}", id.name),
+            Err(e) => tracing::error!("can't create \"{name}\": {e}"),
         }
     }
 
@@ -463,8 +647,16 @@ impl Devices {
     /// desktop (`SPEC.md` §5.2). Returns `GrabFailed` inputs for the engine.
     fn try_grabs(&mut self, report: &impl Fn(Report)) -> Vec<Input> {
         let mut failed = Vec::new();
-        // Waiting ungrabs whose keys are all up (`SPEC.md` §5.2).
+        // Waiting ungrabs whose keys are all up (`SPEC.md` §5.2). A vendor node's lock doesn't
+        // wait: the keyboard ends a held G-key itself.
         for node in std::mem::take(&mut self.releasing) {
+            if self.vendor.contains_key(&node) {
+                if self.lock(node) {
+                    report(Report::Ungrabbed(node));
+                }
+                failed.push(Input::Ungrabbed(node));
+                continue;
+            }
             let Some(n) = self.nodes.get(&node) else {
                 continue;
             };
@@ -483,11 +675,46 @@ impl Devices {
         }
         let pending = std::mem::take(&mut self.pending);
         for node in pending {
+            if let Some(&device) = self.vendor.get(&node) {
+                match self.virtuals.get_mut(&device) {
+                    None => {
+                        report(Report::GrabFailed(
+                            node,
+                            "its virtual device couldn't be created".into(),
+                        ));
+                        failed.push(Input::GrabFailed(node));
+                    }
+                    Some((v, settle)) => {
+                        if !settle.settled(v) {
+                            self.pending.push(node);
+                            continue;
+                        }
+                        // Waits for the keyboard's answer: two attempts of 60 ms at most.
+                        if self.hid.mode(node, true) {
+                            self.unlocked.insert(node);
+                            report(Report::Grabbed(node));
+                        } else {
+                            report(Report::GrabFailed(
+                                node,
+                                "the keyboard didn't answer".into(),
+                            ));
+                            failed.push(Input::GrabFailed(node));
+                        }
+                    }
+                }
+                continue;
+            }
             let Some(n) = self.nodes.get(&node) else {
                 failed.push(Input::GrabFailed(node));
                 continue;
             };
-            let Some((v, settle)) = self.virtuals.get_mut(&n.device) else {
+            // A pad's node waits for its virtual pad, which has an id of its own.
+            let v_id = self
+                .pad_device
+                .iter()
+                .find(|(_, real)| **real == Some(n.device))
+                .map_or(n.device, |(pad, _)| *pad);
+            let Some((v, settle)) = self.virtuals.get_mut(&v_id) else {
                 report(Report::GrabFailed(
                     node,
                     "its virtual device couldn't be created".into(),
@@ -500,6 +727,7 @@ impl Devices {
                 continue;
             }
             match evdev::any_key_held(&n.file) {
+                _ if n.fresh => {}
                 Ok(false) => {}
                 Ok(true) => {
                     if self.waiting.insert(node) {
@@ -524,7 +752,7 @@ impl Devices {
                 failed.push(Input::GrabFailed(node));
                 continue;
             }
-            if evdev::any_key_held(&n.file).unwrap_or(true) {
+            if !n.fresh && evdev::any_key_held(&n.file).unwrap_or(true) {
                 let _ = evdev::grab(&n.file, false);
                 self.pending.push(node);
                 continue;
@@ -544,7 +772,29 @@ impl Devices {
         }
     }
 
+    /// Locks a vendor node's G-keys (hardware mode); whether it was unlocked.
+    fn lock(&mut self, node: NodeId) -> bool {
+        let was = self.unlocked.remove(&node);
+        if !self.hid.mode(node, false) {
+            tracing::warn!("node {node}: the keyboard didn't answer the lock");
+        }
+        was
+    }
+
     fn forget(&mut self, d: DeviceId) {
+        let vendor: Vec<NodeId> = self
+            .vendor
+            .iter()
+            .filter(|(_, dev)| **dev == d)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in vendor {
+            self.vendor.remove(&id);
+            self.unlocked.remove(&id);
+            self.pending.retain(|n| *n != id);
+            self.releasing.retain(|n| *n != id);
+            self.hid.send(device_thread::Command::Remove(id));
+        }
         let gone: Vec<NodeId> = self
             .nodes
             .iter()
@@ -558,5 +808,42 @@ impl Devices {
             self.waiting.remove(&id);
         }
         self.identities.remove(&d);
+    }
+}
+
+/// A virtual pad from its identity (`data/virtual-pads/`, ADR 0018): rumble with its effect
+/// count, even with no real pad attached (`SPEC.md` §5.2 Controllers).
+fn pad_spec(pad: &VirtualPad, n: u32) -> ic_uinput::Spec {
+    let code = |name: &str, ty| Code::from_name(name).filter(|c| c.ty == ty).map(|c| c.code);
+    ic_uinput::Spec {
+        name: pad.name.clone(),
+        bus: pad.bus.0,
+        vendor: pad.vid,
+        product: pad.pid,
+        version: pad.version_id,
+        phys: format!("{OWN_PHYS}pad/{n}"),
+        keys: pad
+            .buttons
+            .iter()
+            .filter_map(|b| code(b, EventType::Key))
+            .collect(),
+        abs: pad
+            .axes
+            .iter()
+            .filter_map(|(name, a)| {
+                Some(ic_uinput::Axis {
+                    code: code(name, EventType::Abs)?,
+                    value: 0,
+                    min: a.min,
+                    max: a.max,
+                    fuzz: a.fuzz,
+                    flat: a.flat,
+                    resolution: 0,
+                })
+            })
+            .collect(),
+        ff: vec![ic_uinput::FF_RUMBLE],
+        ff_effects_max: u32::from(pad.rumble_effects),
+        ..ic_uinput::Spec::default()
     }
 }

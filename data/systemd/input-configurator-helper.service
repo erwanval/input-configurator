@@ -1,0 +1,19 @@
+# The controller helper, started by its socket (SPEC §6.3 Controller helper; ADR 0001, 0021).
+# @HELPER@ is the helper binary's path (/usr/local/libexec/input-configurator/
+# input-configurator-helper), filled in by the root step (ROADMAP M5) or the test VM runner.
+# Installed in /etc/systemd/system/.
+[Unit]
+Description=Input Configurator controller helper
+Requires=input-configurator-helper.socket
+After=input-configurator-helper.socket systemd-udevd.service
+
+[Service]
+ExecStart=@HELPER@
+# Whatever way it stopped (idle, stopped, crashed, killed), pads it hid are shown again.
+ExecStopPost=@HELPER@ cleanup
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/udev
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK

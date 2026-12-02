@@ -9,7 +9,7 @@ xbox-type = true
 inputs = [
   { id = "pad/BTN_SOUTH", name = "A" },
   { id = "pad/BTN_EAST", name = "B" },
-  { id = "pad/BTN_NORTH", name = "X" },          # xpad sends X as BTN_X (= BTN_NORTH); xone to check in M2
+  { id = "pad/BTN_NORTH", name = "X" },          # BTN_X (= BTN_NORTH) with xone and xpad alike
   { id = "pad/BTN_WEST", name = "Y" },
   { id = "pad/BTN_TL", name = "LB" },
   { id = "pad/BTN_TR", name = "RB" },
@@ -26,11 +26,17 @@ inputs = [
   { id = "pad/ABS_RZ", name = "Right trigger" },
 ]
 
-# Over the Xbox Wireless Adapter (xone), which reports the evdev bus type BUS_VIRTUAL (0x06)
-# although the pad isn't under /devices/virtual/ (reference machine, 2026-11-28). The same pad
-# over a USB cable (xpad) is to check in M2, and may be added here as a second [[match]].
+# Over xone (the Xbox Wireless Adapter or a USB cable), which reports the evdev bus type
+# BUS_VIRTUAL (0x06) although the pad isn't under /devices/virtual/ (reference machine,
+# 2026-11-28).
 [[match]]
 bus = "virtual"
+vid = 0x045e
+pid = 0x02ea
+
+# Over a USB cable with xpad (a distro without xone): the same inputs (spikes/README.md, M2 step 6).
+[[match]]
+bus = "usb"
 vid = 0x045e
 pid = 0x02ea
 

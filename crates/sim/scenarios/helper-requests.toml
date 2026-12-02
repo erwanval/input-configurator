@@ -1,0 +1,77 @@
+# M2 step 6: the controller helper's checks (ADR 0021, SPEC §6.3), with a raw client and no
+# service. Requests the service never sends are refused: paths outside sysfs devices, a
+# keyboard, an event node instead of its input device, an `open` or `restore` of a type the
+# connection didn't hide, garbage. A user's hides survive a short switch to a text console
+# (suspend makes one) and are restored by the helper itself after 5 s of inactive session.
+version = 1
+
+[devices]
+pad1 = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+create = "pad1"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["python3", "-I", "../run/helper-client.py", "send",
+  "restore 045e 02ea",
+  "open @ic-sim/1-7/",
+  "hide /sys/devices/../../etc",
+  "hide /sys/devices/virtual/misc/uinput",
+  "hide @isa0060/serio0/",
+  "rm -rf /",
+  "hide @ic-sim/1-7/",
+  "open @ic-sim/1-7/",
+  "restore 045e 02ea",
+]
+expect = [
+  "hello ICFG-HELPER 1 ",
+  "restore 045e 02ea -> error 045e 02ea isn't hidden by this connection",
+  "open @ic-sim/1-7/ -> error 045e 02ea isn't hidden by this connection",
+  "hide /sys/devices/../../etc -> error not a sysfs device path",
+  "hide /sys/devices/virtual/misc/uinput -> error /sys/devices/virtual/misc/uinput: not an input device",
+  "hide @isa0060/serio0/ -> error ",
+  "rm -rf / -> error not a request",
+  "hide @ic-sim/1-7/ -> ok 045e 02ea",
+  "open @ic-sim/1-7/ -> ok",
+  "restore 045e 02ea -> ok",
+]
+[[steps]]
+exec = ["sh", "../run/helper-journal.sh"]
+expect = ["hiding 045e 02ea", "restoring 045e 02ea"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-7/"]
+expect = ["mode 660", " readable"]
+expect-absent = ["unreadable"]
+
+# A connection that stays: a short switch to a text console keeps its hides; a long one ends
+# them.
+[[steps]]
+exec = ["sh", "-c", "python3 -I ../run/helper-client.py hold 'hide @ic-sim/1-7/' 30 > ../hold.log 2>&1 < /dev/null &"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-7/"]
+expect = ["mode 0 root:root unreadable"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/away.sh", "2.5", "ic-sim/1-7/"]
+expect = ["mode 0 root:root"]
+expect-absent = ["mode 660"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-7/"]
+expect = ["mode 0 root:root unreadable"]
+[[steps]]
+exec = ["sh", "../run/away.sh", "7", "ic-sim/1-7/"]
+expect = ["mode 660"]
+expect-absent = ["mode 0 "]
+[[steps]]
+exec = ["sh", "../run/helper-journal.sh"]
+expect = ["no active local session: restoring what it hid"]
+[[steps]]
+exec = ["sh", "-c", "cat ../hold.log; pkill -f '^python3 -I [.][.]/run/helper-client[.]py hold' || true"]
+expect = ["hide @ic-sim/1-7/ -> ok 045e 02ea"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-7/"]
+expect = ["mode 660", " readable"]
+expect-absent = ["unreadable"]

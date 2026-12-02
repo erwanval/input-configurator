@@ -131,7 +131,8 @@ mod tests {
             Some("side")
         );
         assert_eq!(naga.role_for(&hidraw(1)), Some("panel"));
-        assert_eq!(naga.role_for(&hidraw(0)), None);
+        assert_eq!(naga.role_for(&hidraw(0)), Some("dpi"));
+        assert_eq!(naga.role_for(&hidraw(2)), None);
         assert_eq!(naga.default_variant("side"), Some("side12"));
 
         let g910 = shipped_for(Bus::USB, 0x046d, 0xc335).unwrap();

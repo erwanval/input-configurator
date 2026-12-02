@@ -1,0 +1,3 @@
+version = 1
+profile-order = ["dpi"]
+notify-dpi-change = true

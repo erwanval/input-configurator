@@ -87,6 +87,44 @@ pub struct NodeDef {
     pub leds: Vec<CodeRef>,
     #[serde(default)]
     pub switches: Vec<CodeRef>,
+    /// Force-feedback codes, by name (`FF_RUMBLE`…), and how many effects the node holds.
+    #[serde(default)]
+    pub ff: Vec<String>,
+    #[serde(default, rename = "ff-effects")]
+    pub ff_effects: u32,
+}
+
+/// Force-feedback codes from `linux/input-event-codes.h` (not in `ic-codes`, which covers what
+/// mappings use).
+pub const FF_CODES: [(&str, u16); 16] = [
+    ("FF_RUMBLE", 0x50),
+    ("FF_PERIODIC", 0x51),
+    ("FF_CONSTANT", 0x52),
+    ("FF_SPRING", 0x53),
+    ("FF_FRICTION", 0x54),
+    ("FF_DAMPER", 0x55),
+    ("FF_INERTIA", 0x56),
+    ("FF_RAMP", 0x57),
+    ("FF_SQUARE", 0x58),
+    ("FF_TRIANGLE", 0x59),
+    ("FF_SINE", 0x5a),
+    ("FF_SAW_UP", 0x5b),
+    ("FF_SAW_DOWN", 0x5c),
+    ("FF_CUSTOM", 0x5d),
+    ("FF_GAIN", 0x60),
+    ("FF_AUTOCENTER", 0x61),
+];
+
+fn ff_code(name: &str) -> Result<u16, String> {
+    FF_CODES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, c)| *c)
+        .ok_or_else(|| format!("unknown force-feedback code `{name}`"))
+}
+
+pub fn ff_name(code: u16) -> Option<&'static str> {
+    FF_CODES.iter().find(|(_, c)| *c == code).map(|(n, _)| *n)
 }
 
 /// One hidraw node, for the uhid simulator (vendor protocols, ROADMAP M2).
@@ -99,6 +137,12 @@ pub struct HidrawDef {
     pub pid: u16,
     /// The HID report descriptor, in hex.
     pub report_descriptor: String,
+    /// Written by hand, for a node the simulator makes (uhid): the vendor part of the report
+    /// descriptor, in hex, in application collections on a vendor usage page, so the kernel
+    /// makes no evdev node from it (the `[[nodes]]` are the evdev side). Reports keep the real
+    /// device's bytes.
+    #[serde(default)]
+    pub simulate: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -109,6 +153,10 @@ pub struct Description {
     pub nodes: Vec<NodeDef>,
     #[serde(default)]
     pub hidraw: Vec<HidrawDef>,
+    /// Written by hand: the fake firmware that answers the simulated hidraw nodes
+    /// (`firmware::by_name`).
+    #[serde(default)]
+    pub firmware: Option<String>,
 }
 
 impl Description {
@@ -127,6 +175,17 @@ impl Description {
             n.spec("test", i)
                 .map_err(|e| format!("node {i} ({}): {e}", n.name))?;
         }
+        for h in &d.hidraw {
+            if let Some(hex) = &h.simulate {
+                unhex(hex).map_err(|e| format!("hidraw `simulate`: {e}"))?;
+            }
+        }
+        if let Some(f) = &d.firmware {
+            crate::firmware::by_name(f)?;
+        }
+        if d.firmware.is_some() != d.hidraw.iter().any(|h| h.simulate.is_some()) {
+            return Err("`firmware` and a hidraw `simulate` go together".into());
+        }
         Ok(d)
     }
 
@@ -138,6 +197,9 @@ impl Description {
         }
         let _ = writeln!(out, "version = {VERSION}");
         let _ = writeln!(out, "name = {}", quote(&self.name));
+        if let Some(f) = &self.firmware {
+            let _ = writeln!(out, "firmware = {}", quote(f));
+        }
         for n in &self.nodes {
             out.push_str("\n[[nodes]]\n");
             if let Some(i) = n.interface {
@@ -179,6 +241,11 @@ impl Description {
                 }
                 out.push_str("]\n");
             }
+            if !n.ff.is_empty() {
+                let items: Vec<String> = n.ff.iter().map(|c| quote(c)).collect();
+                let _ = writeln!(out, "ff = [{}]", wrap(&items));
+                let _ = writeln!(out, "ff-effects = {}", n.ff_effects);
+            }
         }
         for h in &self.hidraw {
             out.push_str("\n[[hidraw]]\n");
@@ -189,6 +256,9 @@ impl Description {
             let _ = writeln!(out, "vid = {:#06x}", h.vid);
             let _ = writeln!(out, "pid = {:#06x}", h.pid);
             let _ = writeln!(out, "report-descriptor = \"{}\"", h.report_descriptor);
+            if let Some(sim) = &h.simulate {
+                let _ = writeln!(out, "simulate = \"{sim}\"");
+            }
         }
         out
     }
@@ -248,6 +318,12 @@ impl NodeDef {
             leds: resolve(&self.leds, EventType::Led)?,
             switches: resolve(&self.switches, EventType::Sw)?,
             props: self.properties.clone(),
+            ff: self
+                .ff
+                .iter()
+                .map(|c| ff_code(c))
+                .collect::<Result<_, _>>()?,
+            ff_effects_max: self.ff_effects,
         })
     }
 
@@ -263,6 +339,18 @@ impl NodeDef {
             _ => false,
         }
     }
+}
+
+/// Bytes from hex text.
+pub fn unhex(s: &str) -> Result<Vec<u8>, String> {
+    let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if !s.len().is_multiple_of(2) {
+        return Err("odd number of hex digits".into());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| format!("bad hex `{s}`")))
+        .collect()
 }
 
 fn quote(s: &str) -> String {
@@ -306,6 +394,8 @@ mod tests {
                 msc: NodeDef::codes_of(EventType::Msc, &[4]),
                 leds: NodeDef::codes_of(EventType::Led, &[0, 1]),
                 switches: vec![],
+                ff: vec!["FF_RUMBLE".into(), "FF_GAIN".into()],
+                ff_effects: 16,
             }],
             hidraw: vec![HidrawDef {
                 interface: Some(1),
@@ -313,7 +403,9 @@ mod tests {
                 vid: 0x1234,
                 pid: 0xabcd,
                 report_descriptor: "05010902".into(),
+                simulate: Some("0600ff0902a101c0".into()),
             }],
+            firmware: Some("razer-naga-trinity".into()),
         }
     }
 
@@ -338,11 +430,28 @@ mod tests {
         assert_eq!(spec.keys[0], 0x110);
         assert_eq!(spec.leds, [0, 1]);
         assert_eq!(spec.abs[0].flat, 128);
+        assert_eq!(
+            (spec.ff.as_slice(), spec.ff_effects_max),
+            (&[0x50, 0x60][..], 16)
+        );
         let mut no_iface = d.nodes[0].clone();
         no_iface.interface = None;
         assert_eq!(no_iface.spec("1-5", 3).unwrap().phys, "ic-sim/1-5/node3");
         assert!(d.nodes[0].sends(EventType::Key, 0x110));
         assert!(!d.nodes[0].sends(EventType::Key, 0x112));
+    }
+
+    #[test]
+    fn the_tracked_descriptions_parse() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("devices");
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            Description::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            n += 1;
+        }
+        assert!(n >= 3);
     }
 
     #[test]

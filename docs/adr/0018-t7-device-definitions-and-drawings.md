@@ -179,3 +179,12 @@ Found while implementing the grouping and `--list` (ROADMAP M0) on the reference
 
 ### 2026-11-29
 - **Checked in M1** (test VMs, `spikes/README.md`): the virtual keyboards and mice with `BUS_VIRTUAL` and the real vendor and product are classified as keyboard and mouse by udev, and as keyboard and pointer by KWin. Their `kcminputrc` section is in the author's M1 checklist, since it appears only once pointer settings are changed in KDE.
+
+### 2026-12-01
+Checked in ROADMAP M2 step 1 (`spikes/README.md`), with the author's agreement:
+- **The Naga Trinity's DPI range and step: 100–16,000 in steps of 50.** The mouse accepts any value from 100 to 30,000, written volatile only; 16,000 is its sensor's rated maximum.
+- **The xone pad's X and Y** send `BTN_NORTH` and `BTN_WEST` (as xpad's `BTN_X` and `BTN_Y`), so its roles match the Xbox 360 identity's labels.
+- **Over a USB cable, xone handles the pad too**, with the same ids, bus type, inputs and ranges: one type, with no second `[[match]]` needed. With `xpad` (a distro without xone) it isn't checked yet.
+- **The Xbox 360 identity's stick and trigger ranges and version** stay as read from the xpad source; checking them on a real pad that reports this identity moves to the 8BitDo spike (ROADMAP After v1), since none is on hand.
+- **A virtual pad's `<n>`** in `input-configurator/pad/<n>` (ROADMAP M2 step 5a, with the author): the order in which the service created it, from 1, counted while the service runs. It follows player order, since virtual pads are created in that order (`SPEC.md` §5.2 Controllers, Player order).
+- **The pad over a USB cable with `xpad`** (checked in ROADMAP M2 step 6, `spikes/README.md`): bus `usb`, `045e:02ea`, the same inputs as over xone; the Xbox One controller's definition gets a second `[[match]]` for it.

@@ -1,0 +1,6 @@
+version = 1
+name = "C1"
+
+# The G910 only: its A key presses A on Controller 1. The pad has no preset.
+[entries]
+"logitech-g910/1" = "c1"

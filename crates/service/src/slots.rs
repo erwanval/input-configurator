@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::devices::Device;
+use ic_definitions::Kind;
 
 /// What filled a slot last: its serial when usable, else its USB port path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,15 @@ use crate::devices::Device;
 pub enum Filler {
     Serial(String),
     PortPath(String),
+}
+
+/// What identifies a device across a restart in the session, as text: its type and its serial
+/// or USB port path (the slot map's rule). For files in `$XDG_RUNTIME_DIR` only.
+pub fn device_key(device: &Device) -> Option<String> {
+    Some(match Filler::of(device)? {
+        Filler::Serial(s) => format!("{} serial {s}", device.type_id),
+        Filler::PortPath(p) => format!("{} port {p}", device.type_id),
+    })
 }
 
 impl Filler {
@@ -62,6 +72,9 @@ pub struct Slots {
     types: BTreeMap<String, TypeSlots>,
     /// (type id, slot) currently filled by a connected device.
     filled: BTreeSet<(String, u32)>,
+    /// (type id, slot) whose virtual pad is kept while its pad is away: free only for the
+    /// device that last filled it (`SPEC.md` §4.2 rule 1).
+    held: BTreeSet<(String, u32)>,
 }
 
 impl Slots {
@@ -80,6 +93,7 @@ impl Slots {
                 session: f.session,
                 types: f.types,
                 filled: BTreeSet::new(),
+                held: BTreeSet::new(),
             },
             _ => Slots::new(session),
         }
@@ -123,9 +137,34 @@ impl Slots {
     pub fn connect(&mut self, device: &Device) -> u32 {
         let slot = self
             .remembered_slot(device)
+            .or_else(|| self.unclaimed_kept_slot(device))
             .unwrap_or_else(|| self.lowest_free(&device.type_id));
         self.fill(device, slot);
         slot
+    }
+
+    /// Rule 3, for a controller that neither its serial nor its port path matched: the only
+    /// slot of its type held by a kept virtual pad whose last pad had no usable serial (it was
+    /// matched by port path, so it may come back on another port). A kept virtual pad whose
+    /// last pad had a usable serial waits for that serial only.
+    fn unclaimed_kept_slot(&self, device: &Device) -> Option<u32> {
+        if device.kind != Kind::Controller {
+            return None;
+        }
+        let ts = self.types.get(&device.type_id);
+        let mut candidates = self
+            .held
+            .iter()
+            .filter(|(t, _)| *t == device.type_id)
+            .map(|(_, slot)| *slot)
+            .filter(|slot| {
+                !matches!(
+                    ts.and_then(|ts| ts.slots.get(&slot.to_string())),
+                    Some(Filler::Serial(_))
+                )
+            });
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first)
     }
 
     pub fn disconnect(&mut self, type_id: &str, slot: u32) {
@@ -143,8 +182,16 @@ impl Slots {
 
     fn lowest_free(&self, type_id: &str) -> u32 {
         (1..)
-            .find(|s| !self.filled.contains(&(type_id.to_owned(), *s)))
+            .find(|s| {
+                let k = (type_id.to_owned(), *s);
+                !self.filled.contains(&k) && !self.held.contains(&k)
+            })
             .expect("a free slot exists")
+    }
+
+    /// The slots held by kept virtual pads, as the session reports them.
+    pub fn hold(&mut self, held: BTreeSet<(String, u32)>) {
+        self.held = held;
     }
 
     fn fill(&mut self, device: &Device, slot: u32) {
@@ -183,7 +230,7 @@ fn port_segments(path: &str) -> Vec<u32> {
 mod tests {
     use super::*;
     use crate::devices::{Origin, Serial};
-    use ic_definitions::{Bus, Kind};
+    use ic_definitions::Bus;
 
     fn dev(port: Option<&str>, input: u32, serial: Option<&str>) -> Device {
         Device {
@@ -213,6 +260,59 @@ mod tests {
                 role: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_slot_held_by_a_kept_virtual_pad_is_free_only_for_its_own_pad() {
+        let a = dev(None, 5, Some("pad-a"));
+        let b = dev(None, 6, Some("pad-b"));
+        let mut slots = Slots::new("s");
+        assert_eq!(slots.connect(&a), 1);
+        // Pad a sleeps; its virtual pad is kept, so slot 1 is held.
+        slots.disconnect(&a.type_id, 1);
+        slots.hold(BTreeSet::from([(a.type_id.clone(), 1)]));
+        assert_eq!(slots.connect(&b), 2);
+        // Pad a wakes: its own slot.
+        assert_eq!(slots.connect(&a), 1);
+    }
+
+    #[test]
+    fn a_pad_with_no_serial_on_another_port_takes_the_only_kept_slot_without_one() {
+        let a = dev(Some("1-7"), 5, None);
+        let mut slots = Slots::new("s");
+        assert_eq!(slots.connect(&a), 1);
+        slots.disconnect(&a.type_id, 1);
+        slots.hold(BTreeSet::from([(a.type_id.clone(), 1)]));
+        // Back on another port: neither its serial (none) nor its port path matches.
+        let moved = dev(Some("1-9"), 8, None);
+        assert_eq!(slots.connect(&moved), 1);
+    }
+
+    #[test]
+    fn a_kept_slot_whose_pad_had_a_serial_waits_for_that_serial() {
+        let a = dev(Some("1-7"), 5, Some("pad-a"));
+        let mut slots = Slots::new("s");
+        assert_eq!(slots.connect(&a), 1);
+        slots.disconnect(&a.type_id, 1);
+        slots.hold(BTreeSet::from([(a.type_id.clone(), 1)]));
+        let other = dev(Some("1-9"), 8, None);
+        assert_eq!(slots.connect(&other), 2);
+    }
+
+    #[test]
+    fn with_two_kept_slots_without_serial_a_new_pad_takes_neither() {
+        let a = dev(Some("1-7"), 5, None);
+        let b = dev(Some("1-8"), 6, None);
+        let mut slots = Slots::new("s");
+        assert_eq!(slots.connect(&a), 1);
+        assert_eq!(slots.connect(&b), 2);
+        slots.disconnect(&a.type_id, 1);
+        slots.disconnect(&b.type_id, 2);
+        slots.hold(BTreeSet::from([
+            (a.type_id.clone(), 1),
+            (a.type_id.clone(), 2),
+        ]));
+        assert_eq!(slots.connect(&dev(Some("1-9"), 9, None)), 3);
     }
 
     #[test]

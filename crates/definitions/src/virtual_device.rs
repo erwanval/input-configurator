@@ -66,6 +66,15 @@ impl VirtualDevice {
             leds: vec![LED_NUML, LED_CAPSL, LED_SCROLLL],
         }
     }
+
+    /// A pad's companion keyboard and mouse, for its inputs mapped to keys or mouse buttons
+    /// (`SPEC.md` §5.2 Virtual devices): named like any device's, its own `phys`.
+    pub fn companion(type_name: &str, type_id: &str, slot: u32, vid: u16, pid: u16) -> Self {
+        VirtualDevice {
+            phys: format!("{OWN_PHYS}companion/{type_id}/{slot}"),
+            ..VirtualDevice::for_device(type_name, type_id, slot, vid, pid)
+        }
+    }
 }
 
 #[cfg(test)]

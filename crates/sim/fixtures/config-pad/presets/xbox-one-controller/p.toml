@@ -1,0 +1,16 @@
+version = 1
+name = "Pad"
+
+# LT presses A; X (BTN_NORTH on the xone pad) types A, through the companion keyboard; RB
+# keeps RB with turbo.
+[mappings."pad/ABS_Z"]
+action = "controller"
+button = "BTN_SOUTH"
+
+[mappings."pad/BTN_NORTH"]
+action = "key"
+keys = ["KEY_A"]
+
+[mappings."pad/BTN_TR"]
+action = "default"
+behaviour = "turbo"

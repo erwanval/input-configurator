@@ -1,0 +1,152 @@
+# M2 step 6: the controller helper (SPEC §5.2 Ghost controller, §6.3; ADR 0001, 0021), its test
+# build with simulated pads. A pad driving a virtual pad is hidden from every other program (its
+# nodes mode 0000, no ACL) while the service still reads it; a pad of that type that connects
+# later is hidden from the start and opened through the helper; the app's own virtual pads stay
+# visible; a pause shows the pads again; a killed service or a killed helper never leaves a pad
+# hidden, and the service hides them again once it's back; a clean stop shows them again.
+version = 1
+
+[devices]
+pad1 = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+pad2 = { description = "../devices/xbox-one-controller.toml", port = "1-8" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-pad"]
+[[steps]]
+create = "pad1"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-7/"]
+expect = ["mode 660", " readable"]
+expect-absent = ["unreadable"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+expect-absent = ["controller helper missing"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-7/"]
+expect = ["event", "mode 0 root:root unreadable"]
+expect-absent = [" readable"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["controller helper connected", "xbox-one-controller (045e 02ea): hidden from other programs"]
+# The app's own virtual pad stays visible.
+[[steps]]
+exec = ["sh", "../run/access.sh", "input-configurator/pad/"]
+expect = [" readable"]
+expect-absent = ["unreadable"]
+# The service still reads the hidden pad.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../helper1.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad1/#0/BTN_SOUTH"
+[[steps]]
+exec = ["cat", "../helper1.log"]
+expect = ["input-configurator/pad/1 BTN_SOUTH 1", "input-configurator/pad/1 BTN_SOUTH 0"]
+within-ms = 3000
+
+# A pad of that type connecting now: hidden from the start, opened through the helper.
+[[steps]]
+create = "pad2"
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-8/"]
+expect = ["event", "mode 0 root:root unreadable"]
+expect-absent = [" readable"]
+within-ms = 3000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 2): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["hidden, opened through the helper"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../helper2.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad2/#0/BTN_SOUTH"
+[[steps]]
+exec = ["cat", "../helper2.log"]
+expect = ["input-configurator/pad/2 BTN_SOUTH 1", "input-configurator/pad/2 BTN_SOUTH 0"]
+within-ms = 3000
+
+# Paused: both pads shown again; resumed: hidden again.
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-"]
+expect = ["mode 660", " readable"]
+expect-absent = ["unreadable"]
+within-ms = 4000
+[[steps]]
+exec = ["input-configurator-service-sim", "resume"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-"]
+expect = ["mode 0 root:root unreadable"]
+expect-absent = [" readable"]
+within-ms = 4000
+
+# A killed service: the helper restores what its connection hid; systemd restarts the service,
+# which hides them again.
+[[steps]]
+exec = ["systemctl", "--user", "kill", "-s", "KILL", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/helper-journal.sh"]
+expect = ["a connection closed: restoring what it hid", "restoring 045e 02ea"]
+within-ms = 3000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["slot 1): Remapped", "slot 2): Remapped"]
+within-ms = 6000
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-"]
+expect = ["mode 0 root:root unreadable"]
+expect-absent = [" readable"]
+within-ms = 4000
+
+# A killed helper: its unit's cleanup shows the pads again; the service sees the connection
+# close, reconnects (the socket starts a new helper) and hides them again.
+[[steps]]
+exec = ["pkexec", "systemctl", "kill", "-s", "KILL", "input-configurator-helper.service"]
+[[steps]]
+exec = ["sh", "../run/helper-journal.sh"]
+expect = ["restoring 045e 02ea, left hidden by an earlier run"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["the controller helper closed the connection", "controller helper connected", "hidden from other programs"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-"]
+expect = ["mode 0 root:root unreadable"]
+expect-absent = [" readable"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../helper3.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad1/#0/BTN_SOUTH"
+[[steps]]
+exec = ["cat", "../helper3.log"]
+expect = ["input-configurator/pad/1 BTN_SOUTH 1"]
+within-ms = 3000
+
+# A clean stop shows them again.
+[[steps]]
+exec = ["systemctl", "--user", "stop", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/access.sh", "ic-sim/1-"]
+expect = ["mode 660", " readable"]
+expect-absent = ["unreadable"]
+within-ms = 4000
