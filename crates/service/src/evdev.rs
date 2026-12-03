@@ -24,6 +24,7 @@ pub struct RawEvent {
 pub const EV_KEY: u16 = 1;
 pub const EV_LED: u16 = 0x11;
 pub const EV_REL: u16 = 2;
+pub const EV_ABS: u16 = 3;
 
 /// Opens a node non-blocking and close-on-exec (std's default), so no child keeps a grab alive
 /// (`SPEC.md` §5.1 Safety).

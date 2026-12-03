@@ -1,0 +1,30 @@
+version = 1
+name = "Macros"
+
+# Side panel only: play once, loop while held, loop until pressed again, the macro pointer.
+[mappings."side12/KEY_1"]
+action = "macro"
+macro = "interact-dodge"
+
+[mappings."side12/KEY_2"]
+action = "macro"
+macro = "spam"
+behaviour = "turbo"
+
+[mappings."side12/KEY_3"]
+action = "macro"
+macro = "hold-ctrl"
+behaviour = "toggle-turbo"
+
+[mappings."side12/KEY_4"]
+action = "macro"
+macro = "pointer"
+
+[mappings."side12/KEY_5"]
+action = "macro"
+macro = "hold-ctrl"
+
+[mappings."side12/KEY_6"]
+action = "profile"
+mode = "fixed"
+target = "desktop"

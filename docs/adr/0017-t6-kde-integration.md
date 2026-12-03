@@ -53,3 +53,11 @@
 - The service depends on KWin's scripting API, which can change between Plasma versions. The script is small, and its failure modes degrade to "absolute positions unavailable", never to wrong positions.
 - No KDE-specific code is in the engine: it only sees "cursor at (x, y)" and "layout changed".
 - **To verify in M3** (in the virtual KWin, ADR 0012, then on the reference machine): the KWin 6 names (`workspace.cursorPos`, `workspace.screens`, `workspace.screensChanged`, `workspace.virtualScreenGeometryChanged`, each output's `geometry` and `devicePixelRatio`); that a `callDBus` callback gets a reply held back for 20 s without KWin timing it out (QtDBus's default call timeout is 25 s); the round trip time; logical coordinates at scales other than 100 % (already an M3 check).
+
+## Amendments
+
+### 2026-12-03
+From ROADMAP M3 step 3, with the author's agreement:
+- **The M3 checks passed** in the Nobara KDE, Bazzite KDE and Fedora KDE test VMs (Plasma 6, scenario `kwin-bridge`; facts in `spikes/README.md`, Absolute cursor on KDE Wayland): the KWin 6 names above exist; the script is run with `run()` on `/Scripting/Script<id>` (interface `org.kde.kwin.Script`); a `callDBus` reply held for 20 s still reaches its callback; a cursor read takes about 1–1.5 ms; at 150 % the layout and the positions are in logical pixels. A real multi-screen layout at a scale other than 100 % is still to see on hardware.
+- **Values travel as short strings,** so nothing depends on how KWin's scripting turns JavaScript values into D-Bus types: `Layout("x,y,w,h,scale;…")`, one group per screen in logical pixels, and `Cursor("x,y")`. `WaitRequest` answers `cursor` or `none`.
+- **The status** shows the layout from the bridge ("screens: 3840×1080: …"), or that it's unknown, in which case macros with absolute positions don't run.

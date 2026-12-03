@@ -226,11 +226,21 @@ impl Firmware for G910 {
             } else {
                 self.m_keys & !bit
             };
-            return Ok(vec![self.report(MKEYS, &[self.m_keys])]);
+            // M1–M3 and MR report only in software mode (`spikes/README.md`, checked on the
+            // author's G910).
+            return Ok(if self.software {
+                vec![self.report(MKEYS, &[self.m_keys])]
+            } else {
+                Vec::new()
+            });
         }
         if name == "MR" {
             self.mr = down;
-            return Ok(vec![self.report(MR, &[u8::from(down)])]);
+            return Ok(if self.software {
+                vec![self.report(MR, &[u8::from(down)])]
+            } else {
+                Vec::new()
+            });
         }
         Err(format!(
             "the G910 has no vendor input `{name}` (G1-G9, M1-M3, MR, drop-reply)"

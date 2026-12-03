@@ -1,0 +1,9 @@
+version = 1
+name = "Ctrl held"
+
+# Stopped while Ctrl and C are held: both must be released at once.
+steps = [
+  { type = "key-down", key = "KEY_LEFTCTRL", delay-ms = 10 },
+  { type = "key-tap", key = "KEY_C", hold-ms = 400, delay-ms = 400 },
+  { type = "key-up", key = "KEY_LEFTCTRL" },
+]

@@ -61,6 +61,12 @@ pub enum Command {
         id: NodeId,
         codes: BTreeSet<u16>,
     },
+    /// Keys of a node that are always passed on as observations, grabbed or not, and read even
+    /// on a node that isn't a keyboard: the quick-record shortcut's (`SPEC.md` §5.1 Macros).
+    QuickKeys {
+        id: NodeId,
+        codes: BTreeSet<u16>,
+    },
     /// A virtual device's file: what the desktop sends it (LEDs) goes to the engine.
     AddVirtual {
         device: DeviceId,
@@ -127,6 +133,8 @@ struct Reader {
     observe: bool,
     /// Keys always observed, per node.
     notice: HashMap<NodeId, BTreeSet<u16>>,
+    /// The quick-record shortcut's keys, per node: observed too, and the node is read for them.
+    quick: HashMap<NodeId, BTreeSet<u16>>,
     combos: HashMap<DeviceId, Combo>,
     setup: Setup,
     dropped: u64,
@@ -165,6 +173,7 @@ pub fn spawn(setup: Setup) -> io::Result<Handle> {
         grab_watched: HashSet::new(),
         observe: false,
         notice: HashMap::new(),
+        quick: HashMap::new(),
         combos: HashMap::new(),
         setup,
         dropped: 0,
@@ -272,6 +281,14 @@ impl Reader {
                 Command::Notice { id, codes } => {
                     self.notice.insert(id, codes);
                 }
+                Command::QuickKeys { id, codes } => {
+                    if codes.is_empty() {
+                        self.quick.remove(&id);
+                    } else {
+                        self.quick.insert(id, codes);
+                    }
+                    self.update_watch(id);
+                }
                 Command::Observe(on) => {
                     self.observe = on;
                     let ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -328,6 +345,7 @@ impl Reader {
                     for id in ids {
                         self.close(id);
                         self.notice.remove(&id);
+                        self.quick.remove(&id);
                     }
                     self.combos.remove(&device);
                 }
@@ -340,7 +358,10 @@ impl Reader {
         let Some(node) = self.nodes.get(&id) else {
             return;
         };
-        let want = node.always || self.observe || self.grab_watched.contains(&id);
+        let want = node.always
+            || self.observe
+            || self.grab_watched.contains(&id)
+            || self.quick.contains_key(&id);
         let fd = node.file.as_raw_fd();
         if want && !self.watched.contains(&id) {
             if !node.always {
@@ -491,7 +512,7 @@ impl Reader {
         if ev.ty != EV_KEY {
             if grabbed.load(Ordering::Acquire) {
                 self.hand_on(id, ev);
-            } else if self.observe && ev.ty == evdev::EV_REL {
+            } else if self.observe && (ev.ty == evdev::EV_REL || ev.ty == evdev::EV_ABS) {
                 self.observed(id, ev);
             }
             return;
@@ -535,7 +556,9 @@ impl Reader {
                 self.hand_on(node, ev);
             } else if !g
                 && f.value != 2
-                && (self.observe || self.notice.get(&node).is_some_and(|c| c.contains(&f.code)))
+                && (self.observe
+                    || self.notice.get(&node).is_some_and(|c| c.contains(&f.code))
+                    || self.quick.get(&node).is_some_and(|c| c.contains(&f.code)))
             {
                 self.observed(node, ev);
             }

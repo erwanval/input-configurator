@@ -1,0 +1,6 @@
+version = 1
+name = "Record"
+
+# The Naga's side panel is grabbed (side 1 sends Ctrl+C); its pointer and the G910 are native.
+[entries]
+"razer-naga-trinity/1" = "m"

@@ -1,0 +1,183 @@
+# M3 step 4: the recorder behind its IPC API (SPEC §5.1 Macros, recorder, quick record, recording
+# limits; §5.2 Macros, recording). Run by `cargo xtask test 2` (ADR 0012).
+# Quick record (the tray's Record macro, here from the CLI): refused while paused; records what
+# reaches the desktop (a native keyboard's raw keys, the Ctrl+C a grabbed side key sends, native
+# mouse motion merged into one move, a click with its cursor position, a wheel notch) and saves
+# "Quick recording 1". The GUI recorder: input while its window has focus is ignored; another
+# recording can't start meanwhile; a GUI that goes away discards its steps. Pause ends a quick
+# recording and keeps it; so does the time limit (shortened by a test hook).
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-record"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Logitech G910 (logitech-g910, slot 1): Native", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 4000
+
+# --- Not while paused -------------------------------------------------------------------------
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim record 2>&1"]
+expect = ["Remapping is paused"]
+exit-code = 1
+[[steps]]
+exec = ["input-configurator-service-sim", "resume"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 3000
+
+# --- Quick record -------------------------------------------------------------------------------
+[[steps]]
+exec = ["input-configurator-service-sim", "record"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["recording a macro (quick)"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+wait-ms = 100
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 100
+[[steps]]
+emit = "naga/if0/REL_X"
+value = 30
+[[steps]]
+emit = "naga/if0/REL_X"
+value = 30
+[[steps]]
+wait-ms = 200
+[[steps]]
+tap = "naga/if0/BTN_LEFT"
+[[steps]]
+wait-ms = 200
+[[steps]]
+emit = "naga/if0/REL_WHEEL"
+value = -1
+[[steps]]
+wait-ms = 200
+[[steps]]
+exec = ["input-configurator-service-sim", "record"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["recording a macro (quick record)", "saved as Quick recording 1"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]
+expect = ["name = \"Quick recording 1\"", "{ type = \"key-tap\", key = \"KEY_A\"", "{ type = \"key-down\", key = \"KEY_LEFTCTRL\"", "{ type = \"key-tap\", key = \"KEY_C\"", "{ type = \"key-up\", key = \"KEY_LEFTCTRL\"", "{ type = \"move\", dx = 60, dy = 0", "{ type = \"click\", button = \"BTN_LEFT\"", "position = [", "{ type = \"wheel\", direction = \"down\""]
+expect-absent = ["KEY_1"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect-absent = ["recording a macro"]
+
+# --- The GUI recorder: its window has focus between 700 and 1300 ms -------------------------------
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-record --for-ms 2000 --focus 700-1300 > ../gui.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_B"
+# Quick record can't start while the GUI records.
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim record 2>&1"]
+expect = ["The app is recording a macro"]
+exit-code = 1
+[[steps]]
+wait-ms = 600
+[[steps]]
+tap = "g910/if0/KEY_C"
+[[steps]]
+wait-ms = 600
+[[steps]]
+tap = "g910/if0/KEY_D"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["cat", "../gui.log"]
+expect = ["recorded:", "key = \"KEY_B\"", "key = \"KEY_D\""]
+expect-absent = ["KEY_C", "error"]
+
+# --- A GUI that goes away: its steps are discarded -------------------------------------------------
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-record --for-ms 800 --close yes > ../gone.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_E"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["GUI recording discarded"]
+within-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect-absent = ["recording a macro"]
+
+# --- Pause ends a quick recording and keeps it ----------------------------------------------------
+[[steps]]
+exec = ["input-configurator-service-sim", "record"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_F"
+[[steps]]
+wait-ms = 100
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["saved as Quick recording 2"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "grep -l 'Quick recording 2' ~/.config/input-configurator/macros/*.toml | xargs cat"]
+expect = ["key = \"KEY_F\""]
+[[steps]]
+exec = ["input-configurator-service-sim", "resume"]
+
+# --- The time limit (10 minutes; 1.5 s with the test hook) --------------------------------------
+[[steps]]
+exec = ["systemctl", "--user", "set-environment", "IC_TEST_RECORDING_LIMIT_MS=1500"]
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["input-configurator-service-sim", "record"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_G"
+[[steps]]
+wait-ms = 2500
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["recording: 10 minutes reached", "saved as Quick recording 3"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect-absent = ["recording a macro"]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

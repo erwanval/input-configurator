@@ -17,11 +17,11 @@ use ic_model::mapping::{
 };
 use ic_model::millis::Millis;
 use ic_model::profile::Entry;
+use ic_model::settings::QuickRecord;
 
 use crate::engine::{
-    AxisMap, Binding, DeviceId, InputKey, NodeId, NodePlan, Out, PAD_DOWN, PAD_LEFT, PAD_LT,
-    PAD_RIGHT, PAD_RT, PAD_UP, PadPlan, REL_HWHEEL, REL_HWHEEL_HI_RES, REL_WHEEL, REL_WHEEL_HI_RES,
-    Switch, is_pad_output,
+    AxisMap, Binding, DeviceId, InputKey, NodeId, NodePlan, Out, PadPlan, REL_HWHEEL,
+    REL_HWHEEL_HI_RES, REL_WHEEL, REL_WHEEL_HI_RES, Switch, pad_code,
 };
 
 /// A connected device, as the session needs it.
@@ -180,6 +180,17 @@ pub fn plans(
             merged.extend(&d.global_buttons);
         }
     }
+    // The quick-record button replaces its mapping, and never causes a grab by itself
+    // (`SPEC.md` §5.1 Macros); the session swallows it. A controller's buttons can't be it.
+    if let Some(QuickRecord::Button { type_id, input }) = &config.settings.quick_record
+        && *type_id == slot.type_id
+        && !device
+            .nodes
+            .iter()
+            .any(|n| is_pad(n) && n.role.as_deref() == Some(input.role()))
+    {
+        merged.remove(input);
+    }
     device
         .nodes
         .iter()
@@ -226,9 +237,9 @@ pub fn plans(
 /// A vendor node's plan: its "grab" is the unlock that makes inputs with a native output (the
 /// G910's G1–G9, which type F1–F9 in hardware mode) reach the service. They're unlocked in any
 /// preset, and with *No preset (except Global buttons)* only when a Global button is on one of
-/// them; never with No preset. Once unlocked, those without a mapping send their native output
-/// (`SPEC.md` §5.2 Default action). Inputs with no native output (M1–M3, MR) report without
-/// an unlock.
+/// its inputs (G1–G9, M1–M3, MR); never with No preset. Once unlocked, those without a mapping
+/// send their native output (`SPEC.md` §5.2 Default action). Inputs with no native output (M1–M3,
+/// MR) report only while unlocked too (`spikes/README.md`).
 fn vendor_plan(
     def: &Definition,
     role: &str,
@@ -254,9 +265,8 @@ fn vendor_plan(
     plan.grab = !broken
         && match preset {
             PresetTarget::NoPreset => false,
-            PresetTarget::NoPresetExceptGlobal => native
-                .iter()
-                .any(|(code, _)| plan.bindings.contains_key(&InputKey::key(*code))),
+            // Any Global button on the node: G-keys, M-keys and MR alike.
+            PresetTarget::NoPresetExceptGlobal => !plan.bindings.is_empty(),
             PresetTarget::Preset(_) => true,
         };
     if plan.grab {
@@ -281,18 +291,25 @@ const TRIGGER_HYSTERESIS: i64 = 5;
 
 /// A pad node with standard roles: it has `BTN_SOUTH` and axes. Pads without standard roles
 /// are never virtualised (`SPEC.md` §5.2 Controllers).
-fn is_pad(node: &NodeInfo) -> bool {
+pub fn is_pad(node: &NodeInfo) -> bool {
     node.keys.contains(&BTN_SOUTH) && !node.axes.is_empty() && node.role.is_some()
 }
 
 /// Whether the device's active mappings send to Controller 1: a *Controller* action on a
 /// keyboard or mouse, in its preset or its Global buttons (`SPEC.md` §5.2 Controllers, rule
-/// (c); macros with controller steps come with ROADMAP M3).
+/// (c)), or a macro with controller steps.
 pub fn uses_controller1(config: &Config, device: &DeviceInfo, preset: &PresetTarget) -> bool {
     if has_pad(device) || config.broken_device_settings.contains(&device.slot) {
         return false;
     }
-    let controller = |m: &&Mapping| matches!(m.action, Action::Controller(_));
+    let controller = |m: &&Mapping| match &m.action {
+        Action::Controller(_) => true,
+        Action::Macro(id) => config
+            .macros
+            .get(id)
+            .is_some_and(|m| crate::engine::macros::needs(m).pad),
+        _ => false,
+    };
     let in_preset = match preset {
         PresetTarget::Preset(id) => config
             .preset(&device.slot.type_id, id)
@@ -333,32 +350,24 @@ pub fn wants_pad(config: &Config, slot: &SlotRef, preset: &PresetTarget) -> bool
 /// What a pad input sends on its virtual pad with *Default*: the button of its standard role
 /// (absent in the definition: its own code; `""`: none), a d-pad direction or a full trigger.
 fn pad_default(def: Option<&Definition>, input: &str, code: Code, sign: Option<Sign>) -> Out {
-    let out = match (code.ty, code.code, sign) {
-        (EventType::Abs, ABS_HAT0Y, Some(Sign::Minus)) => PAD_UP,
-        (EventType::Abs, ABS_HAT0Y, Some(Sign::Plus)) => PAD_DOWN,
-        (EventType::Abs, ABS_HAT0X, Some(Sign::Minus)) => PAD_LEFT,
-        (EventType::Abs, ABS_HAT0X, Some(Sign::Plus)) => PAD_RIGHT,
-        (EventType::Abs, ABS_Z, None) => PAD_LT,
-        (EventType::Abs, ABS_RZ, None) => PAD_RT,
-        (EventType::Key, c, None) => {
-            let standard = def
-                .and_then(|d| d.inputs.iter().find(|i| i.id == input))
-                .and_then(|i| i.standard.as_deref());
-            match standard {
-                None => c,
-                Some("") => return Out::Nothing,
-                Some(name) => match Code::from_name(name) {
-                    Some(s) if s.ty == EventType::Key => s.code,
-                    _ => return Out::Nothing,
-                },
-            }
+    let code = if code.ty == EventType::Key && sign.is_none() {
+        let standard = def
+            .and_then(|d| d.inputs.iter().find(|i| i.id == input))
+            .and_then(|i| i.standard.as_deref());
+        match standard {
+            None => code,
+            Some("") => return Out::Nothing,
+            Some(name) => match Code::from_name(name) {
+                Some(s) if s.ty == EventType::Key => s,
+                _ => return Out::Nothing,
+            },
         }
-        _ => return Out::Nothing,
-    };
-    if is_pad_output(out) {
-        Out::Keys(vec![out])
     } else {
-        Out::Nothing
+        code
+    };
+    match pad_code(code, sign) {
+        Some(c) => Out::Keys(vec![c]),
+        None => Out::Nothing,
     }
 }
 
@@ -458,6 +467,20 @@ fn pad_plan(
     plan.pad = Some(pad);
 }
 
+/// A virtual pad identity's full trigger values, by axis (`ABS_Z`, `ABS_RZ`).
+pub fn pad_full(identity: &str) -> BTreeMap<u16, i32> {
+    let Some(identity) = shipped_virtual_pad(identity) else {
+        return BTreeMap::new();
+    };
+    [ABS_Z, ABS_RZ]
+        .into_iter()
+        .filter_map(|t| {
+            let name = Code::new(EventType::Abs, t).to_string();
+            Some((t, identity.axes.get(&name)?.max))
+        })
+        .collect()
+}
+
 fn normal(keys: Vec<u16>) -> Binding {
     Binding {
         out: Out::Keys(keys),
@@ -539,12 +562,21 @@ fn binding(
         }
         Action::Dpi(DpiAction::Hold(n)) => Out::DpiHold(*n),
         Action::Dpi(a) => Out::Switch(Switch::Dpi(a.clone())),
-        // Runs in ROADMAP M3; a missing macro acts as Default.
+        // A missing macro acts as Default (`SPEC.md` §5.2 Profiles and state). Controller steps
+        // from a keyboard or mouse go to Controller 1; a pad's to its own virtual pad, which
+        // the engine knows.
         Action::Macro(id) => {
-            if !config.macros.contains(id) {
+            if !config.macros.contains_key(id) {
                 return None;
             }
-            Out::Nothing
+            Out::Macro {
+                id: id.clone(),
+                pad: if device.nodes.iter().any(is_pad) {
+                    None
+                } else {
+                    controller1
+                },
+            }
         }
         Action::Profile(a) => Out::Switch(Switch::Profile(profile_action(config, a)?)),
         Action::Preset(a) => Out::Switch(Switch::Preset {

@@ -60,7 +60,7 @@ The reference test machine described in `AGENTS.md`. At the time of these spikes
   - G1–G9 send **no** F1–F9 on evdev.
   - They report as HID++ notifications `11 ff 08 00 <bitmask lo> <bitmask hi>` (G1 = bit 0 … G9 = bit 8).
   - Param `00` restores hardware mode.
-- **M1–M3** report as `11 ff 09 00 <bitmask>` and **MR** as `11 ff 0a 00 <0|1>`, with no unlock needed.
+- **M1–M3** report as `11 ff 09 00 <bitmask>` and **MR** as `11 ff 0a 00 <0|1>`, **only while the G-keys are unlocked** (software mode). In hardware mode they send nothing on HID++ (checked by the author on 2026-12-03 with `g910_mr.py`, read-only, the service stopped: 0 reports for several MR and M1 presses). Earlier notes said no unlock was needed; that was wrong.
 - Conclusion: the G910 needs a small device module: unlock G-keys, then read HID++ notifications from hidraw. **Feasible.**
 
 ### Absolute cursor on KDE Wayland — `abs_pointer.py`, `kwin_cursor.py`
@@ -70,6 +70,13 @@ The reference test machine described in `AGENTS.md`. At the time of these spikes
   - `print()` output is not logged; `console.info()` goes to the *system* journal.
   - The spike reads the journal. The real app should have the script call back over D-Bus (`callDBus`) instead.
 - Conclusion: absolute positions in macros are **feasible on KDE**. Other desktops would need their own mechanism (later).
+- **The service's KWin bridge** (ADR 0017), checked in the Nobara KDE, Bazzite KDE and Fedora KDE test VMs (Plasma 6, scenario `kwin-bridge`, ROADMAP M3):
+  - KWin 6 has every name the generated script uses: `workspace.screens` (each output's `geometry` and `devicePixelRatio`), `workspace.cursorPos`, `workspace.screensChanged`, `workspace.virtualScreenGeometryChanged`. Loading goes through `org.kde.kwin.Scripting.loadScript(path, name)`, then `run()` on `/Scripting/Script<id>` (interface `org.kde.kwin.Script`); `unloadScript(name)` and `isScriptLoaded(name)` work over D-Bus.
+  - A `callDBus` whose reply the service holds for 20 s still gets its callback: the long poll kept going for 45 s with no reload.
+  - A cursor read through the bridge took about 1.4 ms (Nobara), 1.5 ms (Bazzite) and 1.1 ms (Fedora KDE) per call, including starting the CLI that asks for it.
+  - **At 150 % the layout and the positions are in logical pixels:** a 1280×800 screen became 853×533; the absolute pointer, made again for that range, put the cursor at the exact logical pixels asked (100,150 and 400,300), as at 100 %. Switching the scale keeps the cursor on the same physical spot, so its logical position changes (400,300 at 150 % is 600,450 at 100 %).
+  - udev tags the absolute pointer (`ABS_X`/`ABS_Y`, left/right/middle buttons) `ID_INPUT_MOUSE` only; KWin sees it as a pointer, not a tablet or touch device.
+- **On the reference machine** (ROADMAP M3 checklist, two 1920×1080 screens at 100 %): a recorded click with a position on the right screen put the cursor there on the desktop. **In a game** the click happened (it attacked) but the cursor didn't move to that spot: it stayed where it was. Likely cause, not verified: the game captures the pointer (locked, or confined to its window), and KWin doesn't move a captured pointer to a point outside what the game allows. Recorded relative moves covered the same distance in the game as on the desktop.
 
 ### Xbox One controller via Xbox Wireless Adapter — `pad_test.py`
 - `xone` driver (`xone-gip-gamepad`), evdev "Microsoft Xbox Controller" `045e:02ea`, `phys=gip0.0/input0`, plus a `js` node. **No hidraw node**, so games can't read around the grab. User already has an rw ACL (joystick uaccess rule).
@@ -263,7 +270,7 @@ Each item names the roadmap item that will check it.
 - **A Naga Trinity on Bazzite with OpenRazer's driver:** its evdev and hidraw nodes, whether DPI requests from the app work alongside `openrazer-daemon`, and whether the daemon changes the DPI by itself (ROADMAP M5).
 - **ACLs after the access rule is installed or removed:** whether `/dev/uinput` and the input nodes get or lose their ACL without a replug (ROADMAP M5).
 - **InputPlumber running** while the service starts: the warning and the `status` line (ROADMAP M2 step 5b; InputPlumber isn't active in the Bazzite test VM, so only its absence is tested).
-- **Absolute cursor with display scaling** other than 100 %: that KWin's logical coordinates match the absolute pointer's range (ROADMAP M3).
+- **Absolute positions on a real multi-screen layout at a scale other than 100 %** (the reference machine's two screens are at 100 %; the VMs checked one screen at 150 %).
 - **Naga side panel:** querying the attached panel at startup, and the 2-button panel's buttons. Both need the Razer protocol (ROADMAP, After v1).
 - **8BitDo Ultimate 2**, once on hand: evdev nodes and codes in each connection mode (2.4 GHz dongle XInput, D-Input, Bluetooth, wired), whether the back paddles emit separate events in each, and which VID:PID it reports in each mode (reportedly `045e:028e` in XInput, the same as our virtual pad) (ROADMAP, After v1).
 - **The Xbox 360 identity's stick and trigger ranges and version** (`data/virtual-pads/xbox360.toml`) on a real pad that reports it, e.g. the 8BitDo in XInput mode; read from the xpad source until then (ROADMAP, After v1).

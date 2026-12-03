@@ -19,7 +19,7 @@ use async_executor::LocalExecutor;
 use async_io::{Async, Timer};
 use async_signal::{Signal, Signals};
 use futures_lite::{AsyncReadExt, AsyncWriteExt, StreamExt, future};
-use ic_core::engine::{DeviceId, Engine, Input, NodeId, PauseReason, Stream};
+use ic_core::engine::{DeviceId, Engine, Input, NodeId, PauseReason, Refusal, Stream};
 use ic_core::resolve;
 use ic_core::resolve::{DeviceInfo, NodeInfo, variant_keys, vendor_code, vendor_codes};
 use ic_core::session::{Request as SessionRequest, Session};
@@ -40,6 +40,7 @@ use crate::desktop::{Logind, Note, Notifier};
 use crate::devices::{NodeKind, RawNode};
 use crate::engine_thread::{self, Command, Report};
 use crate::helper;
+use crate::kwin;
 use crate::latency::Latency;
 use crate::notify::notify;
 use crate::own_dpi::OwnDpi;
@@ -83,6 +84,32 @@ pub fn run() -> ExitCode {
         }
     }
 }
+
+/// How long a recording may run (`SPEC.md` §5.1 Macros, recording limits).
+const RECORDING_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// A recording under way: only one at a time (`SPEC.md` §5.1 Macros).
+struct Recording {
+    id: u64,
+    /// The GUI recorder's; otherwise a quick recording.
+    gui: bool,
+    started: Instant,
+    /// Why the service is stopping it; `None` until then (a full release ends it by itself).
+    why: Option<Why>,
+}
+
+/// Why a recording stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// The user's Stop: the GUI's button, the quick-record shortcut, the tray.
+    User,
+    TimeLimit,
+    /// The GUI went away during its recording: its steps are discarded.
+    GuiGone,
+}
+
+/// A macro refused: why, the version refused and the layout epoch then.
+type Refused = (Refusal, Arc<ic_model::macros::Macro>, u64);
 
 /// The control thread's state. Single-threaded: plain `Cell`s and `RefCell`s, except the state
 /// file's contents, which the safety thread also reads for the forced exit.
@@ -148,6 +175,25 @@ struct Service {
     gui: RefCell<Option<async_channel::Sender<Event>>>,
     socket: PathBuf,
     marker: PathBuf,
+    /// The KWin bridge, once connected (ADR 0017).
+    bridge: RefCell<Option<Rc<kwin::Bridge>>>,
+    /// Counts screen layout changes: a refused macro is notified again after one.
+    layout_epoch: Cell<u64>,
+    /// Macros already refused, with why, their version and the layout then: notified once
+    /// (`SPEC.md` §5.2 Macros).
+    refused: RefCell<BTreeMap<String, Refused>>,
+    recording: RefCell<Option<Recording>>,
+    next_recording: Cell<u64>,
+    /// The steps of the GUI recording whose Stop is being answered.
+    stopped: RefCell<Option<Vec<ic_model::macros::Step>>>,
+    /// Mouse presses of the recording that need the cursor position: (recording, index).
+    cursor_asks: async_channel::Sender<(u64, usize)>,
+    cursor_asked: async_channel::Receiver<(u64, usize)>,
+    /// Presses of the quick-record shortcut, with the modifiers to trim.
+    quick_presses: async_channel::Sender<Vec<u16>>,
+    quick_pressed: async_channel::Receiver<Vec<u16>>,
+    /// The GUI's stream of physical inputs is on.
+    stream_inputs: Cell<bool>,
 }
 
 /// Startup order (ADR 0016): the state file, the crash-loop guard, the threads, then the
@@ -275,6 +321,8 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
     let (notes_tx, notes_rx) = async_channel::unbounded();
     let (kick_tx, kick_rx) = async_channel::bounded(1);
     let socket = runtime.join(ic_ipc::SOCKET);
+    let (cursor_asks, cursor_asked) = async_channel::unbounded();
+    let (quick_presses, quick_pressed) = async_channel::unbounded();
     let listener = bind(&socket)?;
     let svc = Rc::new(Service {
         engine: cmd_tx,
@@ -317,6 +365,17 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
         gui: RefCell::new(None),
         socket,
         marker,
+        bridge: RefCell::new(None),
+        layout_epoch: Cell::new(0),
+        refused: RefCell::new(BTreeMap::new()),
+        recording: RefCell::new(None),
+        next_recording: Cell::new(1),
+        stopped: RefCell::new(None),
+        cursor_asks,
+        cursor_asked,
+        quick_presses,
+        quick_pressed,
+        stream_inputs: Cell::new(false),
     });
     if let Some(l) = &svc.logind {
         svc.session_active.set(async_io::block_on(l.active()));
@@ -497,6 +556,8 @@ fn serve(svc: Rc<Service>, listener: Async<UnixListener>) -> Result<(), String> 
         ex.spawn(stream_loop(svc.clone())).detach();
         ex.spawn(session_loop(svc.clone())).detach();
         ex.spawn(sleep_loop(svc.clone())).detach();
+        ex.spawn(bridge_loop(svc.clone())).detach();
+        ex.spawn(recording_loop(svc.clone())).detach();
         notify("READY=1");
         tracing::info!("ready");
 
@@ -626,6 +687,14 @@ impl Service {
                     .borrow_mut()
                     .hold_slots(slots.into_iter().map(|s| (s.type_id, s.slot)).collect());
             }
+            Report::MacroRefused { id, reason } => self.macro_refused(&id, reason),
+            Report::RecordCursor { id, index } => {
+                let _ = self.cursor_asks.try_send((id, index));
+            }
+            Report::QuickRecord { trim } => {
+                let _ = self.quick_presses.try_send(trim);
+            }
+            Report::RecordingEnded { id, steps } => self.recording_ended(id, steps),
             Report::DpiChanged { slot, dpi, stage } => {
                 tracing::info!("{}: DPI {dpi}, stage {stage}", self.slot_name(&slot));
                 if self.config.borrow().settings.notify_dpi_change {
@@ -1230,7 +1299,8 @@ impl Service {
 
     /// The GUI's keystroke streams: the reader reads every node while inputs are wanted.
     async fn set_streams(&self, inputs: bool, outputs: bool) {
-        self.reader.send(reader::Command::Observe(inputs));
+        self.stream_inputs.set(inputs);
+        self.observe();
         let _ = self
             .session_do(SessionRequest::Streams { inputs, outputs })
             .await;
@@ -1262,6 +1332,212 @@ impl Service {
             (false, true) => format!("{label} (preset missing)"),
             (false, false) => label,
         }
+    }
+
+    /// The reader reads every node while the GUI streams inputs or a recording runs: a recording
+    /// needs the nodes that aren't grabbed too, since they reach the desktop as they are.
+    fn observe(&self) {
+        let on = self.stream_inputs.get() || self.recording.borrow().is_some();
+        self.reader.send(reader::Command::Observe(on));
+    }
+
+    /// Starts a recording (`SPEC.md` §5.1 Macros, recording limits): not while paused, and only
+    /// one at a time.
+    async fn start_recording(&self, gui: bool) -> Result<(), String> {
+        if self.paused.get().is_some() {
+            return Err("Remapping is paused".into());
+        }
+        if self.recording.borrow().is_some() {
+            return Err("A recording is already running".into());
+        }
+        let settings = self.config.borrow().settings.clone();
+        let id = self.next_recording.get();
+        self.next_recording.set(id + 1);
+        *self.recording.borrow_mut() = Some(Recording {
+            id,
+            gui,
+            started: Instant::now(),
+            why: None,
+        });
+        self.observe();
+        let started = self
+            .session_do(SessionRequest::RecordStart {
+                id,
+                options: ic_core::recorder::Options {
+                    motion: settings.record_mouse_movement,
+                    positions: settings.record_cursor_position,
+                },
+                // Quick record ignores this option (`SPEC.md` §5.1 Macros).
+                ignore_focused: gui && settings.record_ignore_own_window,
+            })
+            .await;
+        if let Err(e) = started {
+            *self.recording.borrow_mut() = None;
+            self.observe();
+            return Err(e);
+        }
+        tracing::info!(
+            "recording a macro ({})",
+            if gui { "GUI" } else { "quick record" }
+        );
+        if settings.notify_recording {
+            self.note(
+                Note::Recording,
+                "Recording a macro".into(),
+                "What you type and click is recorded until you stop it.".into(),
+            );
+        }
+        self.broadcast();
+        Ok(())
+    }
+
+    /// Stops the recording that runs: its steps come back with the session's report (see
+    /// [`Service::recording_ended`]).
+    async fn stop_recording(&self, why: Why, trim: ic_core::recorder::Trim) -> Result<(), String> {
+        match self.recording.borrow_mut().as_mut() {
+            Some(r) => r.why = Some(why),
+            None => return Err("No recording is running".into()),
+        }
+        self.session_do(SessionRequest::RecordStop { trim }).await
+    }
+
+    /// A recording ended: a quick recording is saved, the GUI's steps go to the GUI (`SPEC.md`
+    /// §5.1 Macros, recording limits).
+    fn recording_ended(&self, id: u64, steps: Vec<ic_model::macros::Step>) {
+        let rec = {
+            let mut r = self.recording.borrow_mut();
+            if r.as_ref().is_none_or(|r| r.id != id) {
+                return;
+            }
+            r.take()
+        };
+        let Some(rec) = rec else { return };
+        self.observe();
+        self.broadcast();
+        let notify = self.config.borrow().settings.notify_recording;
+        let why = match rec.why {
+            Some(Why::User) => None,
+            Some(Why::TimeLimit) => Some("It stopped by itself after 10 minutes."),
+            Some(Why::GuiGone) => Some("The window closed during the recording."),
+            None => Some("Remapping stopped (paused, the emergency stop or the service quitting)."),
+        };
+        tracing::info!("recording ended: {} steps", steps.len());
+        if rec.gui {
+            if rec.why == Some(Why::GuiGone) {
+                // Its draft is gone: so are its steps.
+                tracing::info!("GUI recording discarded: the GUI went away");
+                self.note(
+                    Note::Recording,
+                    "Recording discarded".into(),
+                    why.unwrap_or_default().into(),
+                );
+                return;
+            }
+            let mut m = ic_model::macros::Macro::new("");
+            m.steps = steps;
+            let text = m.to_toml(None);
+            match why {
+                None => *self.stopped.borrow_mut() = Some(m.steps),
+                Some(why) => {
+                    let gui = self.gui.borrow().clone();
+                    if let Some(gui) = gui {
+                        let _ = gui.try_send(Event::RecordingEnded {
+                            macro_toml: text,
+                            why: why.into(),
+                        });
+                    }
+                    self.note(
+                        Note::Recording,
+                        "Recording stopped".into(),
+                        format!("{why} The steps are in the macro editor."),
+                    );
+                    return;
+                }
+            }
+            if notify {
+                self.note(Note::Recording, "Recording stopped".into(), String::new());
+            }
+            return;
+        }
+        // A quick recording.
+        let (summary, body) = if steps.is_empty() {
+            (
+                "Recording stopped".to_owned(),
+                "Nothing was recorded.".to_owned(),
+            )
+        } else {
+            let mut m = ic_model::macros::Macro::new("");
+            m.steps = steps;
+            let saved = self
+                .store
+                .as_ref()
+                .ok_or_else(|| "there's no configuration folder".to_owned())
+                .and_then(|s| s.borrow_mut().create_quick_recording(m));
+            match saved {
+                Ok(name) => {
+                    tracing::info!("saved as {name}");
+                    self.apply_config();
+                    (
+                        format!("Saved as {name}"),
+                        "Assign it to a button in the app.".to_owned(),
+                    )
+                }
+                Err(e) => {
+                    tracing::error!("the quick recording couldn't be saved: {e}");
+                    ("The recording couldn't be saved".to_owned(), e)
+                }
+            }
+        };
+        let body = match why {
+            Some(w) => format!("{w} {body}"),
+            None => body,
+        };
+        if notify || why.is_some() {
+            self.note(Note::Recording, summary, body);
+        }
+    }
+
+    /// Quick record (the tray's *Record macro*, the CLI; the shortcut uses the same): starts a
+    /// quick recording, or stops the one running. A GUI recording isn't stopped from here.
+    async fn quick_record(&self, trim: ic_core::recorder::Trim) -> Result<(), String> {
+        let running = self.recording.borrow().as_ref().map(|r| r.gui);
+        match running {
+            None => self.start_recording(false).await,
+            Some(false) => self.stop_recording(Why::User, trim).await,
+            Some(true) => Err("The app is recording a macro".into()),
+        }
+    }
+
+    /// A macro that can't run is notified once, and again only after the screen layout or the
+    /// macro changes (`SPEC.md` §5.2 Macros).
+    fn macro_refused(&self, id: &str, reason: Refusal) {
+        let Some(m) = self.config.borrow().macros.get(id).cloned() else {
+            return;
+        };
+        let epoch = self.layout_epoch.get();
+        let mut refused = self.refused.borrow_mut();
+        if refused
+            .get(id)
+            .is_some_and(|(r, old, e)| *r == reason && **old == *m && *e == epoch)
+        {
+            return;
+        }
+        refused.insert(id.to_owned(), (reason, m.clone(), epoch));
+        let name = names::display_name(&m.name, NameKind::Macro);
+        let (summary, body) = match reason {
+            Refusal::NoLayout => (
+                format!("Macro {name} can't run"),
+                "It moves the cursor to positions on the screen, which needs KDE Plasma: the                  screen layout can't be read here."
+                    .to_owned(),
+            ),
+            Refusal::OutsideLayout => (
+                format!("Macro {name} uses a position outside your current screens"),
+                "It didn't run. Edit its positions, or connect the screens it was recorded on."
+                    .to_owned(),
+            ),
+        };
+        tracing::info!("{summary}");
+        self.note(Note::Macro, summary, body);
     }
 
     fn note(&self, kind: Note, summary: String, body: String) {
@@ -1435,6 +1711,17 @@ impl Service {
                 .map(|s| s.borrow().problems())
                 .unwrap_or_default(),
             inputplumber: self.inputplumber.get(),
+            recording: self
+                .recording
+                .borrow()
+                .as_ref()
+                .map(|r| if r.gui { "gui" } else { "quick" }.to_owned()),
+            screens: self
+                .bridge
+                .borrow()
+                .as_ref()
+                .and_then(|b| b.layout())
+                .map(|l| l.describe()),
             helper_missing: {
                 let link = self.helper.borrow();
                 let needed = !link.devices.is_empty() && link.client.is_none();
@@ -1465,6 +1752,66 @@ impl Service {
                 Request::SelectProfile { profile } => self.select_profile(&profile).await,
                 Request::SetPreset { slot, preset } => self.set_preset(&slot, &preset).await,
                 Request::Identify { slot } => self.identify(&slot),
+                Request::StartRecording => self.start_recording(true).await,
+                Request::RecordFocus { focused } => {
+                    self.session_do(SessionRequest::RecordFocus(focused)).await
+                }
+                Request::QuickRecord => self.quick_record(ic_core::recorder::Trim::default()).await,
+                Request::StopRecording => {
+                    let gui = self.recording.borrow().as_ref().map(|r| r.gui);
+                    let result = match gui {
+                        Some(true) => {
+                            // The click that pressed Stop isn't recorded (`SPEC.md` §5.2 Macros).
+                            let trim = ic_core::recorder::Trim {
+                                keys: Vec::new(),
+                                stop_click: true,
+                            };
+                            match self.stop_recording(Why::User, trim).await {
+                                Ok(()) => self
+                                    .stopped
+                                    .borrow_mut()
+                                    .take()
+                                    .map(|steps| {
+                                        let mut m = ic_model::macros::Macro::new("");
+                                        m.steps = steps;
+                                        Reply::Recorded {
+                                            macro_toml: m.to_toml(None),
+                                        }
+                                    })
+                                    .ok_or_else(|| "the recording didn't end".to_owned()),
+                                Err(e) => Err(e),
+                            }
+                        }
+                        _ => Err("The app isn't recording".to_owned()),
+                    };
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: result.map_err(|message| ErrorReply {
+                            code: ErrorCode::Internal,
+                            message,
+                        }),
+                    };
+                }
+                Request::Cursor => {
+                    let bridge = self.bridge.borrow().clone();
+                    let pos = match bridge {
+                        Some(b) => b.cursor().await,
+                        None => None,
+                    };
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: pos
+                            .map(|(x, y)| Reply::Cursor {
+                                x: x.round() as i32,
+                                y: y.round() as i32,
+                            })
+                            .ok_or(ErrorReply {
+                                code: ErrorCode::Internal,
+                                message: "the cursor position can't be read (KDE Plasma only)"
+                                    .into(),
+                            }),
+                    };
+                }
                 Request::Subscribe { inputs, outputs } => {
                     self.set_streams(inputs, outputs).await;
                     Ok(())
@@ -1483,6 +1830,10 @@ impl Service {
     async fn clean_exit(&self) {
         if let Err(e) = self.engine_do(Input::Exit).await {
             tracing::error!("full release on exit: {e}");
+        }
+        let bridge = self.bridge.borrow().clone();
+        if let Some(b) = bridge {
+            b.unload().await;
         }
         // The mice's own DPI, queued by the release (`--restore-devices` writes it again).
         self.razer.flush(Duration::from_millis(500));
@@ -1915,6 +2266,13 @@ async fn client_inner(svc: &Service, stream: &Async<UnixStream>) -> io::Result<(
     let result = frames(svc, theirs.role, stream, &events).await;
     if theirs.role == Role::Gui {
         *svc.gui.borrow_mut() = None;
+        // A GUI recording ends with its GUI; its steps go with its draft (`SPEC.md` §5.1 Macros).
+        let gui_recording = svc.recording.borrow().as_ref().is_some_and(|r| r.gui);
+        if gui_recording {
+            let _ = svc
+                .stop_recording(Why::GuiGone, ic_core::recorder::Trim::default())
+                .await;
+        }
         // The keystroke streams end with the GUI (ADR 0014).
         svc.set_streams(false, false).await;
     }
@@ -2003,4 +2361,108 @@ fn axis_ranges(raw: &crate::devices::RawNode, file: &fs::File) -> BTreeMap<u16, 
         .filter(|c| raw.abs.has(*c))
         .filter_map(|c| evdev::abs_info(file, c).map(|(_, min, max)| (c, (min, max))))
         .collect()
+}
+
+/// The KWin bridge (ADR 0017): the screen layout goes to the engine (the absolute pointer's
+/// range, the macros' position check) and to the status.
+async fn bridge_loop(svc: Rc<Service>) {
+    let runtime = match paths::runtime_dir() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("no KWin bridge: {e}");
+            return;
+        }
+    };
+    let Some(bridge) = kwin::Bridge::connect(&runtime).await else {
+        return;
+    };
+    let bridge = Rc::new(bridge);
+    *svc.bridge.borrow_mut() = Some(bridge.clone());
+    bridge
+        .run(|layout| {
+            svc.layout_epoch.set(svc.layout_epoch.get() + 1);
+            let bounds = layout.map(kwin::Layout::bounds);
+            if svc
+                .engine
+                .try_send(Command::input(Input::Layout(bounds)))
+                .is_err()
+            {
+                tracing::warn!("the engine isn't answering: screen layout not applied");
+            }
+            svc.broadcast();
+        })
+        .await;
+}
+
+/// The recording's limits and its click positions: a recording stops by itself after 10 minutes
+/// (`SPEC.md` §5.1 Macros), and each recorded mouse press gets the cursor position from the KWin
+/// bridge when the option is on.
+async fn recording_loop(svc: Rc<Service>) {
+    loop {
+        enum Next {
+            Cursor(u64, usize),
+            Quick(Vec<u16>),
+            Tick,
+        }
+        let next = future::or(
+            future::or(
+                async {
+                    match svc.cursor_asked.recv().await {
+                        Ok((id, index)) => Next::Cursor(id, index),
+                        Err(_) => future::pending().await,
+                    }
+                },
+                async {
+                    match svc.quick_pressed.recv().await {
+                        Ok(trim) => Next::Quick(trim),
+                        Err(_) => future::pending().await,
+                    }
+                },
+            ),
+            async {
+                Timer::after(Duration::from_secs(1)).await;
+                Next::Tick
+            },
+        )
+        .await;
+        if let Next::Quick(keys) = &next {
+            let trim = ic_core::recorder::Trim {
+                keys: keys.clone(),
+                stop_click: false,
+            };
+            if let Err(e) = svc.quick_record(trim).await {
+                tracing::info!("quick-record shortcut: {e}");
+            }
+        }
+        if let Next::Cursor(id, index) = next {
+            let bridge = svc.bridge.borrow().clone();
+            if let Some(b) = bridge
+                && let Some((x, y)) = b.cursor().await
+            {
+                let _ = svc
+                    .engine
+                    .try_send(Command::request(SessionRequest::RecordPosition {
+                        id,
+                        index,
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                    }));
+            }
+        }
+        #[cfg(feature = "test-hooks")]
+        let limit = crate::test_hooks::recording_limit().unwrap_or(RECORDING_LIMIT);
+        #[cfg(not(feature = "test-hooks"))]
+        let limit = RECORDING_LIMIT;
+        let over = svc
+            .recording
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| r.why.is_none() && r.started.elapsed() >= limit);
+        if over {
+            tracing::info!("recording: 10 minutes reached");
+            let _ = svc
+                .stop_recording(Why::TimeLimit, ic_core::recorder::Trim::default())
+                .await;
+        }
+    }
 }

@@ -6,5 +6,6 @@
 pub mod dpi;
 pub mod emergency;
 pub mod engine;
+pub mod recorder;
 pub mod resolve;
 pub mod session;

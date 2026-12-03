@@ -31,6 +31,11 @@ const LEFT_OUT: [(u16, u16); 6] = [
     (0x2c0, 0x2e7),
 ];
 const KEY_ESC: u16 = 1;
+const BTN_LEFT: u16 = 0x110;
+const BTN_RIGHT: u16 = 0x111;
+const BTN_MIDDLE: u16 = 0x112;
+const REL_X: u16 = 0x00;
+const REL_Y: u16 = 0x01;
 const LED_NUML: u16 = 0;
 const LED_CAPSL: u16 = 1;
 const LED_SCROLLL: u16 = 2;
@@ -64,6 +69,21 @@ impl VirtualDevice {
             keys,
             rel,
             leds: vec![LED_NUML, LED_CAPSL, LED_SCROLLL],
+        }
+    }
+
+    /// The macro pointer, for macros' relative moves (`SPEC.md` §5.2 Virtual devices): the left,
+    /// right and middle buttons, so udev tags it as a mouse, and relative X and Y.
+    pub fn macro_pointer() -> Self {
+        VirtualDevice {
+            name: "Input Configurator macros".into(),
+            bus: BUS_VIRTUAL,
+            vid: 0,
+            pid: 1,
+            phys: format!("{OWN_PHYS}macros"),
+            keys: vec![BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
+            rel: vec![REL_X, REL_Y],
+            leds: Vec::new(),
         }
     }
 

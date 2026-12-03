@@ -1,4 +1,4 @@
-//! `ic-sim watch`: prints the key and button events of simulated devices or of the service's
+//! `ic-sim watch`: prints the key, button and axis events of simulated devices or of the service's
 //! own virtual devices, so a test can check what the service emits (ADR 0012: what the service
 //! emits is read back by the harness). Test VMs only, where every key is simulated: it refuses
 //! to run elsewhere, and to read any other device.
@@ -62,14 +62,11 @@ pub fn watch(prefix: &str, for_ms: u64, times: bool) -> Result<(), String> {
                     let ty = u16::from_ne_bytes([e[16], e[17]]);
                     let code = u16::from_ne_bytes([e[18], e[19]]);
                     let value = i32::from_ne_bytes([e[20], e[21], e[22], e[23]]);
-                    // Keys, buttons and absolute axes (a virtual pad's sticks, triggers, hat).
-                    let kind = if ty == EventType::Key as u16 {
-                        Some(EventType::Key)
-                    } else if ty == EventType::Abs as u16 {
-                        Some(EventType::Abs)
-                    } else {
-                        None
-                    };
+                    // Keys, buttons, relative axes (motion, the wheel) and absolute axes (a
+                    // virtual pad's sticks, triggers, hat; the absolute pointer).
+                    let kind = [EventType::Key, EventType::Rel, EventType::Abs]
+                        .into_iter()
+                        .find(|k| ty == *k as u16);
                     if let Some(kind) = kind {
                         let name = Code::new(kind, code).name().unwrap_or("?");
                         if times {

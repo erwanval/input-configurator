@@ -195,8 +195,8 @@ impl Store {
                         .or_default()
                         .insert(id.clone(), p.clone());
                 }
-                (ItemPath::Macro { id }, Some(Good::Macro(_))) => {
-                    c.macros.insert(id.clone());
+                (ItemPath::Macro { id }, Some(Good::Macro(m))) => {
+                    c.macros.insert(id.clone(), std::sync::Arc::new(m.clone()));
                 }
                 (ItemPath::DeviceSettings(slot), Some(Good::DeviceSettings(d))) => {
                     c.device_settings.insert(slot.clone(), d.clone());
@@ -287,6 +287,21 @@ impl Store {
             &profile.to_toml(None),
         )?;
         Ok(id)
+    }
+
+    /// Saves a recorded macro as "Quick recording N", N the lowest number not in use (`SPEC.md`
+    /// §5.1 Macros). Returns its name.
+    pub fn create_quick_recording(&mut self, mut m: Macro) -> Result<String, String> {
+        let config = self.config();
+        let taken = |n: &str| config.macros.values().any(|m| names::same_name(&m.name, n));
+        let name = (1u32..)
+            .map(|n| format!("Quick recording {n}"))
+            .find(|n| !taken(n))
+            .unwrap_or_default();
+        m.name = name.clone();
+        let id = new_id()?;
+        self.write(&ItemPath::Macro { id }, &m.to_toml(None))?;
+        Ok(name)
     }
 
     /// A profile like *New profile*: no entries except *No preset (except Global buttons)*

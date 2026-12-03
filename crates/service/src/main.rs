@@ -11,6 +11,7 @@ mod engine_thread;
 mod evdev;
 mod guard;
 mod helper;
+mod kwin;
 mod latency;
 mod list;
 mod log;
@@ -44,12 +45,14 @@ input-configurator-service [command]
   status          say whether remapping is paused, and list the devices
   pause           pause remapping: a full release, saved across restarts
   resume          resume remapping
-    profile <name>  select a profile (by name or id)
+  profile <name>  select a profile (by name or id)
   preset <type-id>/<slot> <preset>
                   give a slot a preset (name or id, `none`, `none-except-global-buttons`) in
                   the active profile
   identify <type-id>/<slot>
                   rumble a controller twice, to tell identical pads apart
+  record          start a quick recording, or stop the one running and save it as a macro
+  cursor          print the cursor position in logical pixels (KDE Plasma: the KWin bridge)
   reset <path>    reset a broken configuration file (its path in ~/.config/input-configurator/):
                   it's kept as <name>.broken and replaced by a fresh one with the same id
   --test-grab <VID:PID> <interface> [--seconds <1-60>]
@@ -93,6 +96,8 @@ fn main() -> ExitCode {
         [cmd @ ("reset" | "profile"), arg] => cli::run(cmd, &[arg]),
         ["preset", slot, preset] => cli::run("preset", &[slot, preset]),
         ["identify", slot] => cli::run("identify", &[slot]),
+        ["cursor"] => cli::run("cursor", &[]),
+        ["record"] => cli::run("record", &[]),
         ["--test-grab", rest @ ..] => test_grab::run(rest),
         ["--restore-devices"] => restore::run(),
         ["--version"] => {

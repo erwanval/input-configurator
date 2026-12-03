@@ -1,4 +1,4 @@
-//! `input-configurator-service pause | resume | status`: a small client of the service's socket
+//! `input-configurator-service pause | resume | status | cursor`: a small client of the service's socket
 //! (ADR 0014, `cli` role), so pause and resume work before the tray exists (ROADMAP M0, M4).
 
 use std::io::{Read, Write};
@@ -31,11 +31,21 @@ pub fn run(command: &str, args: &[&str]) -> ExitCode {
         ("identify", [slot]) => Request::Identify {
             slot: (*slot).into(),
         },
+        ("cursor", _) => Request::Cursor,
+        ("record", _) => Request::QuickRecord,
         _ => Request::Status,
     };
     match call(request) {
-        Ok(status) => {
+        Ok(Reply::Status(status)) => {
             print!("{}", render(&status));
+            ExitCode::SUCCESS
+        }
+        Ok(Reply::Cursor { x, y }) => {
+            println!("{x},{y}");
+            ExitCode::SUCCESS
+        }
+        Ok(Reply::Recorded { macro_toml }) => {
+            print!("{macro_toml}");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -45,7 +55,7 @@ pub fn run(command: &str, args: &[&str]) -> ExitCode {
     }
 }
 
-fn call(request: Request) -> Result<Status, String> {
+fn call(request: Request) -> Result<Reply, String> {
     let socket = paths::runtime_dir()?.join(ic_ipc::SOCKET);
     let mut stream =
         UnixStream::connect(&socket).map_err(|_| "the service isn't running".to_string())?;
@@ -83,10 +93,7 @@ fn call(request: Request) -> Result<Status, String> {
             if let ServiceMessage::Response { id: got, result } = msg
                 && got == id
             {
-                return match result {
-                    Ok(Reply::Status(s)) => Ok(s),
-                    Err(e) => Err(e.message),
-                };
+                return result.map_err(|e| e.message);
             }
         }
     }
@@ -128,6 +135,13 @@ fn render(s: &Status) -> String {
             "InputPlumber is running: it may take controllers; disable it or leave that controller alone\n",
         );
     }
+    if let Some(r) = &s.recording {
+        out.push_str(&format!("recording a macro ({r})\n"));
+    }
+    match &s.screens {
+        Some(l) => out.push_str(&format!("screens: {l}\n")),
+        None => out.push_str("screens: unknown (macros with absolute positions don't run)\n"),
+    }
     if let Some(why) = &s.helper_missing {
         out.push_str(&format!(
             "controller helper missing ({why}): games see the real controller next to its virtual pad\n"
@@ -163,6 +177,8 @@ mod tests {
             latency: None,
             inputplumber: false,
             helper_missing: None,
+            screens: None,
+            recording: None,
             devices: vec![DeviceStatus {
                 name: "Logitech G910".into(),
                 type_id: "logitech-g910".into(),
@@ -173,11 +189,11 @@ mod tests {
         };
         assert_eq!(
             render(&s),
-            "remapping: paused by the user\nprofile: Games\n  Logitech G910 (logitech-g910, slot 1): Paused\n"
+            "remapping: paused by the user\nprofile: Games\nscreens: unknown (macros with absolute positions don't run)\n  Logitech G910 (logitech-g910, slot 1): Paused\n"
         );
         assert_eq!(
             render(&Status::default()),
-            "remapping: running\nno keyboard, mouse or controller connected\n"
+            "remapping: running\nscreens: unknown (macros with absolute positions don't run)\nno keyboard, mouse or controller connected\n"
         );
     }
 }

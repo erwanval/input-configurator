@@ -1,0 +1,7 @@
+version = 1
+name = "Keyboard"
+
+# Controller steps from a keyboard go to Controller 1.
+[mappings."keys/KEY_A"]
+action = "macro"
+macro = "pad"

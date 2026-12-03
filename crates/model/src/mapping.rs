@@ -45,7 +45,7 @@ pub enum WheelDirection {
 
 /// A virtual pad output: a standard gamepad button, a trigger as a button (`ABS_Z`, `ABS_RZ`) or
 /// one d-pad direction (`ABS_HAT0Y-` is up).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PadButton {
     pub code: Code,
     pub sign: Option<Sign>,

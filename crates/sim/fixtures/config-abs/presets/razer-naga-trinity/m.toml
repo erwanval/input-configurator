@@ -1,0 +1,10 @@
+version = 1
+name = "Absolute"
+
+[mappings."side12/KEY_1"]
+action = "macro"
+macro = "positions"
+
+[mappings."side12/KEY_2"]
+action = "macro"
+macro = "far"

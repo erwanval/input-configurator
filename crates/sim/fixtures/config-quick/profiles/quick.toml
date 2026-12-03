@@ -1,0 +1,6 @@
+version = 1
+name = "Quick"
+
+# The G910 is grabbed (A sends B); the Naga stays native.
+[entries]
+"logitech-g910/1" = "kb"

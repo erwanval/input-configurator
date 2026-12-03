@@ -1,0 +1,152 @@
+# M3 step 1: macro playback (SPEC §5.1 Macros; §5.2 Macros, Virtual devices, Controllers). Run by
+# `cargo xtask test 2` (ADR 0012).
+# The mockup's "Interact + dodge" played once, with its recorded delays; a loop while held; a loop
+# until pressed again, stopped while it holds Ctrl and C; the macro pointer and a 3-notch wheel
+# step; a run stopped by a profile switch; controller steps from a keyboard on Controller 1. No
+# key stays held.
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-macros"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Macros", "Logitech G910 (logitech-g910, slot 1): Remapped", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 4000
+# The macro pointer and Controller 1 exist before any run; the pointer is a mouse.
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/macros"]
+expect = ["ID_INPUT_MOUSE=1"]
+expect-absent = ["ID_INPUT_JOYSTICK", "ID_INPUT_TABLET", "ID_INPUT_TOUCHPAD"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/pad/1"]
+expect = ["ID_INPUT_JOYSTICK=1"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["virtual device \"Input Configurator macros\" created"]
+expect-absent = ["can't use", "can't create"]
+[[steps]]
+wait-ms = 500
+
+# --- Played once: to its end even when released at once; a press meanwhile is ignored -------
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --times on --for-ms 1500 > ../once.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 100
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+wait-ms = 1300
+[[steps]]
+exec = ["python3", "-I", "../run/timeline.py", "../once.log", "KEY_E 1@0,KEY_E 0@32,KEY_SPACE 1@80,KEY_SPACE 0@108,BTN_LEFT 1@228,BTN_LEFT 0@258"]
+expect = ["timeline ok"]
+
+# --- Loop while held: 50 ms loops for 520 ms, then nothing --------------------------------------
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --times on --for-ms 1500 > ../loop.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+press = "naga/if2/KEY_2"
+[[steps]]
+wait-ms = 520
+[[steps]]
+release = "naga/if2/KEY_2"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["sh", "-c", "d=$(grep -c 'KEY_R 1' ../loop.log); u=$(grep -c 'KEY_R 0' ../loop.log); echo \"$d $u\"; [ \"$d\" = \"$u\" ] && [ \"$d\" -ge 9 ] && [ \"$d\" -le 12 ]"]
+[[steps]]
+exec = ["python3", "-I", "../run/timeline.py", "../loop.log", "KEY_R 1@0,KEY_R 0@20,KEY_R 1@50,KEY_R 0@70,KEY_R 1@100,KEY_R 0@120,KEY_R 1@150,KEY_R 0@170,KEY_R 1@200,KEY_R 0@220", "--first"]
+expect = ["timeline ok"]
+
+# --- Loop until pressed again: stopped while Ctrl and C are held, both released at once --------
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --times on --for-ms 1500 > ../toggle.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_3"
+[[steps]]
+wait-ms = 200
+[[steps]]
+tap = "naga/if2/KEY_3"
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["python3", "-I", "../run/timeline.py", "../toggle.log", "KEY_LEFTCTRL 1@0,KEY_C 1@10,KEY_C 0@200,KEY_LEFTCTRL 0@200", "--tolerance", "40"]
+expect = ["timeline ok"]
+[[steps]]
+exec = ["sh", "-c", "grep -E 'KEY_C 0|KEY_LEFTCTRL 0' ../toggle.log | awk '{print $1}' | sort -n | awk 'NR==1{a=$1} END{print $1-a; exit ($1-a > 1000)}'"]
+
+# --- The macro pointer, then 3 wheel notches 5 ms apart on the Naga's own virtual device ------
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --times on --for-ms 1000 > ../pointer.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_4"
+[[steps]]
+wait-ms = 800
+[[steps]]
+exec = ["cat", "../pointer.log"]
+expect = ["input-configurator/macros REL_X 120", "input-configurator/macros REL_Y -40", "input-configurator/dev/razer-naga-trinity/1 REL_WHEEL -1", "input-configurator/dev/razer-naga-trinity/1 REL_WHEEL_HI_RES -120"]
+[[steps]]
+exec = ["python3", "-I", "../run/timeline.py", "../pointer.log", "REL_X 120@0,REL_WHEEL -1@20,REL_WHEEL -1@25,REL_WHEEL -1@30", "--tolerance", "4"]
+expect = ["timeline ok"]
+
+# --- Controller steps from the G910 go to Controller 1, a virtual pad with no real pad --------
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --times on --for-ms 1000 > ../pad.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+wait-ms = 800
+[[steps]]
+exec = ["python3", "-I", "../run/timeline.py", "../pad.log", "BTN_SOUTH 1@0,BTN_SOUTH 0@50,ABS_HAT0Y -1@70,ABS_HAT0Y 0@120"]
+expect = ["timeline ok"]
+
+# --- A profile switch stops a run at once, releasing what it holds ----------------------------
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/ --for-ms 1500 > ../switch.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_5"
+[[steps]]
+wait-ms = 150
+[[steps]]
+tap = "naga/if2/KEY_6"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Desktop"]
+within-ms = 2000
+[[steps]]
+wait-ms = 1200
+[[steps]]
+exec = ["sh", "-c", "for k in KEY_LEFTCTRL KEY_C; do echo \"$k $(grep -c \"$k 1\" ../switch.log) $(grep -c \"$k 0\" ../switch.log)\"; done"]
+expect = ["KEY_LEFTCTRL 1 1", "KEY_C 1 1"]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

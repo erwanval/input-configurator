@@ -47,7 +47,14 @@ pub(super) struct Outputs {
     count: BTreeMap<(DeviceId, u16), u32>,
     dirty: BTreeSet<DeviceId>,
     pads: BTreeMap<DeviceId, PadAxes>,
+    /// The last position written to each absolute pointer.
+    positions: BTreeMap<DeviceId, (i32, i32)>,
 }
+
+const REL_X: u16 = 0x00;
+const REL_Y: u16 = 0x01;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
 
 impl Outputs {
     pub fn down(&mut self, device: DeviceId, code: u16, out: &mut Vec<Output>) {
@@ -90,9 +97,9 @@ impl Outputs {
     fn pad_axes(&mut self, device: DeviceId, out: &mut Vec<Output>) {
         let held = |c: u16| self.count.get(&(device, c)).is_some_and(|n| *n > 0);
         let dir = |minus: u16, plus: u16| i32::from(held(plus)) - i32::from(held(minus));
-        let Some(p) = self.pads.get(&device) else {
-            return;
-        };
+        // A virtual pad no real pad has driven yet has axes too: its d-pad and triggers can be
+        // pressed by buttons.
+        let p = self.pads.entry(device).or_default();
         // Every axis written before goes back to 0 when nothing holds it any more.
         let mut wanted: BTreeMap<u16, i32> = p.sent.keys().map(|c| (*c, 0)).collect();
         wanted.extend(p.analog.iter().map(|(c, v)| (*c, *v)));
@@ -142,6 +149,30 @@ impl Outputs {
         };
         self.emit(device, EV_REL, REL_WHEEL, s, out);
         self.emit(device, EV_REL, REL_WHEEL_HI_RES, s * NOTCH, out);
+    }
+
+    /// Relative pointer motion, in one report.
+    pub fn motion(&mut self, device: DeviceId, dx: i32, dy: i32, out: &mut Vec<Output>) {
+        if dx != 0 {
+            self.emit(device, EV_REL, REL_X, dx, out);
+        }
+        if dy != 0 {
+            self.emit(device, EV_REL, REL_Y, dy, out);
+        }
+    }
+
+    /// An absolute pointer position. The kernel drops an axis value equal to the last one it
+    /// passed, but the cursor may have moved since (the real mouse): the same position again is
+    /// sent one pixel off first, in a report of its own.
+    pub fn position(&mut self, device: DeviceId, x: i32, y: i32, out: &mut Vec<Output>) {
+        if self.positions.get(&device) == Some(&(x, y)) {
+            let nudge = if x > 0 { x - 1 } else { x + 1 };
+            self.emit(device, EV_ABS, ABS_X, nudge, out);
+            self.flush(out);
+        }
+        self.positions.insert(device, (x, y));
+        self.emit(device, EV_ABS, ABS_X, x, out);
+        self.emit(device, EV_ABS, ABS_Y, y, out);
     }
 
     /// An event passed through unchanged (pointer motion, a wheel direction left alone).
@@ -210,6 +241,7 @@ impl Outputs {
         self.count.retain(|(d, _), _| *d != device);
         self.dirty.remove(&device);
         self.pads.remove(&device);
+        self.positions.remove(&device);
     }
 }
 

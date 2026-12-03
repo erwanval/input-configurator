@@ -1,0 +1,6 @@
+version = 1
+name = "Macros"
+
+[entries]
+"razer-naga-trinity/1" = "m"
+"logitech-g910/1" = "kb"

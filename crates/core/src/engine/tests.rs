@@ -990,3 +990,612 @@ fn an_inactive_session_is_a_full_release_that_isnt_saved() {
     t.send(Input::Pause);
     assert_eq!(t.send(Input::Resume), vec![Output::SavePaused(false)]);
 }
+
+// --- M3: macros (`SPEC.md` §5.1 Macros, §5.2 Macros) ----------------------------------------
+
+const KEY_E: u16 = 18;
+const KEY_SPACE: u16 = 57;
+const BTN_SOUTH: u16 = 0x130;
+
+fn mac(steps: &str) -> Arc<Macro> {
+    mac_with("", steps)
+}
+
+fn mac_with(head: &str, steps: &str) -> Arc<Macro> {
+    let text = format!("version = 1\nname = \"M\"\n{head}\nsteps = [\n{steps}\n]\n");
+    Arc::new(Macro::parse(&text).unwrap().item)
+}
+
+fn macros(list: &[(&str, Arc<Macro>)]) -> BTreeMap<String, Arc<Macro>> {
+    list.iter()
+        .map(|(id, m)| (id.to_string(), m.clone()))
+        .collect()
+}
+
+fn to_macro(id: &str, behaviour: Behaviour, interval: Millis) -> Binding {
+    bind(
+        Out::Macro {
+            id: id.into(),
+            pad: None,
+        },
+        behaviour,
+        interval,
+    )
+}
+
+impl T {
+    /// A key event, with what it emitted at once stamped with the current time.
+    fn key_t(&mut self, code: u16, value: i32) -> Vec<(u64, Output)> {
+        let at = self.now.as_millis() as u64;
+        self.key(code, value).into_iter().map(|o| (at, o)).collect()
+    }
+}
+
+/// "Interact + dodge" from the mockup: recorded per-step delays, a mouse click at the end.
+const INTERACT_DODGE: &str = r#"{ type = "key-down", key = "KEY_E", delay-ms = 32 },
+{ type = "key-up", key = "KEY_E", delay-ms = 48 },
+{ type = "key-down", key = "KEY_SPACE", delay-ms = 28 },
+{ type = "key-up", key = "KEY_SPACE", delay-ms = 120 },
+{ type = "click", button = "BTN_LEFT", delay-ms = 40 },"#;
+
+#[test]
+fn a_macro_played_once_plays_to_its_end_and_ignores_presses_meanwhile() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[("m", mac(INTERACT_DODGE))]));
+    t.plan(&[(
+        k(BTN_SIDE),
+        to_macro("m", Behaviour::Normal, Millis::Fixed(0)),
+    )]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(10));
+    log.extend(t.key_t(BTN_SIDE, 0)); // released early: it keeps playing
+    log.extend(t.run(50));
+    log.extend(t.key_t(BTN_SIDE, 1)); // pressed again while it plays: ignored
+    log.extend(t.run(60));
+    log.extend(t.key_t(BTN_SIDE, 0));
+    log.extend(t.run(1000));
+    assert_eq!(
+        timed(&log),
+        vec![
+            (0, KEY_E, 1),
+            (32, KEY_E, 0),
+            (80, KEY_SPACE, 1),
+            (108, KEY_SPACE, 0),
+            (228, BTN_LEFT, 1),
+            (258, BTN_LEFT, 0), // the click's 30 ms hold
+        ]
+    );
+    assert_eq!(
+        t.e.next_deadline(),
+        None,
+        "done: the last delay doesn't matter"
+    );
+    // Once it's over, a press plays it again.
+    let again = t.key_t(BTN_SIDE, 1);
+    assert_eq!(timed(&again), vec![(1000, KEY_E, 1)]);
+}
+
+#[test]
+fn a_looping_macro_waits_its_pause_and_lasts_at_least_40_ms_per_loop() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[
+        (
+            "short",
+            mac(r#"{ type = "key-tap", key = "KEY_A", hold-ms = 10 },"#),
+        ),
+        (
+            "paused",
+            mac(r#"{ type = "key-tap", key = "KEY_B", hold-ms = 10, delay-ms = 10 },"#),
+        ),
+    ]));
+    t.plan(&[
+        (
+            k(BTN_SIDE),
+            to_macro("short", Behaviour::Turbo, Millis::Fixed(0)),
+        ),
+        (
+            k(BTN_LEFT),
+            to_macro("paused", Behaviour::Turbo, Millis::Fixed(100)),
+        ),
+    ]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(100));
+    log.extend(t.key_t(BTN_SIDE, 0));
+    assert_eq!(
+        timed(&log),
+        vec![
+            (0, KEY_A, 1),
+            (10, KEY_A, 0),
+            (40, KEY_A, 1), // a 10 ms loop with no pause still lasts 40 ms
+            (50, KEY_A, 0),
+            (80, KEY_A, 1),
+            (90, KEY_A, 0),
+        ]
+    );
+    t.at(1000);
+    let mut log = t.key_t(BTN_LEFT, 1);
+    log.extend(t.run(1300));
+    let downs: Vec<u64> = timed(&log)
+        .into_iter()
+        .filter(|(_, _, v)| *v == 1)
+        .map(|(at, _, _)| at)
+        .collect();
+    assert_eq!(
+        downs,
+        vec![1000, 1120, 1240],
+        "20 ms of steps + 100 ms pause"
+    );
+}
+
+#[test]
+fn stopping_a_loop_releases_everything_at_once() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[(
+        "m",
+        mac(r#"{ type = "key-down", key = "KEY_LEFTCTRL" },
+{ type = "key-tap", key = "KEY_C", hold-ms = 50, delay-ms = 100 },
+{ type = "key-up", key = "KEY_LEFTCTRL" },"#),
+    )]));
+    t.plan(&[(
+        k(BTN_SIDE),
+        to_macro("m", Behaviour::ToggleTurbo, Millis::Fixed(0)),
+    )]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.key_t(BTN_SIDE, 0)); // Toggle-turbo: the release does nothing
+    log.extend(t.run(20));
+    log.extend(t.key_t(BTN_SIDE, 1)); // pressed again: stops, Ctrl and C released at once
+    log.extend(t.run(1000));
+    assert_eq!(
+        timed(&log),
+        vec![
+            (0, KEY_LEFTCTRL, 1),
+            (0, KEY_C, 1),
+            (20, KEY_C, 0),
+            (20, KEY_LEFTCTRL, 0),
+        ]
+    );
+    assert_eq!(t.e.next_deadline(), None);
+}
+
+#[test]
+fn a_run_releases_what_it_still_holds_at_its_end_but_a_loop_keeps_it_held() {
+    let mut t = T::new();
+    let shift = mac(r#"{ type = "key-up", key = "KEY_B" },
+{ type = "key-down", key = "KEY_LEFTCTRL", delay-ms = 10 },
+{ type = "key-tap", key = "KEY_A", hold-ms = 10, delay-ms = 20 },"#);
+    t.e.set_macros(macros(&[("m", shift)]));
+    t.plan(&[
+        (
+            k(BTN_SIDE),
+            to_macro("m", Behaviour::Normal, Millis::Fixed(0)),
+        ),
+        (
+            k(BTN_LEFT),
+            to_macro("m", Behaviour::Turbo, Millis::Fixed(0)),
+        ),
+    ]);
+    // Unsafe: a key up before its key down does nothing; Ctrl, left down, goes at the end.
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(500));
+    assert_eq!(
+        timed(&log),
+        vec![
+            (0, KEY_LEFTCTRL, 1),
+            (10, KEY_A, 1),
+            (20, KEY_A, 0),
+            (20, KEY_LEFTCTRL, 0)
+        ]
+    );
+    t.key(BTN_SIDE, 0);
+    // Looping, Ctrl stays held across loops (ref-counted: one press on the device).
+    let mut log = t.key_t(BTN_LEFT, 1);
+    log.extend(t.run(600));
+    log.extend(t.key_t(BTN_LEFT, 0));
+    assert_eq!(
+        timed(&log),
+        vec![
+            (500, KEY_LEFTCTRL, 1),
+            (510, KEY_A, 1),
+            (520, KEY_A, 0),
+            (550, KEY_A, 1),
+            (560, KEY_A, 0),
+            (590, KEY_A, 1),
+            (600, KEY_A, 0),
+            (600, KEY_LEFTCTRL, 0),
+        ]
+    );
+}
+
+#[test]
+fn a_saved_macro_applies_from_the_next_run_or_loop() {
+    let mut t = T::new();
+    let a = mac(
+        r#"{ type = "key-tap", key = "KEY_A", hold-ms = 10, delay-ms = 90 },
+{ type = "key-tap", key = "KEY_A", hold-ms = 10, delay-ms = 90 },"#,
+    );
+    let b = mac(r#"{ type = "key-tap", key = "KEY_B", hold-ms = 10, delay-ms = 190 },"#);
+    t.e.set_macros(macros(&[("m", a)]));
+    let binding = to_macro("m", Behaviour::Turbo, Millis::Fixed(0));
+    t.plan(&[(k(BTN_SIDE), binding.clone())]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(50));
+    // Saved mid-loop: the session hands the macros over, then the same plans again.
+    t.e.set_macros(macros(&[("m", b)]));
+    log.extend(
+        t.plan(&[(k(BTN_SIDE), binding)])
+            .into_iter()
+            .map(|o| (50, o)),
+    );
+    log.extend(t.run(450));
+    let downs: Vec<(u64, u16)> = timed(&log)
+        .into_iter()
+        .filter(|(_, _, v)| *v == 1)
+        .map(|(at, c, _)| (at, c))
+        .collect();
+    assert_eq!(
+        downs,
+        vec![(0, KEY_A), (100, KEY_A), (200, KEY_B), (400, KEY_B)]
+    );
+}
+
+#[test]
+fn a_switch_or_a_mapping_change_stops_a_macro_and_releases_it() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[(
+        "m",
+        mac(r#"{ type = "key-down", key = "KEY_A", delay-ms = 500 },
+{ type = "delay" },"#),
+    )]));
+    t.plan(&[(
+        k(BTN_SIDE),
+        to_macro("m", Behaviour::Normal, Millis::Fixed(0)),
+    )]);
+    t.key(BTN_SIDE, 1);
+    let mut out = Vec::new();
+    t.e.stop_sources(None, &mut out);
+    assert_eq!(out, vec![emit(1, KEY_A, 0), syn(1)]);
+    t.at(10);
+    t.key(BTN_SIDE, 0);
+    t.key(BTN_SIDE, 1);
+    assert_eq!(keys(&t.plan(&[])), vec![(KEY_A, 0)], "unbound: it stops");
+    assert_eq!(t.e.next_deadline(), None);
+}
+
+#[test]
+fn several_macros_run_at_once_and_share_outputs() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[
+        (
+            "long",
+            mac(r#"{ type = "key-tap", key = "KEY_A", hold-ms = 100 },"#),
+        ),
+        (
+            "short",
+            mac(r#"{ type = "key-tap", key = "KEY_A", hold-ms = 20 },"#),
+        ),
+    ]));
+    t.plan(&[
+        (
+            k(BTN_SIDE),
+            to_macro("long", Behaviour::Normal, Millis::Fixed(0)),
+        ),
+        (
+            k(BTN_LEFT),
+            to_macro("short", Behaviour::Normal, Millis::Fixed(0)),
+        ),
+    ]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    t.at(10);
+    log.extend(t.key_t(BTN_LEFT, 1));
+    log.extend(t.run(500));
+    // A stays down until the last macro holding it lets go.
+    assert_eq!(timed(&log), vec![(0, KEY_A, 1), (100, KEY_A, 0)]);
+}
+
+#[test]
+fn delays_can_be_random_or_the_same_for_all() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[
+        (
+            "random",
+            mac(
+                r#"{ type = "key-tap", key = "KEY_A", hold-ms = 1, delay-ms = [50, 100] },
+{ type = "key-tap", key = "KEY_A", hold-ms = 1 },"#,
+            ),
+        ),
+        (
+            "same",
+            mac_with(
+                "delay-mode = \"same-for-all\"\nsame-delay-ms = 7",
+                r#"{ type = "key-down", key = "KEY_B", delay-ms = 500 },
+{ type = "key-up", key = "KEY_B", delay-ms = 500 },"#,
+            ),
+        ),
+    ]));
+    t.plan(&[
+        (
+            k(BTN_SIDE),
+            to_macro("random", Behaviour::Normal, Millis::Fixed(0)),
+        ),
+        (
+            k(BTN_LEFT),
+            to_macro("same", Behaviour::Normal, Millis::Fixed(0)),
+        ),
+    ]);
+    let mut gaps = BTreeSet::new();
+    for i in 0..40 {
+        let start = i * 1000;
+        t.at(start);
+        let mut log = t.key_t(BTN_SIDE, 1);
+        log.extend(t.run(start + 500));
+        t.key(BTN_SIDE, 0);
+        let downs: Vec<u64> = timed(&log)
+            .into_iter()
+            .filter(|(_, _, v)| *v == 1)
+            .map(|(at, _, _)| at)
+            .collect();
+        let gap = downs[1] - downs[0];
+        assert!((51..=101).contains(&gap), "{gap}");
+        gaps.insert(gap);
+    }
+    assert!(gaps.len() > 10, "drawn on every run: {gaps:?}");
+    t.at(50_000);
+    let mut log = t.key_t(BTN_LEFT, 1);
+    log.extend(t.run(51_000));
+    assert_eq!(timed(&log), vec![(50_000, KEY_B, 1), (50_007, KEY_B, 0)]);
+}
+
+#[test]
+fn wheel_notches_go_one_per_report_5_ms_apart() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[(
+        "m",
+        mac(r#"{ type = "wheel", direction = "down", notches = 3 },"#),
+    )]));
+    t.plan(&[(
+        k(BTN_SIDE),
+        to_macro("m", Behaviour::Normal, Millis::Fixed(0)),
+    )]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(100));
+    let wheel: Vec<(u64, Output)> = log
+        .into_iter()
+        .filter(|(_, o)| {
+            matches!(
+                o,
+                Output::Emit {
+                    ty: EV_REL | EV_SYN,
+                    ..
+                }
+            )
+        })
+        .collect();
+    let report = |at| {
+        vec![
+            (at, rel(REL_WHEEL, -1)),
+            (at, rel(REL_WHEEL_HI_RES, -120)),
+            (at, syn(1)),
+        ]
+    };
+    assert_eq!(wheel, [report(0), report(5), report(10)].concat());
+}
+
+#[test]
+fn moves_go_through_the_macro_pointers_made_ahead_of_any_run() {
+    let mut t = T::new();
+    let build = mac(r#"{ type = "move-to", x = 1240, y = 610 },
+{ type = "click", button = "BTN_LEFT", position = [1240, 610], hold-ms = 10 },
+{ type = "move", dx = 120, dy = -40 },"#);
+    t.e.set_macros(macros(&[("m", build)]));
+    t.send(Input::Layout(Some(Bounds {
+        x: 0,
+        y: 0,
+        width: 3840,
+        height: 1080,
+    })));
+    assert_eq!(
+        t.plan(&[(
+            k(BTN_SIDE),
+            to_macro("m", Behaviour::Normal, Millis::Fixed(0))
+        )]),
+        vec![
+            Output::CreateVirtual(MACRO_POINTER),
+            Output::CreateVirtual(ABS_POINTER),
+            Output::CreateVirtual(1),
+            Output::Grab(10),
+        ]
+    );
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(100));
+    let ev = |device, ty, code, value| Output::Emit {
+        device,
+        ty,
+        code,
+        value,
+    };
+    let abs = |x, y| vec![ev(ABS_POINTER, EV_ABS, 0, x), ev(ABS_POINTER, EV_ABS, 1, y)];
+    // The click's own position comes at once, then the click 5 ms later.
+    let mut want = vec![];
+    want.extend(abs(1240, 610).into_iter().map(|o| (0, o)));
+    // The same position again: one pixel off first, in a report of its own.
+    want.push((0, ev(ABS_POINTER, EV_ABS, 0, 1239)));
+    want.push((0, syn(ABS_POINTER)));
+    want.extend(abs(1240, 610).into_iter().map(|o| (0, o)));
+    want.push((0, syn(ABS_POINTER)));
+    want.push((5, emit(1, BTN_LEFT, 1)));
+    want.push((5, syn(1)));
+    want.push((15, emit(1, BTN_LEFT, 0)));
+    want.push((15, ev(MACRO_POINTER, EV_REL, REL_X, 120)));
+    want.push((15, ev(MACRO_POINTER, EV_REL, 1, -40)));
+    let mut got: Vec<(u64, Output)> = log
+        .into_iter()
+        .filter(|(_, o)| {
+            !matches!(
+                o,
+                Output::Emit {
+                    device: 1,
+                    ty: EV_KEY,
+                    code: BTN_SIDE,
+                    ..
+                }
+            )
+        })
+        .collect();
+    // Report ends of the last instant come in device order.
+    got.retain(|(at, o)| *at < 15 || !matches!(o, Output::Emit { ty: EV_SYN, .. }));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn controller_steps_go_to_controller_1_or_to_the_pads_own_virtual_pad() {
+    let mut t = T::new();
+    let m = mac(
+        r#"{ type = "controller-press", button = "BTN_SOUTH", hold-ms = 10 },
+{ type = "controller-press", button = "ABS_HAT0Y-", hold-ms = 10 },"#,
+    );
+    t.e.set_macros(macros(&[("m", m)]));
+    let pad = PAD_IDS;
+    t.plan(&[(
+        k(BTN_SIDE),
+        bind(
+            Out::Macro {
+                id: "m".into(),
+                pad: Some(pad),
+            },
+            Behaviour::Normal,
+            Millis::Fixed(0),
+        ),
+    )]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(100));
+    let to_pad: Vec<(u64, u16, i32)> = log
+        .iter()
+        .filter_map(|(at, o)| match *o {
+            Output::Emit {
+                device,
+                ty,
+                code,
+                value,
+            } if device == pad && ty != EV_SYN => Some((*at, code, value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        to_pad,
+        vec![
+            (0, BTN_SOUTH, 1),
+            (10, BTN_SOUTH, 0),
+            (10, ABS_HAT0Y, -1),
+            (20, ABS_HAT0Y, 0)
+        ]
+    );
+    // With no pad target, the steps send nothing.
+    let mut t = T::new();
+    t.e.set_macros(macros(&[(
+        "m",
+        mac(r#"{ type = "controller-press", button = "BTN_SOUTH" },"#),
+    )]));
+    t.plan(&[(
+        k(BTN_SIDE),
+        to_macro("m", Behaviour::Normal, Millis::Fixed(0)),
+    )]);
+    let mut log = t.key_t(BTN_SIDE, 1);
+    log.extend(t.run(100));
+    assert!(log.iter().all(|(_, o)| !matches!(
+        o,
+        Output::Emit {
+            code: BTN_SOUTH,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_wheel_step_starts_a_macro_once_and_ignores_steps_while_it_plays() {
+    let mut t = T::new();
+    t.e.set_macros(macros(&[(
+        "m",
+        mac(r#"{ type = "key-tap", key = "KEY_A", hold-ms = 50 },"#),
+    )]));
+    t.plan(&[(
+        InputKey::wheel(REL_WHEEL, Sign::Minus),
+        to_macro("m", Behaviour::Normal, Millis::Fixed(0)),
+    )]);
+    let step = |t: &mut T| {
+        let at = t.now.as_millis() as u64;
+        let mut o = t.send(ev(10, EV_REL, REL_WHEEL, -1));
+        o.extend(t.send(ev(10, EV_REL, REL_WHEEL_HI_RES, -120)));
+        o.extend(t.send(ev(10, EV_SYN, SYN_REPORT, 0)));
+        o.into_iter().map(|o| (at, o)).collect::<Vec<_>>()
+    };
+    let mut log = step(&mut t);
+    t.at(10);
+    log.extend(step(&mut t));
+    log.extend(t.run(60));
+    log.extend(step(&mut t));
+    log.extend(t.run(200));
+    assert_eq!(
+        timed(&log),
+        vec![
+            (0, KEY_A, 1),
+            (50, KEY_A, 0),
+            (60, KEY_A, 1),
+            (110, KEY_A, 0)
+        ]
+    );
+}
+
+#[test]
+fn absolute_positions_need_the_layout_and_must_be_inside_it() {
+    let mut t = T::new();
+    let m = mac(r#"{ type = "key-tap", key = "KEY_A", hold-ms = 10 },
+{ type = "move-to", x = 3000, y = 500 },"#);
+    t.e.set_macros(macros(&[("m", m)]));
+    // No layout (not KDE): no absolute pointer, and the macro doesn't run at all.
+    assert_eq!(
+        t.plan(&[(
+            k(BTN_SIDE),
+            to_macro("m", Behaviour::Normal, Millis::Fixed(0))
+        )]),
+        vec![Output::CreateVirtual(1), Output::Grab(10)]
+    );
+    let o = t.key(BTN_SIDE, 1);
+    assert_eq!(keys(&o), vec![]);
+    assert!(o.contains(&Output::MacroRefused {
+        id: "m".into(),
+        reason: Refusal::NoLayout
+    }));
+    t.key(BTN_SIDE, 0);
+    // A layout: the absolute pointer is made, and the macro runs.
+    let wide = Bounds {
+        x: 0,
+        y: 0,
+        width: 3840,
+        height: 1080,
+    };
+    assert_eq!(
+        t.send(Input::Layout(Some(wide))),
+        vec![Output::CreateVirtual(ABS_POINTER)]
+    );
+    assert_eq!(keys(&t.key(BTN_SIDE, 1)), vec![(KEY_A, 1)]);
+    t.run(100);
+    t.key(BTN_SIDE, 0);
+    // A smaller layout: the pointer is made again for it, and 3000,500 is off-screen.
+    let narrow = Bounds {
+        width: 1920,
+        ..wide
+    };
+    assert_eq!(
+        t.send(Input::Layout(Some(narrow))),
+        vec![
+            Output::DestroyVirtual(ABS_POINTER),
+            Output::CreateVirtual(ABS_POINTER)
+        ]
+    );
+    let o = t.key(BTN_SIDE, 1);
+    assert_eq!(keys(&o), vec![]);
+    assert!(o.contains(&Output::MacroRefused {
+        id: "m".into(),
+        reason: Refusal::OutsideLayout
+    }));
+}

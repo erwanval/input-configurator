@@ -3,9 +3,11 @@
 //! §5.2 Profiles and state).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::device_settings::DeviceSettings;
 use crate::ids::SlotRef;
+use crate::macros::Macro;
 use crate::names::{NameKind, display_name};
 use crate::preset::Preset;
 use crate::profile::Profile;
@@ -18,8 +20,9 @@ pub struct Config {
     /// By type id, then preset id.
     pub presets: BTreeMap<String, BTreeMap<String, Preset>>,
     pub device_settings: BTreeMap<SlotRef, DeviceSettings>,
-    /// Ids of the readable macros (ROADMAP M3 runs them).
-    pub macros: BTreeSet<String>,
+    /// The readable macros, by id. Shared: a running macro keeps the version it started with
+    /// (`SPEC.md` §5.2 Macros).
+    pub macros: BTreeMap<String, Arc<Macro>>,
     /// Slots whose device-settings file couldn't be read, with no last good version: their
     /// devices stay native (`SPEC.md` §5.2 Emergency stop and failures).
     pub broken_device_settings: BTreeSet<SlotRef>,

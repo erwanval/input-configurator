@@ -648,7 +648,8 @@ fn g_keys_stay_locked_with_no_preset() {
 }
 
 #[test]
-fn a_mapped_m_key_acts_without_unlocking_the_g_keys() {
+fn a_global_button_on_an_m_key_unlocks_the_g_keys_too() {
+    // M1–M3 and MR report only while the G-keys are unlocked (`spikes/README.md`).
     let mut c = config();
     g910_settings(
         &mut c,
@@ -656,9 +657,10 @@ fn a_mapped_m_key_acts_without_unlocking_the_g_keys() {
     );
     let mut t = T::new(c, "globals");
     let o = t.add(2, g910());
-    assert_eq!(grabs(&o), []);
+    assert_eq!(grabs(&o), [HIDPP]);
     assert!(o.contains(&Output::CreateVirtual(2)), "{o:?}");
     assert_eq!(keys(&t.tap(HIDPP, g("M1"))), [(KEY_A, 1), (KEY_A, 0)]);
+    assert_eq!(keys(&t.tap(HIDPP, g("G1"))), [(KEY_F1, 1), (KEY_F1, 0)]);
 }
 
 #[test]
@@ -1102,4 +1104,292 @@ fn controller1_virtualises_a_native_pad_and_a_kept_pad_holds_its_slot() {
         "{o:?}"
     );
     assert!(!o.iter().any(|o| matches!(o, Output::DestroyVirtual(_))));
+}
+
+// --- M3: macros -------------------------------------------------------------------------------
+
+fn with_macro(mut c: Config, id: &str, steps: &str) -> Config {
+    let text = format!("version = 1\nname = \"M\"\nsteps = [\n{steps}\n]\n");
+    let m = ic_model::macros::Macro::parse(&text).unwrap().item;
+    c.macros.insert(id.into(), Arc::new(m));
+    c
+}
+
+fn abs_emitted_to(o: &[Output], to: DeviceId) -> Vec<(u16, i32)> {
+    o.iter()
+        .filter_map(|o| match *o {
+            Output::Emit {
+                device,
+                ty: 3,
+                code,
+                value,
+            } if device == to => Some((code, value)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_keyboard_macro_with_controller_steps_plays_them_on_controller_1() {
+    let mut c = with_macro(
+        pad_config(),
+        "m",
+        r#"{ type = "controller-press", button = "BTN_SOUTH", hold-ms = 10 },
+{ type = "controller-press", button = "ABS_HAT0Y-", hold-ms = 10 },"#,
+    );
+    c.presets.entry("logitech-g910".into()).or_default().insert(
+        "mk".into(),
+        preset("[mappings.\"keys/KEY_A\"]\naction = \"macro\"\nmacro = \"m\"\n"),
+    );
+    c.profiles
+        .insert("mk".into(), profile("MK", &[("logitech-g910/1", "mk")]));
+    let mut t = T::new(c, "mk");
+    // No pad connected: Controller 1 is made for it, before any run.
+    let o = t.add(2, g910());
+    assert!(o.contains(&Output::CreateVirtual(PAD_IDS)), "{o:?}");
+    let mut o = t.key(G910, KEY_A, 1);
+    for ms in [10, 20] {
+        t.at(ms);
+        o.extend(t.send(Request::Engine(Input::Tick)));
+    }
+    assert_eq!(emitted_to(&o, PAD_IDS), [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]);
+    // The d-pad of a virtual pad that no real pad drives works too.
+    assert_eq!(abs_emitted_to(&o, PAD_IDS), [(0x11, -1), (0x11, 0)]);
+}
+
+#[test]
+fn a_pads_macro_sends_keys_through_its_companion_and_buttons_to_its_own_pad() {
+    let mut c = with_macro(
+        pad_config(),
+        "m",
+        r#"{ type = "key-tap", key = "KEY_A", hold-ms = 10 },
+{ type = "controller-press", button = "BTN_SOUTH", hold-ms = 10 },"#,
+    );
+    c.presets
+        .entry("xbox-one-controller".into())
+        .or_default()
+        .insert(
+            "q".into(),
+            preset("[mappings.\"pad/BTN_WEST\"]\naction = \"macro\"\nmacro = \"m\"\n"),
+        );
+    let mut t = T::new(c, "pad");
+    let o = t.add(3, pad_in_slot(1, 21));
+    assert!(o.contains(&Output::CreateCompanion(3)), "{o:?}");
+    let mut o = t.key(21, 0x134, 1); // BTN_WEST
+    for ms in [10, 20] {
+        t.at(ms);
+        o.extend(t.send(Request::Engine(Input::Tick)));
+    }
+    assert_eq!(emitted_to(&o, 3), [(KEY_A, 1), (KEY_A, 0)]);
+    assert_eq!(emitted_to(&o, PAD_IDS), [(BTN_SOUTH, 1), (BTN_SOUTH, 0)]);
+}
+
+#[test]
+fn a_recording_takes_what_reaches_the_desktop_and_a_pause_ends_it() {
+    use crate::recorder::Options;
+    use ic_model::macros::{Step, StepAction};
+    let mut t = T::new(config(), "games");
+    t.add(1, naga());
+    t.add(2, g910());
+    t.send(Request::RecordStart {
+        id: 7,
+        options: Options {
+            motion: false,
+            positions: true,
+        },
+        ignore_focused: true,
+    });
+    let observed = |node, code, value| {
+        Request::Engine(Input::Observed {
+            node,
+            ty: EV_KEY,
+            code,
+            value,
+        })
+    };
+    // A click on the Naga's pointer node, which isn't grabbed: raw, with its position.
+    let o = t.send(observed(MAIN, 0x110, 1));
+    assert!(
+        o.contains(&Output::RecordCursor { id: 7, index: 0 }),
+        "{o:?}"
+    );
+    t.send(Request::RecordPosition {
+        id: 7,
+        index: 0,
+        x: 10,
+        y: 20,
+    });
+    t.at(40);
+    t.send(observed(MAIN, 0x110, 0));
+    // Side 1 sends Ctrl+C: what the virtual device sends is recorded, not the side key.
+    t.at(100);
+    t.key(SIDE, KEY_1, 1);
+    t.at(105);
+    t.send(Request::Engine(Input::Tick));
+    t.at(150);
+    t.key(SIDE, KEY_1, 0);
+    t.at(155);
+    t.send(Request::Engine(Input::Tick));
+    // While the GUI window has focus, nothing is recorded.
+    t.send(Request::RecordFocus(true));
+    t.at(300);
+    t.send(observed(2, KEY_A, 1));
+    t.send(observed(2, KEY_A, 0));
+    t.send(Request::RecordFocus(false));
+    // Pause ends it, keeping its steps.
+    let o = t.send(Request::Engine(Input::Pause));
+    let steps = o
+        .iter()
+        .find_map(|o| match o {
+            Output::RecordingEnded { id: 7, steps } => Some(steps.clone()),
+            _ => None,
+        })
+        .expect("the recording ended");
+    let k = |c| Code::new(EventType::Key, c);
+    let step = |action, ms| Step {
+        action,
+        delay: ic_model::millis::Millis::Fixed(ms),
+    };
+    assert_eq!(
+        steps,
+        vec![
+            step(
+                StepAction::Click {
+                    button: k(0x110),
+                    hold_ms: 40,
+                    position: Some((10, 20))
+                },
+                60
+            ),
+            step(StepAction::KeyDown(k(KEY_LEFTCTRL)), 5),
+            step(
+                StepAction::KeyTap {
+                    key: k(KEY_C),
+                    hold_ms: 45
+                },
+                5
+            ),
+            step(StepAction::KeyUp(k(KEY_LEFTCTRL)), 0),
+        ]
+    );
+}
+
+fn code(name: &str) -> Code {
+    Code::from_name(name).unwrap()
+}
+
+#[test]
+fn the_quick_record_combination_is_read_on_physical_keys_and_its_last_key_swallowed() {
+    use ic_model::settings::QuickRecord;
+    let mut c = config();
+    c.settings.quick_record = Some(QuickRecord::Keys(vec![
+        code("KEY_LEFTCTRL"),
+        code("KEY_LEFTALT"),
+        code("KEY_R"),
+    ]));
+    let mut t = T::new(c, "games");
+    // The reader passes the combination's keys on from every keyboard node, both sides of each
+    // modifier.
+    let o = t.add(2, g910());
+    assert!(
+        o.contains(&Output::QuickKeys {
+            node: G910,
+            codes: BTreeSet::from([KEY_R, 29, 97, 56, 100])
+        }),
+        "{o:?}"
+    );
+    // The G910 is grabbed (its preset): Ctrl and Alt go through, R doesn't, press or release.
+    t.key(G910, 29, 1);
+    t.key(G910, 100, 1); // AltGr counts as Alt
+    let o = t.key(G910, KEY_R, 1);
+    assert!(
+        o.contains(&Output::QuickRecord {
+            trim: vec![29, 100]
+        }),
+        "{o:?}"
+    );
+    assert_eq!(keys(&o), []);
+    assert_eq!(keys(&t.key(G910, KEY_R, 0)), []);
+    assert_eq!(keys(&t.key(G910, 100, 0)), [(100, 0)]);
+    // Another modifier held too: not the shortcut.
+    t.key(G910, 42, 1);
+    let o = t.key(G910, KEY_R, 1);
+    assert!(!o.iter().any(|o| matches!(o, Output::QuickRecord { .. })));
+    t.key(G910, KEY_R, 0);
+    t.key(G910, 42, 0);
+    // Not while paused.
+    t.send(Request::Engine(Input::Pause));
+    t.send(Request::Engine(Input::Observed {
+        node: G910,
+        ty: EV_KEY,
+        code: 56,
+        value: 1,
+    }));
+    let o = t.send(Request::Engine(Input::Observed {
+        node: G910,
+        ty: EV_KEY,
+        code: KEY_R,
+        value: 1,
+    }));
+    assert!(!o.iter().any(|o| matches!(o, Output::QuickRecord { .. })));
+}
+
+#[test]
+fn a_quick_record_button_replaces_its_mapping_and_never_grabs_by_itself() {
+    use ic_model::settings::QuickRecord;
+    let button = |input: &str| {
+        Some(QuickRecord::Button {
+            type_id: "razer-naga-trinity".into(),
+            input: ic_codes::InputId::parse(input).unwrap(),
+        })
+    };
+    // Side 2 (turbo R in "action") is the shortcut: side 1's mapping still grabs the panel.
+    let mut c = config();
+    c.settings.quick_record = button("side12/KEY_2");
+    let mut t = T::new(c, "games");
+    let o = t.add(1, naga());
+    assert!(grabs(&o).contains(&SIDE));
+    assert!(o.contains(&Output::QuickKeys {
+        node: SIDE,
+        codes: BTreeSet::from([KEY_2])
+    }));
+    let o = t.key(SIDE, KEY_2, 1);
+    assert!(o.contains(&Output::QuickRecord { trim: vec![] }), "{o:?}");
+    assert_eq!(keys(&o), []);
+    assert_eq!(keys(&t.key(SIDE, KEY_2, 0)), []);
+    // On No preset it's only read: nothing is grabbed for it.
+    let mut c = config();
+    c.settings.quick_record = button("main/BTN_SIDE");
+    let mut t = T::new(c, "desktop");
+    let o = t.add(1, naga());
+    assert_eq!(grabs(&o), Vec::<u32>::new());
+    assert!(o.contains(&Output::QuickKeys {
+        node: MAIN,
+        codes: BTreeSet::from([BTN_SIDE])
+    }));
+    let o = t.send(Request::Engine(Input::Observed {
+        node: MAIN,
+        ty: EV_KEY,
+        code: BTN_SIDE,
+        value: 1,
+    }));
+    assert!(o.contains(&Output::QuickRecord { trim: vec![] }));
+}
+
+#[test]
+fn the_g910_mr_key_as_the_quick_record_button_never_unlocks_the_keyboard() {
+    // Being the shortcut doesn't unlock the G-keys: on No preset the keyboard sends no MR report
+    // (`SPEC.md` §5.1 Macros); when one comes (unlocked by a preset), it's the shortcut.
+    use ic_model::settings::QuickRecord;
+    let mut c = config();
+    c.settings.quick_record = Some(QuickRecord::Button {
+        type_id: "logitech-g910".into(),
+        input: ic_codes::InputId::parse("hidpp/MR").unwrap(),
+    });
+    let mut t = T::new(c, "desktop");
+    let o = t.add(2, g910());
+    assert_eq!(grabs(&o), Vec::<u32>::new());
+    let o = t.key(HIDPP, g("MR"), 1);
+    assert!(o.contains(&Output::QuickRecord { trim: vec![] }), "{o:?}");
+    assert_eq!(keys(&o), []);
 }

@@ -16,11 +16,21 @@ use ic_model::mapping::PresetTarget;
 use ic_codes::{Code, EventType};
 
 use crate::dpi::Dpi;
-use crate::engine::PAD_IDS;
+use crate::engine::{ABS_HAT0X, ABS_HAT0Y, ABS_POINTER, EV_ABS, PAD_IDS, PAD_UP, is_pad_output};
 use crate::engine::{
     DeviceId, EV_KEY, EV_REL, Engine, Input, NodeId, Output, PauseReason, REL_HWHEEL, REL_WHEEL,
     Stream, Switch,
 };
+use ic_codes::Sign;
+use ic_model::mapping::{PadButton, WheelDirection};
+use ic_model::settings::QuickRecord;
+
+const BTN_SOUTH: u16 = 0x130;
+const REL_X: u16 = 0x00;
+const REL_Y: u16 = 0x01;
+const ABS_Z: u16 = 0x02;
+const ABS_RZ: u16 = 0x05;
+use crate::recorder::{self, Captured, Recorder};
 use crate::resolve::{self, DeviceInfo};
 
 #[derive(Debug)]
@@ -50,6 +60,37 @@ pub enum Request {
     },
     /// After resume: the mice back on the DPI they had before suspend.
     Woke,
+    /// Start recording a macro (`SPEC.md` §5.1 Macros): what reaches the desktop from now on.
+    /// `id` tells recordings apart; `ignore_focused`: events are dropped while the GUI window
+    /// has focus (the GUI recorder's option).
+    RecordStart {
+        id: u64,
+        options: recorder::Options,
+        ignore_focused: bool,
+    },
+    /// The GUI window gained or lost focus.
+    RecordFocus(bool),
+    /// The cursor position of a recorded mouse press ([`Output::RecordCursor`]).
+    RecordPosition {
+        id: u64,
+        index: usize,
+        x: i32,
+        y: i32,
+    },
+    /// Stop recording: [`Output::RecordingEnded`] carries the steps.
+    RecordStop { trim: recorder::Trim },
+}
+
+/// A recording under way.
+#[derive(Debug)]
+struct Recording {
+    id: u64,
+    recorder: Recorder,
+    ignore_focused: bool,
+    focused: bool,
+    /// Pad hat values and triggers past half their travel, by source and axis.
+    hats: BTreeMap<(bool, u32, u16), i32>,
+    triggers: BTreeSet<(bool, u32, u16)>,
 }
 
 /// A virtual pad: the slot it belongs to, and the real pad driving it now (`None` while that
@@ -89,6 +130,13 @@ pub struct Session {
     asleep: bool,
     inactive: bool,
     exited: bool,
+    recording: Option<Recording>,
+    /// Keys physically down per device, for the quick-record combination.
+    physical: BTreeMap<DeviceId, BTreeSet<u16>>,
+    /// Grabbed keys whose press was the quick-record shortcut: their release is swallowed too.
+    swallowed: BTreeSet<(NodeId, u16)>,
+    /// The keys each node must pass on even when it isn't grabbed, as last reported.
+    quick_keys: BTreeMap<NodeId, BTreeSet<u16>>,
 }
 
 impl Session {
@@ -99,6 +147,8 @@ impl Session {
         active: Option<String>,
         variants: BTreeMap<SlotRef, String>,
     ) -> Session {
+        let mut engine = engine;
+        engine.set_macros(config.macros.clone());
         Session {
             engine,
             config,
@@ -114,6 +164,10 @@ impl Session {
             asleep: false,
             inactive: false,
             exited: false,
+            recording: None,
+            physical: BTreeMap::new(),
+            swallowed: BTreeSet::new(),
+            quick_keys: BTreeMap::new(),
             devices: BTreeMap::new(),
             stream_inputs: false,
             stream_outputs: false,
@@ -143,6 +197,14 @@ impl Session {
 
     pub fn handle(&mut self, request: Request, now: Duration) -> Vec<Output> {
         let mut streamed = Vec::new();
+        // The quick-record shortcut, on the physical keys: its last key goes no further on a
+        // grabbed keyboard (`SPEC.md` §5.1 Macros).
+        if let Request::Engine(input) = &request
+            && self.quick_record(input, &mut streamed)
+        {
+            self.sync_quick_keys(&mut streamed);
+            return streamed;
+        }
         let out = match request {
             Request::Engine(input) => {
                 if self.stream_inputs
@@ -161,6 +223,15 @@ impl Session {
                     && let Some(s) = self.input_stream(node, ty, code, value)
                 {
                     streamed.push(Output::Stream(s));
+                }
+                if let Input::Observed {
+                    node,
+                    ty,
+                    code,
+                    value,
+                } = input
+                {
+                    self.record_raw(node, ty, code, value, now, &mut streamed);
                 }
                 if let Input::DeviceGone(d) = input {
                     self.devices.remove(&d);
@@ -204,6 +275,16 @@ impl Session {
                     input,
                     Input::Pause | Input::EmergencyStop | Input::SessionActive(false)
                 );
+                // Pause, the emergency stop and a clean exit end a recording, keeping what it
+                // captured (`SPEC.md` §5.1 Macros, recording limits).
+                if (full_release || matches!(input, Input::Exit))
+                    && let Some(r) = self.recording.take()
+                {
+                    streamed.push(Output::RecordingEnded {
+                        id: r.id,
+                        steps: r.recorder.finish(&recorder::Trim::default()),
+                    });
+                }
                 let back = matches!(input, Input::Resume | Input::SessionActive(true));
                 let gone = match input {
                     Input::DeviceGone(d) => Some(d),
@@ -268,6 +349,42 @@ impl Session {
                 self.asleep = false;
                 Vec::new()
             }
+            Request::RecordStart {
+                id,
+                options,
+                ignore_focused,
+            } => {
+                self.recording = Some(Recording {
+                    id,
+                    recorder: Recorder::new(options),
+                    ignore_focused,
+                    focused: false,
+                    hats: BTreeMap::new(),
+                    triggers: BTreeSet::new(),
+                });
+                Vec::new()
+            }
+            Request::RecordFocus(focused) => {
+                if let Some(r) = &mut self.recording {
+                    r.focused = focused;
+                }
+                Vec::new()
+            }
+            Request::RecordPosition { id, index, x, y } => {
+                if let Some(r) = &mut self.recording
+                    && r.id == id
+                {
+                    r.recorder.position(index, x, y);
+                }
+                Vec::new()
+            }
+            Request::RecordStop { trim } => match self.recording.take() {
+                Some(r) => vec![Output::RecordingEnded {
+                    id: r.id,
+                    steps: r.recorder.finish(&trim),
+                }],
+                None => Vec::new(),
+            },
             Request::AddDevice { id, info } => {
                 if info.definition.as_ref().is_some_and(|d| d.dpi.is_some()) {
                     self.dpi.insert(id, (Dpi::default(), None));
@@ -277,6 +394,7 @@ impl Session {
             }
             Request::Config(config) => {
                 self.config = config;
+                self.engine.set_macros(self.config.macros.clone());
                 // A temporary preset that no longer exists ends (`SPEC.md` §5.2).
                 let c = &self.config;
                 self.temporary.retain(|slot, t| match t {
@@ -314,6 +432,26 @@ impl Session {
         }
         self.sync_dpi(&mut done);
         self.sync_virtualised(&mut done);
+        self.sync_quick_keys(&mut done);
+        if self.recording.is_some() {
+            let emitted: Vec<(DeviceId, u16, u16, i32)> = done
+                .iter()
+                .filter_map(|o| match *o {
+                    Output::Emit {
+                        device,
+                        ty,
+                        code,
+                        value,
+                    } => Some((device, ty, code, value)),
+                    _ => None,
+                })
+                .collect();
+            let mut asks = Vec::new();
+            for (device, ty, code, value) in emitted {
+                self.record_emitted(device, ty, code, value, now, &mut asks);
+            }
+            done.extend(asks);
+        }
         if self.stream_outputs {
             let outputs: Vec<Output> = done
                 .iter()
@@ -440,6 +578,374 @@ impl Session {
                     dpi: wanted,
                 });
             }
+        }
+    }
+
+    /// The quick-record shortcut (`SPEC.md` §5.1 Macros): a key combination on the physical
+    /// keys of one keyboard, modifiers first (either Ctrl, Shift, Alt or Meta; no other
+    /// modifier held), or one device button on any slot of its type. Not while paused. Reports
+    /// [`Output::QuickRecord`]; returns whether the event goes no further: the combination's
+    /// last key on a grabbed keyboard, press, repeat and release. A device button is swallowed
+    /// by its plan instead, where its node is grabbed anyway.
+    fn quick_record(&mut self, input: &Input, out: &mut Vec<Output>) -> bool {
+        let (node, code, value, grabbed) = match *input {
+            Input::Event {
+                node,
+                ty: EV_KEY,
+                code,
+                value,
+            } => (node, code, value, true),
+            Input::Observed {
+                node,
+                ty: EV_KEY,
+                code,
+                value,
+            } => (node, code, value, false),
+            _ => return false,
+        };
+        if value == 0 && self.swallowed.remove(&(node, code)) {
+            if let Some(d) = self.device_of(node) {
+                self.physical.entry(d).or_default().remove(&code);
+            }
+            return true;
+        }
+        if value != 0 && self.swallowed.contains(&(node, code)) {
+            return true;
+        }
+        let Some(device) = self.device_of(node) else {
+            return false;
+        };
+        let vendor = self
+            .devices
+            .get(&device)
+            .is_some_and(|i| i.nodes.iter().any(|n| n.id == node && n.vendor));
+        let down = self.physical.entry(device).or_default();
+        match value {
+            0 => {
+                down.remove(&code);
+                return false;
+            }
+            1 => {}
+            _ => return false,
+        }
+        let held: Vec<u16> = down.iter().copied().collect();
+        down.insert(code);
+        if self.engine.paused().is_some() || self.inactive {
+            return false;
+        }
+        match &self.config.settings.quick_record {
+            Some(QuickRecord::Keys(keys)) if !vendor => {
+                let Some((last, mods)) = keys.split_last() else {
+                    return false;
+                };
+                if last.code != code || !modifiers_match(mods, &held) {
+                    return false;
+                }
+                let trim: Vec<u16> = held
+                    .into_iter()
+                    .filter(|k| modifier(*k).is_some())
+                    .collect();
+                out.push(Output::QuickRecord { trim });
+                if grabbed {
+                    self.swallowed.insert((node, code));
+                }
+                grabbed
+            }
+            Some(QuickRecord::Button { .. }) => {
+                if self.quick_button(device, node) != Some(code) {
+                    return false;
+                }
+                out.push(Output::QuickRecord { trim: Vec::new() });
+                // Neither the engine nor the recorder gets it, press or release. On a node that
+                // isn't grabbed, the desktop still sees it from the device itself.
+                self.swallowed.insert((node, code));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The code of the quick-record device button on this node, if it's there.
+    fn quick_button(&self, device: DeviceId, node: NodeId) -> Option<u16> {
+        let Some(QuickRecord::Button { type_id, input }) = &self.config.settings.quick_record
+        else {
+            return None;
+        };
+        let info = self.devices.get(&device)?;
+        if info.slot.type_id != *type_id {
+            return None;
+        }
+        let n = info.nodes.iter().find(|n| n.id == node)?;
+        if resolve::is_pad(n) {
+            return None; // controller buttons can't be the shortcut
+        }
+        let role = resolve::input_role(
+            info.definition.as_deref(),
+            n.role.as_deref()?,
+            self.variants.get(&info.slot).map(String::as_str),
+        );
+        if input.role() != role {
+            return None;
+        }
+        let code = match input.evdev_code() {
+            Some(c) if c.ty == EventType::Key => c.code,
+            Some(_) => return None,
+            None => resolve::vendor_code(info.definition.as_deref()?, &role, input.code_name())?,
+        };
+        n.keys.contains(&code).then_some(code)
+    }
+
+    fn device_of(&self, node: NodeId) -> Option<DeviceId> {
+        self.devices
+            .iter()
+            .find(|(_, d)| d.nodes.iter().any(|n| n.id == node))
+            .map(|(id, _)| *id)
+    }
+
+    /// The keys each node must pass on even when it isn't grabbed: the combination's keys on
+    /// every keyboard node (both sides of its modifiers), and the device button on its own node.
+    fn sync_quick_keys(&mut self, out: &mut Vec<Output>) {
+        let mut want: BTreeMap<NodeId, BTreeSet<u16>> = BTreeMap::new();
+        match &self.config.settings.quick_record {
+            Some(QuickRecord::Keys(keys)) => {
+                let mut codes = BTreeSet::new();
+                for k in keys {
+                    match modifier(k.code) {
+                        Some(m) => codes.extend(MODIFIERS[m]),
+                        None => {
+                            codes.insert(k.code);
+                        }
+                    }
+                }
+                for info in self.devices.values() {
+                    for n in info.nodes.iter().filter(|n| !n.vendor) {
+                        let have: BTreeSet<u16> = codes.intersection(&n.keys).copied().collect();
+                        if !have.is_empty() {
+                            want.insert(n.id, have);
+                        }
+                    }
+                }
+            }
+            Some(QuickRecord::Button { .. }) => {
+                for (&d, info) in &self.devices {
+                    for n in info.nodes.iter().filter(|n| !n.vendor) {
+                        if let Some(code) = self.quick_button(d, n.id) {
+                            want.insert(n.id, BTreeSet::from([code]));
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        let nodes: BTreeSet<NodeId> = want.keys().chain(self.quick_keys.keys()).copied().collect();
+        for node in nodes {
+            let codes = want.get(&node).cloned().unwrap_or_default();
+            if self.quick_keys.get(&node).cloned().unwrap_or_default() != codes {
+                out.push(Output::QuickKeys {
+                    node,
+                    codes: codes.clone(),
+                });
+            }
+        }
+        self.quick_keys = want;
+    }
+
+    /// A raw event of a node that isn't grabbed: it reaches the desktop as it is.
+    fn record_raw(
+        &mut self,
+        node: NodeId,
+        ty: u16,
+        code: u16,
+        value: i32,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        if self.recording.is_none() {
+            return;
+        }
+        let Some(n) = self
+            .devices
+            .values()
+            .find_map(|d| d.nodes.iter().find(|n| n.id == node))
+        else {
+            return;
+        };
+        if n.vendor {
+            return; // a vendor protocol never reaches the desktop
+        }
+        let pad = n.keys.contains(&BTN_SOUTH) && !n.axes.is_empty();
+        let range = n.axes.get(&code).copied();
+        let src = (false, node);
+        match ty {
+            EV_KEY if pad && is_pad_output(code) => {
+                self.record_pad_key(src, code, value, now, out);
+            }
+            EV_ABS if pad => self.record_pad_axis(src, code, value, range, now, out),
+            _ => self.record_plain(ty, code, value, now, out),
+        }
+    }
+
+    /// What a virtual device sent: it reaches the desktop, or a game for a virtual pad.
+    fn record_emitted(
+        &mut self,
+        device: DeviceId,
+        ty: u16,
+        code: u16,
+        value: i32,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        if device == ABS_POINTER {
+            return;
+        }
+        if device >= PAD_IDS {
+            let src = (true, device);
+            match ty {
+                EV_KEY => self.record_pad_key(src, code, value, now, out),
+                EV_ABS => {
+                    let full = resolve::pad_full("xbox360").get(&code).copied();
+                    self.record_pad_axis(src, code, value, full.map(|f| (0, f)), now, out);
+                }
+                _ => {}
+            }
+            return;
+        }
+        self.record_plain(ty, code, value, now, out);
+    }
+
+    /// Keys, mouse buttons, motion and wheel notches.
+    fn record_plain(
+        &mut self,
+        ty: u16,
+        code: u16,
+        value: i32,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        let ev = match (ty, code) {
+            (EV_KEY, _) if value != 0 && value != 1 => return,
+            (EV_KEY, 0x110..=0x117) => Captured::Button {
+                code,
+                down: value == 1,
+            },
+            (EV_KEY, c) if (1..0x100).contains(&c) || (0x160..0x2c0).contains(&c) => {
+                Captured::Key {
+                    code,
+                    down: value == 1,
+                }
+            }
+            (EV_REL, REL_X) => Captured::Motion { dx: value, dy: 0 },
+            (EV_REL, REL_Y) => Captured::Motion { dx: 0, dy: value },
+            (EV_REL, REL_WHEEL) if value != 0 => {
+                let dir = if value > 0 {
+                    WheelDirection::Up
+                } else {
+                    WheelDirection::Down
+                };
+                for _ in 0..value.unsigned_abs().min(100) {
+                    self.feed(now, Captured::Wheel(dir), out);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.feed(now, ev, out);
+    }
+
+    fn record_pad_key(
+        &mut self,
+        _src: (bool, u32),
+        code: u16,
+        value: i32,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        if (value == 0 || value == 1) && is_pad_output(code) && code < PAD_UP {
+            let button = PadButton {
+                code: Code::new(EventType::Key, code),
+                sign: None,
+            };
+            self.feed(
+                now,
+                Captured::Pad {
+                    button,
+                    down: value == 1,
+                },
+                out,
+            );
+        }
+    }
+
+    /// A pad's d-pad directions, and its triggers as buttons past half their travel.
+    fn record_pad_axis(
+        &mut self,
+        src: (bool, u32),
+        code: u16,
+        value: i32,
+        range: Option<(i32, i32)>,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
+        let Some(r) = &mut self.recording else {
+            return;
+        };
+        let key = (src.0, src.1, code);
+        let mut events = Vec::new();
+        if code == ABS_HAT0X || code == ABS_HAT0Y {
+            let new = value.signum();
+            let old = r.hats.insert(key, new).unwrap_or(0);
+            let dir = |v: i32| PadButton {
+                code: Code::new(EventType::Abs, code),
+                sign: Some(if v < 0 { Sign::Minus } else { Sign::Plus }),
+            };
+            if old != new && old != 0 {
+                events.push(Captured::Pad {
+                    button: dir(old),
+                    down: false,
+                });
+            }
+            if old != new && new != 0 {
+                events.push(Captured::Pad {
+                    button: dir(new),
+                    down: true,
+                });
+            }
+        } else if (code == ABS_Z || code == ABS_RZ)
+            && let Some((min, max)) = range
+        {
+            let pressed = i64::from(value) * 2 >= i64::from(min) + i64::from(max);
+            let was = r.triggers.contains(&key);
+            if pressed != was {
+                if pressed {
+                    r.triggers.insert(key);
+                } else {
+                    r.triggers.remove(&key);
+                }
+                events.push(Captured::Pad {
+                    button: PadButton {
+                        code: Code::new(EventType::Abs, code),
+                        sign: None,
+                    },
+                    down: pressed,
+                });
+            }
+        }
+        for e in events {
+            self.feed(now, e, out);
+        }
+    }
+
+    /// Records one event, unless the GUI window has focus and the recording ignores it; asks for
+    /// the cursor position of a mouse press when needed.
+    fn feed(&mut self, now: Duration, ev: Captured, out: &mut Vec<Output>) {
+        let Some(r) = &mut self.recording else {
+            return;
+        };
+        if r.ignore_focused && r.focused {
+            return;
+        }
+        if let Some(index) = r.recorder.feed(now, ev) {
+            out.push(Output::RecordCursor { id: r.id, index });
         }
     }
 
@@ -573,7 +1079,8 @@ impl Session {
                 pad: id,
                 device: None,
             });
-            out.extend(self.engine.handle(Input::MakePad(id), now));
+            let full = resolve::pad_full("xbox360");
+            out.extend(self.engine.handle(Input::MakePad { pad: id, full }, now));
         }
         let held: Vec<SlotRef> = self
             .pads
@@ -721,6 +1228,21 @@ impl Session {
             }
         }
     }
+}
+
+/// Ctrl, Shift, Alt (AltGr included) and Meta, each with both sides.
+const MODIFIERS: [[u16; 2]; 4] = [[29, 97], [42, 54], [56, 100], [125, 126]];
+
+/// Which modifier a key is, if it is one.
+fn modifier(code: u16) -> Option<usize> {
+    MODIFIERS.iter().position(|m| m.contains(&code))
+}
+
+/// Whether the modifiers held are exactly the combination's, either side.
+fn modifiers_match(mods: &[Code], held: &[u16]) -> bool {
+    let want: BTreeSet<usize> = mods.iter().filter_map(|k| modifier(k.code)).collect();
+    let have: BTreeSet<usize> = held.iter().filter_map(|k| modifier(*k)).collect();
+    want == have
 }
 
 #[cfg(test)]

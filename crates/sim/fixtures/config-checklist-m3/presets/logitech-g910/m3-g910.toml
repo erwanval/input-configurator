@@ -1,0 +1,5 @@
+version = 1
+name = "M3 keyboard"
+
+# No changes: a G910 preset unlocks the keyboard, so MR (the quick-record shortcut) reports
+# (`SPEC.md` §5.1 Macros). G1-G9 still type F1-F9.

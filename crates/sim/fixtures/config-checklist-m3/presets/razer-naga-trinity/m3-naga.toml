@@ -1,0 +1,23 @@
+version = 1
+name = "M3 macros"
+
+# The two recorded macros, once their files are renamed to these ids. Until then side 1-4 type
+# 1-4 as usual (a missing macro acts as Default).
+[mappings."side12/KEY_1"]
+action = "macro"
+macro = "interact-dodge"                 # play once
+
+[mappings."side12/KEY_2"]
+action = "macro"
+macro = "interact-dodge"
+behaviour = "turbo"                      # loop while held
+
+[mappings."side12/KEY_3"]
+action = "macro"
+macro = "build-order"                    # play once
+
+[mappings."side12/KEY_4"]
+action = "macro"
+macro = "build-order"
+behaviour = "toggle-turbo"               # loop until pressed again
+interval-ms = 500                        # pause between loops

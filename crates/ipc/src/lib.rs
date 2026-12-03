@@ -135,12 +135,34 @@ pub enum Request {
         inputs: bool,
         outputs: bool,
     },
+    /// Where the cursor is, in KDE's logical pixels, read through the KWin bridge (ADR 0017).
+    /// An error outside KDE.
+    Cursor,
+    /// The GUI recorder's Record (`SPEC.md` §5.1 Macros): records what reaches the desktop
+    /// until [`Request::StopRecording`], with the recorder options from the settings. GUI only.
+    StartRecording,
+    /// The GUI recorder's Stop: answered with [`Reply::Recorded`]. GUI only.
+    StopRecording,
+    /// The GUI window gained or lost focus ("Ignore input while this window has focus"). GUI
+    /// only.
+    RecordFocus {
+        focused: bool,
+    },
+    /// Quick record, as the tray's *Record macro* / *Stop recording*: starts a recording, or
+    /// stops the one running and saves it as "Quick recording N".
+    QuickRecord,
 }
 
 impl Request {
     /// What a `cli` connection may send (ADR 0014): everything but the keystroke streams.
     pub fn allowed_for_cli(&self) -> bool {
-        !matches!(self, Request::Subscribe { .. })
+        !matches!(
+            self,
+            Request::Subscribe { .. }
+                | Request::StartRecording
+                | Request::StopRecording
+                | Request::RecordFocus { .. }
+        )
     }
 }
 
@@ -159,6 +181,14 @@ pub enum ServiceMessage {
 #[serde(rename_all = "kebab-case")]
 pub enum Reply {
     Status(Status),
+    Cursor {
+        x: i32,
+        y: i32,
+    },
+    /// The recorded steps, as a macro file's text (ADR 0015) with an empty name.
+    Recorded {
+        macro_toml: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +219,9 @@ pub enum Event {
     Stream(StreamEvent),
     /// Stream events were dropped because the GUI didn't keep up.
     StreamOverflow,
+    /// The GUI recorder's recording ended without its Stop (pause, the emergency stop, the
+    /// service stopping, the 10-minute limit): its steps, and why, for the user.
+    RecordingEnded { macro_toml: String, why: String },
 }
 
 /// One event of the keystroke streams.
@@ -231,6 +264,13 @@ pub struct Status {
     /// visible next to its virtual pad (`SPEC.md` §5.2 Ghost controller).
     #[serde(default)]
     pub helper_missing: Option<String>,
+    /// The screen layout from the KWin bridge (ADR 0017); `None`: unknown, so macros with
+    /// absolute positions don't run.
+    #[serde(default)]
+    pub screens: Option<String>,
+    /// A recording runs (the tray's recording state, `SPEC.md` §7.10): `quick` or `gui`.
+    #[serde(default)]
+    pub recording: Option<String>,
     pub devices: Vec<DeviceStatus>,
 }
 
@@ -381,6 +421,10 @@ mod tests {
                 }),
                 inputplumber: true,
                 helper_missing: Some("the controller helper isn't installed".into()),
+                screens: Some(
+                    "3840×1080: 1920×1080 at 0,0 (100 %), 1920×1080 at 1920,0 (100 %)".into(),
+                ),
+                recording: Some("quick".into()),
                 devices: vec![DeviceStatus {
                     name: "Razer Naga Trinity".into(),
                     type_id: "razer-naga-trinity".into(),

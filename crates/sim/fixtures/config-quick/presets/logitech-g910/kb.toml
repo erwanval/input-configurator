@@ -1,0 +1,6 @@
+version = 1
+name = "Keyboard"
+
+[mappings."keys/KEY_A"]
+action = "key"
+keys = ["KEY_B"]

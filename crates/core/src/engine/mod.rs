@@ -10,16 +10,19 @@
 //! there. Turning profiles and presets into plans is the resolver's job.
 
 mod act;
+pub mod macros;
 mod outputs;
 mod rng;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ic_codes::{Code, EventType, Sign};
 use ic_model::ids::SlotRef;
+use ic_model::macros::Macro;
 pub use ic_model::mapping::{
     Behaviour, DpiAction, PresetAction, PresetTarget, ProfileAction, WheelDirection,
 };
@@ -122,6 +125,10 @@ pub enum Out {
     /// Pad buttons or directions sent to a virtual pad other than the device's own: Controller
     /// 1, for a keyboard or mouse (`SPEC.md` §5.2 Controllers).
     Pad(DeviceId, Vec<u16>),
+    /// A macro, by id: each run and loop plays the version saved at its start (`SPEC.md` §5.2
+    /// Macros). `pad`: where its controller steps go from a keyboard or mouse (Controller 1);
+    /// a pad's own go to its own virtual pad.
+    Macro { id: String, pad: Option<DeviceId> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,15 +171,66 @@ pub struct NodePlan {
 }
 
 /// Whether a pad's bindings send something a virtual pad never sends: keys, mouse buttons, the
-/// wheel.
-fn needs_companion(plan: &NodePlan) -> bool {
+/// wheel, directly or in a macro.
+fn needs_companion(plan: &NodePlan, macros: &BTreeMap<String, Arc<Macro>>) -> bool {
     plan.pad.is_some()
         && plan.bindings.values().any(|b| match &b.out {
             Out::Keys(keys) => keys.iter().any(|&k| !is_pad_output(k)),
             Out::Wheel(_) => true,
+            Out::Macro { id, .. } => macros.get(id).is_some_and(|m| macros::needs(m).keys),
             _ => false,
         })
 }
+
+/// The virtual pad output for a pad button: a gamepad button, a d-pad direction (`ABS_HAT0Y-`
+/// is up) or a trigger as a button (`ABS_Z`, `ABS_RZ`).
+pub fn pad_code(code: Code, sign: Option<Sign>) -> Option<u16> {
+    let out = match (code.ty, code.code, sign) {
+        (EventType::Abs, ABS_HAT0Y, Some(Sign::Minus)) => PAD_UP,
+        (EventType::Abs, ABS_HAT0Y, Some(Sign::Plus)) => PAD_DOWN,
+        (EventType::Abs, ABS_HAT0X, Some(Sign::Minus)) => PAD_LEFT,
+        (EventType::Abs, ABS_HAT0X, Some(Sign::Plus)) => PAD_RIGHT,
+        (EventType::Abs, 0x02, None) => PAD_LT,
+        (EventType::Abs, 0x05, None) => PAD_RT,
+        (EventType::Key, c, None) => c,
+        _ => return None,
+    };
+    is_pad_output(out).then_some(out)
+}
+
+/// The screen layout's bounding box, in KDE's logical pixels (`SPEC.md` §5.2 Macros): the
+/// absolute pointer's axis ranges, and where a macro's positions must be (ADR 0017).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Bounds {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let (bx, by) = (i64::from(self.x), i64::from(self.y));
+        x >= bx && y >= by && x < bx + i64::from(self.width) && y < by + i64::from(self.height)
+    }
+}
+
+/// Why a macro didn't run (`SPEC.md` §5.2 Macros): the notification says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// It has absolute positions, and the screen layout is unknown (not KDE, or no KWin
+    /// bridge).
+    NoLayout,
+    /// A position is outside the current screens.
+    OutsideLayout,
+}
+
+/// The macro pointers (`SPEC.md` §5.2 Virtual devices): "Input Configurator macros" for relative
+/// moves, and the absolute pointer sized to the screen layout. Each is made when an active
+/// mapping uses a macro that needs it, and kept until a full release.
+pub const MACRO_POINTER: DeviceId = 0x3000_0000;
+pub const ABS_POINTER: DeviceId = 0x3000_0001;
 
 /// A gamepad button (`BTN_SOUTH`…`BTN_THUMBR`, `BTN_TRIGGER_HAPPY*`) or a counted pad axis.
 pub fn is_pad_output(code: u16) -> bool {
@@ -293,11 +351,18 @@ pub enum Input {
     /// A clean exit: a full release, nothing saved.
     Exit,
     /// Create this virtual pad now (one with no real pad: Controller 1 for keyboard and mouse
-    /// output, ROADMAP M2 step 5b), unless paused.
-    MakePad(DeviceId),
+    /// output, ROADMAP M2 step 5b), unless paused. `full`: its full trigger values, by axis,
+    /// for triggers pressed by buttons.
+    MakePad {
+        pad: DeviceId,
+        full: BTreeMap<u16, i32>,
+    },
     /// Destroy this virtual pad: the active profile no longer needs it and no real pad drives
     /// it (`SPEC.md` §5.2 Controllers). What it holds is released first.
     DropPad(DeviceId),
+    /// The screen layout changed, or is unknown (`None`: not KDE, or the KWin bridge is
+    /// missing). The absolute pointer is made again for a new bounding box (ADR 0017).
+    Layout(Option<Bounds>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,6 +458,33 @@ pub enum Output {
         slot: SlotRef,
         dpi: u32,
         stage: usize,
+    },
+    /// A macro didn't run: notify (`SPEC.md` §5.2 Macros).
+    MacroRefused {
+        id: String,
+        reason: Refusal,
+    },
+    /// The quick-record shortcut was pressed: start or stop a quick recording. `trim`: the
+    /// combination's modifiers, held, to drop from the end of a recording it stops.
+    QuickRecord {
+        trim: Vec<u16>,
+    },
+    /// The keys a node passes on as observations even when it isn't grabbed (the quick-record
+    /// shortcut's). Made by the session when they change.
+    QuickKeys {
+        node: NodeId,
+        codes: BTreeSet<u16>,
+    },
+    /// A recording needs the cursor position of the mouse press it recorded as `index`
+    /// (answered with the session's `RecordPosition`). Made by the session.
+    RecordCursor {
+        id: u64,
+        index: usize,
+    },
+    /// A recording ended, by a stop or a full release: its steps. Made by the session.
+    RecordingEnded {
+        id: u64,
+        steps: Vec<ic_model::macros::Step>,
     },
 }
 
@@ -494,6 +586,8 @@ pub struct Engine {
     /// Running toggles and toggle-turbos, by the input that started them.
     toggles: BTreeMap<(NodeId, InputKey), ActId>,
     rng: Rng,
+    macros: BTreeMap<String, Arc<Macro>>,
+    layout: Option<Bounds>,
 }
 
 impl Engine {
@@ -512,7 +606,15 @@ impl Engine {
             handlers: BTreeMap::new(),
             toggles: BTreeMap::new(),
             rng: Rng::new(seed),
+            macros: BTreeMap::new(),
+            layout: None,
         }
+    }
+
+    /// The macros as saved now: runs and loops that start from now on play them. Plans that
+    /// use them come next (they decide which virtual devices exist).
+    pub fn set_macros(&mut self, macros: BTreeMap<String, Arc<Macro>>) {
+        self.macros = macros;
     }
 
     pub fn paused(&self) -> Option<PauseReason> {
@@ -621,9 +723,21 @@ impl Engine {
                 self.nodes.clear();
                 out.push(Output::Released);
             }
-            Input::MakePad(pad) => {
+            Input::MakePad { pad, full } => {
+                self.outputs.set_pad(pad, full);
                 if self.paused.is_none() && !self.inactive && self.virtuals.insert(pad) {
                     out.push(Output::CreateVirtual(pad));
+                }
+            }
+            Input::Layout(layout) => {
+                if layout != self.layout {
+                    self.layout = layout;
+                    // Its range is fixed at creation: made again, if anything still needs it.
+                    if self.virtuals.remove(&ABS_POINTER) {
+                        self.outputs.forget(ABS_POINTER);
+                        out.push(Output::DestroyVirtual(ABS_POINTER));
+                    }
+                    self.apply_grabs(&mut out);
                 }
             }
             Input::DropPad(pad) => {
@@ -652,7 +766,10 @@ impl Engine {
         loop {
             self.start_taps(now);
             for a in self.acts.values_mut() {
-                a.cycle(now, &mut self.rng);
+                a.cycle(now, &mut self.rng, &self.macros, self.layout);
+                if let Some((id, reason)) = a.refused.take() {
+                    out.push(Output::MacroRefused { id, reason });
+                }
             }
             let due = self
                 .acts
@@ -750,7 +867,7 @@ impl Engine {
                 0 => self.release(node_id, code, now, out),
                 _ => {} // kernel repeat is never a press (`SPEC.md` §5.2)
             },
-            EV_REL => self.rel(node_id, code, value, out),
+            EV_REL => self.rel(node_id, code, value, now, out),
             EV_ABS => self.abs(node_id, code, value, now, out),
             _ => {} // EV_MSC and the rest: not in the virtual devices' set
         }
@@ -812,27 +929,53 @@ impl Engine {
             self.handlers.insert(origin, Handler::DpiHold(stage));
             return;
         }
+        // A macro played once ignores presses of its input while it plays (`SPEC.md` §5.2
+        // Macros).
+        if matches!(b.out, Out::Macro { .. })
+            && b.behaviour == Behaviour::Normal
+            && self.playing(origin)
+        {
+            self.handlers.insert(origin, Handler::Nothing);
+            return;
+        }
         // A pad's own pad outputs go to its virtual pad; keys and mouse output to its device
-        // (the companion).
+        // (the companion). A pad's macro sends its controller steps to its own virtual pad.
         let (to, act_out) = match (&b.out, pad_target) {
             (Out::Pad(t, k), _) => (*t, Out::Keys(k.clone())),
             (Out::Keys(k), Some(t)) if k.iter().all(|&c| is_pad_output(c)) => (t, b.out.clone()),
+            (Out::Macro { id, .. }, Some(t)) => (
+                device,
+                Out::Macro {
+                    id: id.clone(),
+                    pad: Some(t),
+                },
+            ),
             _ => (device, b.out.clone()),
         };
+        let is_macro = matches!(act_out, Out::Macro { .. });
         let start = |kind| Act::start(to, origin, kind, act_out.clone(), b.interval, now);
+        let (hold, repeat) = if is_macro {
+            (
+                Kind::Macro { looping: false },
+                Kind::Macro { looping: true },
+            )
+        } else {
+            (Kind::Hold, Kind::Repeat)
+        };
         let handler = match b.behaviour {
-            Behaviour::Normal => Handler::Act(self.add(start(Kind::Hold))),
-            Behaviour::Turbo => Handler::Act(self.add(start(Kind::Repeat))),
+            Behaviour::Normal => Handler::Act(self.add(start(hold))),
+            Behaviour::Turbo => Handler::Act(self.add(start(repeat))),
             Behaviour::Toggle | Behaviour::ToggleTurbo => {
                 if let Some(id) = self.toggles.remove(&origin) {
                     if let Some(a) = self.acts.get_mut(&id) {
                         a.stop(now);
                     }
                 } else {
-                    let kind = if b.behaviour == Behaviour::Toggle {
+                    // A macro has no Toggle: it loops until pressed again.
+                    let kind = if b.behaviour == Behaviour::Toggle && !is_macro {
                         Kind::Toggle
                     } else {
-                        Kind::Repeat
+                        repeat
                     };
                     let id = self.add(start(kind));
                     self.toggles.insert(origin, id);
@@ -841,6 +984,13 @@ impl Engine {
             }
         };
         self.handlers.insert(origin, handler);
+    }
+
+    /// Whether a macro this input started is still playing.
+    fn playing(&self, origin: (NodeId, InputKey)) -> bool {
+        self.acts
+            .values()
+            .any(|a| a.origin == origin && matches!(a.kind, Kind::Macro { .. }) && !a.done())
     }
 
     fn release(&mut self, node_id: NodeId, code: u16, now: Duration, out: &mut Vec<Output>) {
@@ -946,7 +1096,14 @@ impl Engine {
     /// Relative axes. Wheel directions with a binding are counted in hi-res units and fire once
     /// per 120; others pass through, with the hi-res code added for a node that lacks it
     /// (`SPEC.md` §5.2 Behaviours, High-resolution wheel).
-    fn rel(&mut self, node_id: NodeId, code: u16, value: i32, out: &mut Vec<Output>) {
+    fn rel(
+        &mut self,
+        node_id: NodeId,
+        code: u16,
+        value: i32,
+        now: Duration,
+        out: &mut Vec<Output>,
+    ) {
         let Some(n) = self.nodes.get_mut(&node_id) else {
             return;
         };
@@ -997,6 +1154,20 @@ impl Engine {
         *u += units;
         let steps = *u / NOTCH;
         *u %= NOTCH;
+        // A wheel step fires a macro at once, played once; it ignores steps while it plays.
+        if let Out::Macro { id, pad } = &b.out {
+            let out = Out::Macro {
+                id: id.clone(),
+                pad: n.plan.pad.as_ref().map(|p| p.target).or(*pad),
+            };
+            let interval = b.interval;
+            let origin = (node_id, key);
+            if steps > 0 && !self.playing(origin) {
+                let kind = Kind::Macro { looping: false };
+                self.add(Act::start(device, origin, kind, out, interval, now));
+            }
+            return;
+        }
         for _ in 0..steps {
             match &b.out {
                 // Taps wait their turn; `advance` starts them.
@@ -1008,7 +1179,7 @@ impl Engine {
                 }),
                 // A wheel step can't be held (the model makes such a mapping *Default*); a
                 // wheel step to a pad does nothing in v1.
-                Out::Nothing | Out::DpiHold(_) | Out::Pad(..) => {}
+                Out::Nothing | Out::DpiHold(_) | Out::Pad(..) | Out::Macro { .. } => {}
             }
         }
     }
@@ -1091,6 +1262,7 @@ impl Engine {
         if self.paused.is_some() || self.inactive {
             return;
         }
+        self.make_pointers(out);
         for (&id, n) in &mut self.nodes {
             // A vendor node acts without a grab: its outputs need the virtual device.
             if n.plan.vendor && !n.plan.bindings.is_empty() && self.virtuals.insert(n.device) {
@@ -1111,8 +1283,38 @@ impl Engine {
                 n.ungrabbing = true;
                 out.push(Output::UngrabWhenUp(id));
             }
-            if n.plan.grab && needs_companion(&n.plan) && self.companions.insert(n.device) {
+            if n.plan.grab
+                && needs_companion(&n.plan, &self.macros)
+                && self.companions.insert(n.device)
+            {
                 out.push(Output::CreateCompanion(n.device));
+            }
+        }
+    }
+
+    /// Makes the macro pointers that the plans' macros need, ahead of any run: KWin needs a
+    /// moment to map a new device (`SPEC.md` §5.2 Virtual devices). Kept until a full release.
+    fn make_pointers(&mut self, out: &mut Vec<Output>) {
+        let mut needs = macros::Needs::default();
+        for n in self.nodes.values() {
+            if !(n.plan.grab || n.plan.vendor) || n.failed {
+                continue;
+            }
+            for b in n.plan.bindings.values() {
+                if let Out::Macro { id, .. } = &b.out
+                    && let Some(m) = self.macros.get(id)
+                {
+                    let m = macros::needs(m);
+                    needs.motion |= m.motion;
+                    needs.position |= m.position;
+                }
+            }
+        }
+        // The absolute pointer is sized to the screen layout: none while it's unknown.
+        let position = needs.position && self.layout.is_some();
+        for (need, d) in [(needs.motion, MACRO_POINTER), (position, ABS_POINTER)] {
+            if need && self.virtuals.insert(d) {
+                out.push(Output::CreateVirtual(d));
             }
         }
     }

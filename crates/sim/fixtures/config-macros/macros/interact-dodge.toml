@@ -1,0 +1,11 @@
+version = 1
+name = "Interact + dodge"
+
+# The mockup's sample macro, with recorded per-step delays.
+steps = [
+  { type = "key-down", key = "KEY_E", delay-ms = 32 },
+  { type = "key-up", key = "KEY_E", delay-ms = 48 },
+  { type = "key-down", key = "KEY_SPACE", delay-ms = 28 },
+  { type = "key-up", key = "KEY_SPACE", delay-ms = 120 },
+  { type = "click", button = "BTN_LEFT", delay-ms = 40 },
+]

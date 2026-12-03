@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, select_biased};
 use ic_codes::{Code, EventType};
-use ic_core::engine::PAD_IDS;
+use ic_core::engine::{ABS_POINTER, Bounds, MACRO_POINTER, PAD_IDS, Refusal};
 use ic_core::engine::{DeviceId, Input, NodeId, Output, PauseReason, Stream};
 use ic_core::session::{Request, Session};
 use ic_definitions::{OWN_PHYS, VirtualDevice, VirtualPad, shipped_virtual_pad};
@@ -118,6 +118,25 @@ pub enum Report {
         slot: SlotRef,
         preset: PresetTarget,
     },
+    /// A macro didn't run: notify (`SPEC.md` §5.2 Macros).
+    MacroRefused {
+        id: String,
+        reason: Refusal,
+    },
+    /// A recording needs the cursor position of a mouse press.
+    RecordCursor {
+        id: u64,
+        index: usize,
+    },
+    /// The quick-record shortcut was pressed.
+    QuickRecord {
+        trim: Vec<u16>,
+    },
+    /// A recording ended: its steps.
+    RecordingEnded {
+        id: u64,
+        steps: Vec<ic_model::macros::Step>,
+    },
 }
 
 /// An event from the reader, with its kernel timestamp (µs of `CLOCK_MONOTONIC`, 0 if none).
@@ -190,6 +209,8 @@ struct Devices {
     waiting: HashSet<NodeId>,
     /// Ungrabs waiting for keys to be released.
     releasing: Vec<NodeId>,
+    /// The screen layout's bounding box: the absolute pointer's range (ADR 0017).
+    layout: Option<Bounds>,
 }
 
 pub fn spawn(
@@ -229,6 +250,7 @@ pub fn spawn(
                 pending: Vec::new(),
                 waiting: HashSet::new(),
                 releasing: Vec::new(),
+                layout: None,
             };
             let run = |session: &mut Session, devices: &mut Devices, request: Request| {
                 perform_all(session, request, devices, &safety, &clock, &report, &ch);
@@ -309,6 +331,9 @@ pub fn spawn(
                 #[cfg(feature = "test-hooks")]
                 if matches!(request, Request::Engine(Input::EmergencyStop)) {
                     crate::test_hooks::maybe_stick_engine();
+                }
+                if let Request::Engine(Input::Layout(l)) = request {
+                    devices.layout = l;
                 }
                 let before = session.paused();
                 let exit = matches!(request, Request::Engine(Input::Exit));
@@ -425,6 +450,15 @@ fn perform_all(
                 Output::DpiChanged { slot, dpi, stage } => {
                     report(Report::DpiChanged { slot, dpi, stage })
                 }
+                Output::MacroRefused { id, reason } => report(Report::MacroRefused { id, reason }),
+                Output::RecordCursor { id, index } => report(Report::RecordCursor { id, index }),
+                Output::QuickRecord { trim } => report(Report::QuickRecord { trim }),
+                Output::QuickKeys { node, codes } => devices
+                    .reader
+                    .send(reader::Command::QuickKeys { id: node, codes }),
+                Output::RecordingEnded { id, steps } => {
+                    report(Report::RecordingEnded { id, steps })
+                }
                 // Queued, never waited for: a stuck mouse blocks a request for 5 s.
                 Output::SetDpi { device, dpi } => devices
                     .razer
@@ -529,6 +563,8 @@ impl Devices {
                 if self.virtuals.remove(&d).is_some() {
                     match self.pad_numbers.remove(&d) {
                         Some(n) => tracing::info!("virtual pad {n} destroyed"),
+                        None if d == ABS_POINTER => tracing::info!("absolute pointer destroyed"),
+                        None if d == MACRO_POINTER => tracing::info!("macro pointer destroyed"),
                         None => tracing::info!("virtual device {d} destroyed"),
                     }
                 }
@@ -546,7 +582,12 @@ impl Devices {
             | Output::Virtualised { .. }
             | Output::DpiHold { .. }
             | Output::SetDpi { .. }
-            | Output::DpiChanged { .. } => {}
+            | Output::DpiChanged { .. }
+            | Output::MacroRefused { .. }
+            | Output::RecordCursor { .. }
+            | Output::QuickRecord { .. }
+            | Output::QuickKeys { .. }
+            | Output::RecordingEnded { .. } => {}
         }
     }
 
@@ -570,7 +611,30 @@ impl Devices {
             self.created(d, &pad.name, ic_uinput::Device::create(&spec));
             return;
         }
-        let Some(id) = self.identities.get(&d) else {
+        if d == ABS_POINTER {
+            let Some(b) = self.layout else {
+                tracing::error!("no screen layout for the absolute pointer");
+                return;
+            };
+            let spec = abs_pointer_spec(b);
+            let name = spec.name.clone();
+            tracing::info!(
+                "absolute pointer over {}×{} at {},{}",
+                b.width,
+                b.height,
+                b.x,
+                b.y
+            );
+            self.created(d, &name, ic_uinput::Device::create(&spec));
+            return;
+        }
+        let pointer;
+        let id = if d == MACRO_POINTER {
+            pointer = VirtualDevice::macro_pointer();
+            &pointer
+        } else if let Some(id) = self.identities.get(&d) {
+            id
+        } else {
             tracing::error!("no identity for virtual device {d}");
             return;
         };
@@ -808,6 +872,32 @@ impl Devices {
             self.waiting.remove(&id);
         }
         self.identities.remove(&d);
+    }
+}
+
+/// The absolute pointer (ADR 0018 names it): its axes span the screen layout's bounding box in
+/// logical pixels, so KWin maps each value to that pixel (`spikes/README.md`, Absolute cursor);
+/// the left, right and middle buttons make udev tag it as a mouse.
+fn abs_pointer_spec(b: Bounds) -> ic_uinput::Spec {
+    let axis = |code, min: i32, len: u32| ic_uinput::Axis {
+        code,
+        value: min,
+        min,
+        max: min.saturating_add(len.max(1) as i32 - 1),
+        fuzz: 0,
+        flat: 0,
+        resolution: 0,
+    };
+    ic_uinput::Spec {
+        name: "Input Configurator absolute pointer".into(),
+        bus: ic_definitions::BUS_VIRTUAL,
+        vendor: 0,
+        product: 2,
+        version: 1,
+        phys: format!("{OWN_PHYS}absolute"),
+        keys: vec![0x110, 0x111, 0x112],
+        abs: vec![axis(0x00, b.x, b.width), axis(0x01, b.y, b.height)],
+        ..ic_uinput::Spec::default()
     }
 }
 

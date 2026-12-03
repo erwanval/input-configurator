@@ -1,0 +1,7 @@
+version = 1
+name = "Pad A"
+
+steps = [
+  { type = "controller-press", button = "BTN_SOUTH", hold-ms = 50, delay-ms = 20 },
+  { type = "controller-press", button = "ABS_HAT0Y-", hold-ms = 50 },
+]

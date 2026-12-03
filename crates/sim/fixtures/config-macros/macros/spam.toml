@@ -1,0 +1,7 @@
+version = 1
+name = "Spam R"
+
+# 50 ms per loop.
+steps = [
+  { type = "key-tap", key = "KEY_R", hold-ms = 20, delay-ms = 30 },
+]

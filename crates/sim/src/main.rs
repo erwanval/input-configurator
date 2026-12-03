@@ -7,7 +7,7 @@ use std::time::Duration;
 use ic_sim::description::Description;
 use ic_sim::description::unhex;
 use ic_sim::live::Live;
-use ic_sim::{client, guard, gui_stream, record, scenario, settle, watch};
+use ic_sim::{client, guard, gui_record, gui_stream, record, scenario, settle, watch};
 
 const HELP: &str = "\
 ic-sim <command>
@@ -26,6 +26,10 @@ ic-sim <command>
   gui-stream [--for-ms <n>]
       Connect to the service as the GUI and print its keystroke streams (physical inputs and
       what it emits) for n ms (default 2000).                            (test VMs only)
+  gui-record [--for-ms <n>] [--focus <from-ms>-<to-ms>] [--close <yes>]
+      Connect to the service as the GUI, start its recorder, stop it after n ms (default
+      2000) and print the recorded macro; with --focus, the window has focus between those
+      times; with --close yes, the GUI goes away instead of pressing Stop. (test VMs only)
   settle [--count <n>]
       Create a virtual device like the service's n times (default 20) and print how long
       KWin takes to open each one.                                       (test VMs only)
@@ -62,6 +66,27 @@ fn main() -> ExitCode {
                 .transpose()?
                 .unwrap_or(2000);
             gui_stream::gui_stream(ms)
+        }),
+        ["gui-record", rest @ ..] => in_vm().and_then(|()| {
+            let for_ms = option(rest, "--for-ms")?
+                .map(|s| s.parse::<u64>().map_err(|_| format!("bad --for-ms {s}")))
+                .transpose()?
+                .unwrap_or(2000);
+            let focus = option(rest, "--focus")?
+                .map(|s| {
+                    let (a, b) = s.split_once('-').ok_or(format!("bad --focus {s}"))?;
+                    Ok::<_, String>((
+                        a.parse().map_err(|_| format!("bad --focus {s}"))?,
+                        b.parse().map_err(|_| format!("bad --focus {s}"))?,
+                    ))
+                })
+                .transpose()?;
+            let close = option(rest, "--close")?.is_some_and(|v| v == "yes");
+            gui_record::gui_record(&gui_record::Plan {
+                for_ms,
+                focus,
+                close,
+            })
         }),
         ["settle", rest @ ..] => in_vm().and_then(|()| {
             let n = option(rest, "--count")?

@@ -1,0 +1,139 @@
+# M3 step 3: the KWin bridge and absolute positions (SPEC §5.1 Macros, Wayland caveat; §5.2
+# Macros, Virtual devices; ADR 0017). Run by `cargo xtask test 2` (ADR 0012).
+# The service loads its script into KWin and reads the screen layout; the absolute pointer is made
+# for it, and a macro's positions land on those pixels (read back through the bridge); the long
+# poll outlives KWin's D-Bus timeout; at 150 % the layout and the positions are in logical
+# pixels; a macro with an off-screen position doesn't run and is notified once; a script that
+# disappears is loaded again; a clean stop leaves nothing in KWin.
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/scale.sh", "1"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-abs"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["screens: ", "(100 %)", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+expect-absent = ["screens: unknown"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["KWin bridge loaded", "screens: ", "absolute pointer over", "virtual device \"Input Configurator absolute pointer\" created"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/absolute"]
+expect = ["kwin.pointer=b true"]
+expect-absent = ["ID_INPUT_JOYSTICK", "ID_INPUT_TOUCHPAD", "ID_INPUT_TABLET="]
+within-ms = 3000
+[[steps]]
+wait-ms = 500
+
+# The positions land on those pixels.
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["100,150"]
+within-ms = 250
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["400,300"]
+within-ms = 1000
+# The round trip of a cursor read, 20 times (ADR 0017: about a millisecond expected).
+[[steps]]
+exec = ["sh", "-c", "s=$(date +%s%N); for i in $(seq 20); do input-configurator-service-sim cursor >/dev/null || exit 1; done; echo \"cursor read: $(( ($(date +%s%N) - s) / 20000 )) µs each, CLI start included\""]
+
+# The poll held 20 s and answered "none" keeps going: nothing reloads, reads still work.
+[[steps]]
+wait-ms = 45000
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["400,300"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect-absent = ["no poll for 30 s", "stopped answering"]
+
+# Off-screen: it doesn't run, and it's notified once.
+[[steps]]
+tap = "naga/if2/KEY_2"
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if2/KEY_2"
+[[steps]]
+exec = ["sh", "-c", "../run/journal.sh | grep -c 'Macro Far away uses a position outside your current screens'"]
+expect = ["1"]
+within-ms = 2000
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["400,300"]
+
+# 150 %: the layout shrinks in logical pixels, the absolute pointer is made again for it, and the
+# same positions land on the same logical pixels.
+[[steps]]
+exec = ["sh", "../run/scale.sh", "1.5"]
+expect = ["scale 1.5"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["(150 %)"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "-c", "../run/journal.sh | grep -c 'absolute pointer over'"]
+expect = ["2"]
+within-ms = 3000
+[[steps]]
+wait-ms = 1000
+[[steps]]
+tap = "naga/if2/KEY_1"
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["100,150"]
+within-ms = 250
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["400,300"]
+within-ms = 1000
+[[steps]]
+exec = ["sh", "../run/scale.sh", "1"]
+expect = ["scale 1"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["(100 %)"]
+within-ms = 5000
+
+# The script is unloaded behind the service's back: no poll for 30 s, so it's loaded again.
+[[steps]]
+exec = ["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", "input-configurator-bridge"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["no poll for 30 s, loading it again"]
+within-ms = 40000
+# (Back at 100 %, KWin kept the cursor on the same physical spot: 600,450 now.)
+[[steps]]
+exec = ["input-configurator-service-sim", "cursor"]
+expect = ["600,450"]
+within-ms = 2000
+
+# A clean stop unloads it: nothing is left in KWin.
+[[steps]]
+exec = ["systemctl", "--user", "stop", "input-configurator"]
+[[steps]]
+exec = ["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "isScriptLoaded", "s", "input-configurator-bridge"]
+expect = ["b false"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["KWin bridge unloaded"]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

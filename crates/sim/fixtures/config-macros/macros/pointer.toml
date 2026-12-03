@@ -1,0 +1,7 @@
+version = 1
+name = "Pointer"
+
+steps = [
+  { type = "move", dx = 120, dy = -40, delay-ms = 20 },
+  { type = "wheel", direction = "down", notches = 3 },
+]

@@ -1,0 +1,4 @@
+version = 1
+profile-order = ["record"]
+record-mouse-movement = true
+record-cursor-position = true

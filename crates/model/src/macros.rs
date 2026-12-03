@@ -23,7 +23,7 @@ pub enum DelayMode {
     SameForAll,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepAction {
     KeyDown(Code),
     KeyUp(Code),
@@ -62,7 +62,7 @@ pub enum StepAction {
 }
 
 /// One step and the delay after it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawStep", into = "RawStep")]
 pub struct Step {
     pub action: StepAction,

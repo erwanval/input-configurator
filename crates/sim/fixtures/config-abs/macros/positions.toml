@@ -1,0 +1,8 @@
+version = 1
+name = "Positions"
+
+# Two absolute moves, no click (nothing happens on the VM's desktop).
+steps = [
+  { type = "move-to", x = 100, y = 150, delay-ms = 300 },
+  { type = "move-to", x = 400, y = 300 },
+]

@@ -1,0 +1,6 @@
+version = 1
+name = "M3 checklist"
+
+[entries]
+"razer-naga-trinity/1" = "m3-naga"
+"logitech-g910/1" = "m3-g910"                 # unlocks the keyboard, for MR

@@ -1,0 +1,3 @@
+version = 1
+profile-order = ["quick"]
+quick-record = { keys = ["KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_R"] }

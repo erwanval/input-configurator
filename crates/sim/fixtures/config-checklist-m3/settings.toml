@@ -1,0 +1,7 @@
+version = 1
+profile-order = ["m3", "desktop"]
+# ROADMAP M3, the author's hardware checklist: the G910's MR key records, with mouse movement and
+# the cursor position of clicks.
+quick-record = { type = "logitech-g910", input = "hidpp/MR" }
+record-mouse-movement = true
+record-cursor-position = true

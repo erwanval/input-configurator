@@ -24,6 +24,10 @@ pub enum Note {
     Files,
     /// A DPI change from a button.
     Dpi,
+    /// A macro that can't run (`SPEC.md` §5.2 Macros).
+    Macro,
+    /// A recording started or stopped (`SPEC.md` §5.1 Macros).
+    Recording,
 }
 
 /// Desktop notifications (`org.freedesktop.Notifications`).
