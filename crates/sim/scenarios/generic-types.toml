@@ -1,0 +1,96 @@
+# M4, generic definitions (SPEC §6.5 Device definition, ADR 0018), driven as the GUI
+# (`ic-sim gui-request`). A mouse no shipped definition matches gets a generic definition, which
+# `definitions` lists while it is connected, and no type file: a device plugged in once leaves
+# nothing behind. The GUI's batch creating its first preset makes the service write the type
+# file (outside that undo step). The mouse comes back with one more button: the file grows. With
+# the mouse gone, undoing the preset deletes the file; redoing it writes the file again from the
+# service's memory, grown button included; a last undo deletes it again.
+version = 1
+
+[devices]
+mouse = { description = "../devices/generic-mouse.toml", port = "1-9" }
+more = { description = "../devices/generic-mouse-more.toml", port = "1-9" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "none"]
+[[steps]]
+create = "mouse"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["usb-1209-0001"]
+within-ms = 4000
+# Known while connected, from its capabilities; no type file.
+[[steps]]
+exec = ["ic-sim", "gui-request", '"definitions"']
+expect = ['"type-id":"usb-1209-0001"', 'name = \"Generic Test Mouse\"']
+# (The VM's own mouse and keyboards are generic types too: only this one's part is checked.)
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim definitions | sed -n '/^# usb-1209-0001$/,/^# [a-z]/p'"]
+expect = ["# usb-1209-0001", 'kind = "mouse"', "generic = true", 'role = "if0"', '"BTN_SIDE"', '"REL_WHEEL+"']
+expect-absent = ["BTN_EXTRA", "REL_X"]
+[[steps]]
+exec = ["test", "-e", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+exit-code = 1
+# The GUI creates the type's first preset: the step holds the preset only, and the type file
+# follows.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"apply":{"label":"New preset","changes":[{"path":"presets/usb-1209-0001/p.toml","base":null,"text":"version = 1\nname = \"P\"\n"}]}}']
+expect = ['"applied"', '"presets/usb-1209-0001/p.toml"']
+expect-absent = ["types/"]
+[[steps]]
+exec = ["cat", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+expect = ["generic = true", 'role = "if0"', '"BTN_SIDE"', "[[match]]", "vid = 0x1209"]
+expect-absent = ["BTN_EXTRA"]
+# The mouse comes back with one more button: the file gains it.
+[[steps]]
+remove = "mouse"
+[[steps]]
+wait-ms = 500
+[[steps]]
+create = "more"
+[[steps]]
+exec = ["cat", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+expect = ['"BTN_SIDE"', '"BTN_EXTRA"']
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["types/usb-1209-0001.toml: written", "types/usb-1209-0001.toml: new inputs added"]
+# Gone: still listed, from its type file.
+[[steps]]
+remove = "more"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect-absent = ["Generic Test Mouse"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "input-configurator-service-sim definitions | sed -n '/^# usb-1209-0001$/,/^# [a-z]/p'"]
+expect = ["# usb-1209-0001", '"BTN_EXTRA"']
+# Undo the preset: the type has nothing left, so its file goes, and it isn't known any more.
+[[steps]]
+exec = ["ic-sim", "gui-request", '"undo"', '"definitions"']
+expect = ['"undone":{"label":"New preset"', '{"definitions":{"types":[']
+expect-absent = ["usb-1209-0001"]
+[[steps]]
+exec = ["test", "-e", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+exit-code = 1
+# Redo: written again from memory, with no device connected, the grown button included.
+[[steps]]
+exec = ["ic-sim", "gui-request", '"redo"', '"definitions"']
+expect = ['"undone":{"label":"New preset"', '"type-id":"usb-1209-0001"']
+[[steps]]
+exec = ["cat", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+expect = ['"BTN_SIDE"', '"BTN_EXTRA"']
+[[steps]]
+exec = ["ic-sim", "gui-request", '"undo"']
+expect = ['"undone"']
+[[steps]]
+exec = ["test", "-e", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+exit-code = 1
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

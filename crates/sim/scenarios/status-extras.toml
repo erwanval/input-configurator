@@ -1,0 +1,85 @@
+# M4 step 1: what the GUI's device status shows besides the status itself (ADR 0014 amendment of
+# 2026-12-04): the DPI the Naga is on and its panel in use, changed from the window (a DPI stage
+# now, a temporary preset, a panel; the 2-button panel is refused); then a keyboard whose node the user can't open
+# shows the access error (SPEC §6.3 Fix device access).
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+g910 = { description = "../devices/logitech-g910.toml", port = "1-6" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-dpi"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+# The preset starts on stage 2; no panel saved yet: the 12-button one.
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 1800x1800"]
+within-ms = 3000
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"type-id":"razer-naga-trinity"', '"panel":"side12","dpi":1800']
+within-ms = 2000
+# Stage 3 now, from the window.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"set-dpi-stage":{"slot":"razer-naga-trinity/1","stage":3}}']
+expect = ['"dpi":3200']
+within-ms = 2000
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 3200x3200, stored 800x800"]
+within-ms = 2000
+# A temporary preset, from the window (the copy of a shared temporary preset); the profile
+# file isn't changed. A preset that doesn't exist is refused.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"set-temporary-preset":{"slot":"razer-naga-trinity/1","preset":"d"}}']
+expect = ['"preset-id":"d","temporary":true']
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"set-temporary-preset":{"slot":"razer-naga-trinity/1","preset":"nope"}}']
+expect = ["error:", "has no preset"]
+# Picking a preset in the Preset menu is an undo step (profile contents are configuration).
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"set-preset":{"slot":"razer-naga-trinity/1","preset":"none"}}', '"undo"']
+expect = ['"temporary":false', '"undone":{"label":"Razer Naga Trinity → No preset"']
+[[steps]]
+exec = ["sh", "-c", "cat ../../.config/input-configurator/profiles/*.toml"]
+expect = ['"razer-naga-trinity/1" = "d"']
+# The 7-button panel, from the window; saved.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"set-panel":{"slot":"razer-naga-trinity/1","variant":"side7"}}']
+expect = ['"panel":"side7"']
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["7-button panel in use (chosen in the window)"]
+[[steps]]
+exec = ["sh", "-c", "cat ${XDG_STATE_HOME:-$HOME/.local/state}/input-configurator/state.toml"]
+expect = ['variant = "side7"']
+# The 2-button panel isn't supported yet.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"set-panel":{"slot":"razer-naga-trinity/1","variant":"side2"}}']
+expect = ["error:", "isn't supported yet"]
+# A keyboard the user can't open.
+[[steps]]
+create = "g910"
+[[steps]]
+wait-ms = 300
+[[steps]]
+exec = ["systemctl", "--user", "stop", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/no-access.sh", "ic-sim/1-6/"]
+expect = ["access removed"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"type-id":"logitech-g910"', '"status":"Error: no access to /dev/input/event', '"no-access":true']
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

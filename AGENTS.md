@@ -20,7 +20,7 @@ Each fact lives in one place. Elsewhere, link to it instead of copying it.
 | `docs/research/` | Background studies. Not normative | |
 | `docs/examples/` | Example configuration files for the schema ADR (0015) | The schema itself (→ that ADR) |
 | `data/` | Shipped data: device definitions, virtual pad identities (ADR 0018), the systemd user unit (`systemd/`) | Their format (→ ADR 0018), the unit's settings (→ SPEC §5.2) |
-| `mockups/v3/` | The UX reference (open `index.html` in a browser). If it disagrees with SPEC, SPEC wins. `v1/` and `v2/` are superseded history | |
+| `mockups/v4/` | The UX reference (open `index.html` in a browser; the review panel below the window reaches states you can't click to). If it disagrees with SPEC, SPEC wins. `v1/` to `v3/` are superseded history | |
 
 ## Read before doing anything
 

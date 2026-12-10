@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Razer Naga Trinity: top view and side panels. Placeholder from mockup v4 until ROADMAP M6 (ADR 0018). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440">
+  <g data-view="top" data-name="Top">
+    <path class="body" d="M320 40 C 392 40 412 110 414 180 C 418 280 402 402 320 412 C 238 402 222 280 226 180 C 228 110 248 40 320 40 Z"/>
+    <rect class="well" x="306" y="66" width="28" height="84" rx="12"/>
+    <path data-input="main/BTN_LEFT" data-anchor="262 128" data-label="196 110" data-side="left" d="M316 44 C 262 48 238 108 234 196 L 302 196 L 302 44 Z"/>
+    <path data-input="main/BTN_RIGHT" data-anchor="380 150" data-label="448 206" data-side="right" d="M324 44 C 378 48 402 108 406 196 L 338 196 L 338 44 Z"/>
+    <rect data-input="main/REL_WHEEL+" data-anchor="334 78" data-label="448 64" data-side="right" x="306" y="66" width="28" height="24" rx="5"/>
+    <rect data-input="main/BTN_MIDDLE" data-anchor="334 108" data-label="448 110" data-side="right" x="306" y="92" width="28" height="32" rx="5"/>
+    <rect data-input="main/REL_WHEEL-" data-anchor="334 138" data-label="448 156" data-side="right" x="306" y="126" width="28" height="24" rx="5"/>
+    <rect data-input="main/BTN_SIDE" data-anchor="305 165.5" data-label="196 166" data-side="left" x="305" y="156" width="30" height="19" rx="5"/>
+    <rect data-input="main/BTN_EXTRA" data-anchor="305 187.5" data-label="196 212" data-side="left" x="305" y="178" width="30" height="19" rx="5"/>
+  </g>
+  <g data-view="side" data-name="Side panel">
+    <rect class="body" x="140" y="30" width="360" height="380" rx="90"/>
+    <g data-variant="side12">
+      <rect data-input="side12/KEY_1" data-label="223 101.5" data-side="center" x="179" y="66.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_2" data-label="320 101.5" data-side="center" x="276" y="66.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_3" data-label="417 101.5" data-side="center" x="373" y="66.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_4" data-label="223 180.5" data-side="center" x="179" y="145.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_5" data-label="320 180.5" data-side="center" x="276" y="145.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_6" data-label="417 180.5" data-side="center" x="373" y="145.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_7" data-label="223 259.5" data-side="center" x="179" y="224.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_8" data-label="320 259.5" data-side="center" x="276" y="224.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_9" data-label="417 259.5" data-side="center" x="373" y="224.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_0" data-label="223 338.5" data-side="center" x="179" y="303.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_MINUS" data-label="320 338.5" data-side="center" x="276" y="303.5" width="88" height="70" rx="12"/>
+      <rect data-input="side12/KEY_EQUAL" data-label="417 338.5" data-side="center" x="373" y="303.5" width="88" height="70" rx="12"/>
+    </g>
+    <g data-variant="side7">
+      <rect data-input="side7/KEY_1" data-label="202 220" data-side="center" x="161" y="186" width="82" height="68" rx="14"/>
+      <rect data-input="side7/KEY_2" data-label="246.43 127.74" data-side="center" x="205.43" y="93.74" width="82" height="68" rx="14"/>
+      <rect data-input="side7/KEY_3" data-label="346.26 104.96" data-side="center" x="305.26" y="70.96" width="82" height="68" rx="14"/>
+      <rect data-input="side7/KEY_7" data-label="426.31 168.8" data-side="center" x="385.31" y="134.8" width="82" height="68" rx="14"/>
+      <rect data-input="side7/KEY_6" data-label="426.31 271.2" data-side="center" x="385.31" y="237.2" width="82" height="68" rx="14"/>
+      <rect data-input="side7/KEY_5" data-label="346.26 335.04" data-side="center" x="305.26" y="301.04" width="82" height="68" rx="14"/>
+      <rect data-input="side7/KEY_4" data-label="246.43 312.26" data-side="center" x="205.43" y="278.26" width="82" height="68" rx="14"/>
+      <circle class="well" cx="320" cy="220" r="34"/>
+    </g>
+    <!-- The 2-button panel's buttons emit nothing yet (Razer protocol, after v1): drawn, not inputs. -->
+    <g data-variant="side2">
+      <rect class="well" x="230" y="110" width="180" height="100" rx="16"/>
+      <rect class="well" x="230" y="230" width="180" height="100" rx="16"/>
+    </g>
+  </g>
+</svg>

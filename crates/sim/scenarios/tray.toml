@@ -1,0 +1,270 @@
+# M4 step 6: the tray icon, owned by the service (SPEC §7.10, ADR 0003). Run by `cargo xtask test 2`
+# (ADR 0012). `run/tray.py` reads and clicks it over the session bus as the desktop's tray does.
+# The menu lists the first 7 profiles, plus the active one when it's further down, and "More
+# profiles…"; picking a profile, Pause / Resume and quick record work from it; the icon and its
+# tooltip follow the state (paused, recording, a file that can't be read); the setting hides it;
+# starting paused notifies only when the icon can't be seen; *Open* starts the GUI in a unit of
+# its own, *More profiles…* reaches the open GUI, and *Quit* stops the GUI and the service.
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-tray"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Profile 1", "Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+within-ms = 4000
+
+# --- The VM's own keyboard and mice aren't readable (no udev rule): the error state ---------------
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: Device access is missing · Profile 1"]
+within-ms = 5000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["error"]
+# With access, after a restart, the normal state (taken back at the end).
+[[steps]]
+exec = ["sh", "../run/vm-access.sh", "grant"]
+expect = ["grant /dev/input/event"]
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Profile 1", "Razer Naga Trinity (razer-naga-trinity, slot 1): Native"]
+expect-absent = ["no access"]
+within-ms = 4000
+
+# --- The menu: seven profiles, then More profiles… ----------------------------------------------
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "menu"]
+expect = ["(x) Profile 1", "Profile 7", "More profiles…", "---", "Pause remapping", "Record macro", "---", "Open Input Configurator", "Quit"]
+expect-absent = ["Profile 8", "[disabled]"]
+within-ms = 5000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: Profile 1"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["none"]
+# The active profile further down: listed last, instead of the seventh.
+[[steps]]
+exec = ["input-configurator-service-sim", "profile", "Profile 9"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "menu"]
+expect = ["Profile 6", "(x) Profile 9", "More profiles…"]
+expect-absent = ["Profile 7", "Profile 8"]
+within-ms = 2000
+# Picking a profile in the menu.
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Profile 2"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Profile 2"]
+within-ms = 2000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: Profile 2"]
+within-ms = 2000
+
+# --- Pause and resume ----------------------------------------------------------------------------
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Pause remapping"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused by the user"]
+within-ms = 2000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: Paused · Profile 2"]
+within-ms = 2000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["paused"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "menu"]
+expect = ["Resume remapping", "Record macro (paused) [disabled]"]
+# Choosing a profile while paused keeps it paused (SPEC §5.2 Profiles and state).
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Profile 3"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: Paused · Profile 3"]
+within-ms = 2000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Resume remapping"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile: Profile 3"]
+expect-absent = ["paused"]
+within-ms = 2000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["none"]
+within-ms = 2000
+
+# --- Quick record from the tray: the menu's two clicks aren't recorded -------------------------
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Record macro"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: Recording a macro · Profile 3"]
+within-ms = 2000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["recording"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "menu"]
+expect = ["Stop recording"]
+expect-absent = ["Record macro"]
+[[steps]]
+tap = "naga/if0/BTN_LEFT"
+[[steps]]
+wait-ms = 150
+[[steps]]
+tap = "naga/if0/BTN_SIDE"
+[[steps]]
+wait-ms = 150
+# The click that opens the tray menu, then the one that chooses Stop recording.
+[[steps]]
+tap = "naga/if0/BTN_RIGHT"
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "naga/if0/BTN_LEFT"
+[[steps]]
+wait-ms = 100
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Stop recording"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["tray: Record", "recording a macro (quick record)", "saved as Quick recording 1"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]
+expect = ["name = \"Quick recording 1\"", "BTN_LEFT", "BTN_SIDE"]
+expect-absent = ["BTN_RIGHT"]
+[[steps]]
+exec = ["sh", "-c", "grep -c BTN_LEFT ~/.config/input-configurator/macros/*.toml"]
+expect = ["1"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["none"]
+within-ms = 2000
+
+# --- A file that can't be read: the error state, until it's gone --------------------------------
+[[steps]]
+exec = ["sh", "-c", "printf 'version = 1\\nname = [\\n' > ~/.config/input-configurator/profiles/broken.toml"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+expect = ["Input Configurator: A file can’t be read · Profile 3"]
+within-ms = 3000
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["error"]
+[[steps]]
+exec = ["sh", "-c", "rm -f ~/.config/input-configurator/profiles/broken.toml"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "badge"]
+expect = ["none"]
+within-ms = 3000
+
+# --- Hiding the icon (Settings), live ------------------------------------------------------------
+[[steps]]
+exec = ["sh", "-c", "printf 'tray-icon = false\\n' >> ~/.config/input-configurator/settings.toml"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "find"]
+exit-code = 1
+within-ms = 3000
+[[steps]]
+exec = ["sh", "-c", "sed -i 's/^tray-icon = false$/tray-icon = true/' ~/.config/input-configurator/settings.toml"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "find"]
+within-ms = 3000
+
+# --- Starting paused: shown by the icon; notified when the icon is hidden -----------------------
+[[steps]]
+exec = ["input-configurator-service-sim", "pause"]
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["starting paused: the tray icon shows it"]
+expect-absent = ["the tray icon can't be seen"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "-c", "sed -i 's/^tray-icon = true$/tray-icon = false/' ~/.config/input-configurator/settings.toml"]
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["starting paused, and the tray icon can't be seen: notified"]
+within-ms = 5000
+[[steps]]
+exec = ["sh", "-c", "sed -i 's/^tray-icon = false$/tray-icon = true/' ~/.config/input-configurator/settings.toml"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Resume remapping"]
+within-ms = 3000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect-absent = ["paused"]
+within-ms = 2000
+
+# --- Open, More profiles…, Quit -------------------------------------------------------------------
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Open Input Configurator"]
+[[steps]]
+exec = ["systemctl", "--user", "list-units", "--no-legend", "--state=running", "input-configurator-gui-*"]
+expect = ["input-configurator-gui-"]
+within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["tray: Open", "the GUI connected"]
+within-ms = 10000
+# The GUI is open and connected: More profiles… reaches it, no second GUI starts.
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "More profiles…"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["tray: MoreProfiles"]
+within-ms = 2000
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["sh", "-c", "systemctl --user list-units --no-legend 'input-configurator-gui-*' | wc -l"]
+expect = ["1"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Quit"]
+[[steps]]
+exec = ["systemctl", "--user", "is-active", "input-configurator"]
+expect = ["inactive"]
+exit-code = 3
+within-ms = 5000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["Quit from the tray: stopping", "the GUI disconnected", "stopped"]
+[[steps]]
+exec = ["systemctl", "--user", "list-units", "--no-legend", "input-configurator-gui-*"]
+expect-absent = ["input-configurator-gui-"]
+within-ms = 3000
+# The GUI went without starting the service again, and the crash-loop guard didn't count it.
+[[steps]]
+wait-ms = 2000
+[[steps]]
+exec = ["systemctl", "--user", "is-active", "input-configurator"]
+expect = ["inactive"]
+exit-code = 3
+[[steps]]
+exec = ["sh", "../run/vm-access.sh", "revoke"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

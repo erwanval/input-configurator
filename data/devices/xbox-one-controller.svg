@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Xbox One controller. Placeholder from mockup v4 until ROADMAP M6 (ADR 0018). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440">
+  <path class="body" d="M200 110 C 240 95 400 95 440 110 C 500 120 540 150 560 230 C 580 310 590 380 540 395 C 500 405 470 360 440 320 C 420 300 220 300 200 320 C 170 360 140 405 100 395 C 50 380 60 310 80 230 C 100 150 140 120 200 110 Z"/>
+  <rect data-input="pad/ABS_Z" data-anchor="197 69" data-label="150 46" data-side="left" x="165" y="56" width="64" height="26" rx="10"/>
+  <rect data-input="pad/ABS_RZ" data-anchor="443 69" data-label="490 46" data-side="right" x="411" y="56" width="64" height="26" rx="10"/>
+  <path data-input="pad/BTN_TL" data-anchor="200 98" data-label="150 84" data-side="left" d="M150 118 C 165 98 205 86 250 88 L 252 104 C 210 102 178 110 162 124 Z"/>
+  <path data-input="pad/BTN_TR" data-anchor="440 98" data-label="490 84" data-side="right" d="M490 118 C 475 98 435 86 390 88 L 388 104 C 430 102 462 110 478 124 Z"/>
+  <circle data-input="pad/BTN_SELECT" data-anchor="275 176" data-label="150 124" data-side="left" cx="282" cy="182" r="10"/>
+  <circle data-input="pad/BTN_START" data-anchor="365 176" data-label="490 122" data-side="right" cx="358" cy="182" r="10"/>
+  <circle data-input="pad/BTN_MODE" data-anchor="320 123" data-label="320 18" data-side="center" cx="320" cy="140" r="17"/>
+  <circle data-input="pad/BTN_THUMBL" data-anchor="175 185" data-label="150 172" data-side="left" cx="205" cy="185" r="30"/>
+  <circle data-input="pad/BTN_THUMBR" data-anchor="415 265" data-label="490 292" data-side="right" cx="385" cy="265" r="30"/>
+  <circle data-input="pad/BTN_WEST" data-anchor="465 155" data-label="490 154" data-side="right" cx="450" cy="155" r="15"/>
+  <circle data-input="pad/BTN_EAST" data-anchor="495 185" data-label="514 188" data-side="right" cx="480" cy="185" r="15"/>
+  <circle data-input="pad/BTN_SOUTH" data-anchor="465 215" data-label="490 224" data-side="right" cx="450" cy="215" r="15"/>
+  <circle data-input="pad/BTN_NORTH" data-anchor="420 200" data-label="490 258" data-side="right" cx="420" cy="185" r="15"/>
+  <rect data-input="pad/ABS_HAT0Y-" data-anchor="251 246" data-label="150 222" data-side="left" x="251" y="238" width="18" height="20" rx="5"/>
+  <rect data-input="pad/ABS_HAT0X-" data-anchor="233 265" data-label="150 256" data-side="left" x="233" y="256" width="20" height="18" rx="5"/>
+  <rect data-input="pad/ABS_HAT0X+" data-anchor="285 272" data-label="150 290" data-side="left" x="269" y="256" width="20" height="18" rx="5"/>
+  <rect data-input="pad/ABS_HAT0Y+" data-anchor="258 292" data-label="150 324" data-side="left" x="251" y="274" width="18" height="20" rx="5"/>
+</svg>

@@ -62,7 +62,9 @@ fn main() -> ExitCode {
 
 fn test(layer: &str) -> Result {
     match layer {
-        "1" => cargo(&["test", "--workspace", "--exclude", GUI]),
+        // The drawings feature is the GUI's: tested here too, as a pure crate.
+        "1" => cargo(&["test", "--workspace", "--exclude", GUI])
+            .and_then(|()| cargo(&["test", "-p", "ic-definitions", "--features", "drawings"])),
         "3" => cargo(&["test", "-p", GUI]),
         "4" => Err("layer 4 (a virtual KWin) isn't built yet (ADR 0012)".into()),
         _ => Err(format!("no test layer {layer}; layers are 1 to 5")),
@@ -76,6 +78,19 @@ fn ci() -> Result {
             cargo(&[
                 "clippy",
                 "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ])
+        }),
+        ("clippy drawings", &|| {
+            cargo(&[
+                "clippy",
+                "-p",
+                "ic-definitions",
+                "--features",
+                "drawings",
                 "--all-targets",
                 "--",
                 "-D",

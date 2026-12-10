@@ -32,6 +32,7 @@ The reference test machine described in `AGENTS.md`. At the time of these spikes
 - ⚠️ **Name matching would grab the wrong node.** The node *named* "Keyboard" is not the side panel. The app must match **VID:PID + USB interface** (the `phys` suffix `/inputN`).
 - The two buttons behind the wheel arrive as **BTN_SIDE / BTN_EXTRA** (mouse buttons 4/5). They're remappable, and "DPI up/down" becomes an app action.
 - Wheel click = BTN_MIDDLE on input0 (confirmed on a second run).
+- **Wheel tilt** (evtest on input0 and both input1 nodes, tilting right first, then left, several times each): only input0 reports, with ordinary wheel steps: `REL_WHEEL` ±1 plus `REL_WHEEL_HI_RES` ±120, repeated about every 20 ms while tilted. Right gave +1 (up) and left −1 (down) in this run; only three bursts were captured for several tilts, so the direction and whether a short tilt sends anything are not settled. The input1 nodes stayed silent. Same codes as turning the wheel, so the app can't tell tilt from rotation.
 - **Grab + remap works:**
   - Grabbing only input2, remapping side 1/2 → volume up/down, and passing 3–12 through worked.
   - The keyboard was unaffected: the G910's `1` key still typed normally while the side panel was grabbed.

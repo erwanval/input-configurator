@@ -84,8 +84,9 @@ pub enum Report {
     Paused(Option<PauseReason>),
     /// Write the paused state to the state file.
     SavePaused(bool),
-    /// A grab waits for the node's keys to be released (`SPEC.md` §5.2).
-    Waiting(NodeId),
+    /// A grab waits for the node's keys to be released (`SPEC.md` §5.2), with the codes held
+    /// then (none: a pad's trigger, stick or d-pad).
+    Waiting(NodeId, Vec<u16>),
     Grabbed(NodeId),
     /// The node stays native: the reason, for the user.
     GrabFailed(NodeId, String),
@@ -102,6 +103,14 @@ pub enum Report {
     },
     /// Slots held by kept virtual pads, for slot assignment.
     PadsHeld(Vec<SlotRef>),
+    /// Each virtual pad's number (its `phys`, `input-configurator/pad/<n>`) and the slot it
+    /// belongs to (`None`: made for keyboard and mouse output alone), for *Show all devices*.
+    Pads(Vec<(u32, Option<SlotRef>)>),
+    /// The DPI a mouse was just set to (queued for the mouse), for the GUI's status.
+    DpiApplied {
+        device: DeviceId,
+        dpi: u32,
+    },
     /// The types that have virtual pads and the pads driving one, for the controller helper.
     Virtualised {
         types: BTreeSet<String>,
@@ -136,6 +145,10 @@ pub enum Report {
     RecordingEnded {
         id: u64,
         steps: Vec<ic_model::macros::Step>,
+    },
+    /// Key capture ended by itself: its 10 s limit (`timed_out`), a full release or suspend.
+    CaptureEnded {
+        timed_out: bool,
     },
 }
 
@@ -209,6 +222,9 @@ struct Devices {
     waiting: HashSet<NodeId>,
     /// Ungrabs waiting for keys to be released.
     releasing: Vec<NodeId>,
+    /// Nodes grabbed, or waiting to be, for key capture alone: no virtual device to wait
+    /// for, and the device's status doesn't show it (`SPEC.md` §5.2 Keys and keyboard layout).
+    bare: HashSet<NodeId>,
     /// The screen layout's bounding box: the absolute pointer's range (ADR 0017).
     layout: Option<Bounds>,
 }
@@ -250,6 +266,7 @@ pub fn spawn(
                 pending: Vec::new(),
                 waiting: HashSet::new(),
                 releasing: Vec::new(),
+                bare: HashSet::new(),
                 layout: None,
             };
             let run = |session: &mut Session, devices: &mut Devices, request: Request| {
@@ -418,8 +435,14 @@ fn perform_all(
     ch: &Channels,
 ) {
     let mut queue = vec![request];
+    let mut pads_changed = false;
     while let Some(request) = queue.pop() {
         for out in session.handle(request, clock.elapsed()) {
+            pads_changed |= matches!(out, Output::PadAttached { .. } | Output::PadsHeld(_))
+                || matches!(
+                    out,
+                    Output::CreateVirtual(d) | Output::DestroyVirtual(d) if d >= PAD_IDS
+                );
             match out {
                 Output::SavePaused(p) => report(Report::SavePaused(p)),
                 Output::Released => safety.released(),
@@ -459,10 +482,14 @@ fn perform_all(
                 Output::RecordingEnded { id, steps } => {
                     report(Report::RecordingEnded { id, steps })
                 }
+                Output::CaptureEnded { timed_out } => report(Report::CaptureEnded { timed_out }),
                 // Queued, never waited for: a stuck mouse blocks a request for 5 s.
-                Output::SetDpi { device, dpi } => devices
-                    .razer
-                    .send(razer_thread::Command::Set { device, dpi }),
+                Output::SetDpi { device, dpi } => {
+                    devices
+                        .razer
+                        .send(razer_thread::Command::Set { device, dpi });
+                    report(Report::DpiApplied { device, dpi });
+                }
                 // Answered at once, before the next queued event (`SPEC.md` §5.2 Lost events).
                 Output::Resync(node) => {
                     match devices.nodes.get(&node).map(|n| evdev::keys_held(&n.file)) {
@@ -477,6 +504,14 @@ fn perform_all(
             }
         }
     }
+    if pads_changed {
+        let pads = session
+            .pad_slots()
+            .into_iter()
+            .filter_map(|(id, slot)| Some((*devices.pad_numbers.get(&id)?, slot)))
+            .collect();
+        report(Report::Pads(pads));
+    }
 }
 
 impl Devices {
@@ -485,12 +520,30 @@ impl Devices {
             Output::CreateVirtual(d) => self.create(d),
             Output::CreateCompanion(d) => self.create_companion(d),
             Output::Grab(node) => {
+                self.bare.remove(&node);
                 // A waiting ungrab is cancelled: the node stays grabbed.
                 if let Some(i) = self.releasing.iter().position(|n| *n == node) {
                     self.releasing.remove(i);
                     report(Report::Grabbed(node));
                 } else if !self.pending.contains(&node) {
                     self.pending.push(node);
+                }
+            }
+            Output::CaptureGrab(node) => {
+                // A waiting ungrab is cancelled; a pending grab waits for no virtual device now.
+                let newly = self.bare.insert(node);
+                self.releasing.retain(|n| *n != node);
+                let held = self
+                    .nodes
+                    .get(&node)
+                    .is_some_and(|n| n.grabbed.load(Ordering::Acquire));
+                if !held && !self.pending.contains(&node) {
+                    self.pending.push(node);
+                }
+                // A grab the plan let go of: the status follows the configuration.
+                let waited = self.waiting.remove(&node);
+                if newly && (held || waited) {
+                    report(Report::Ungrabbed(node));
                 }
             }
             Output::UngrabWhenUp(node) => {
@@ -530,6 +583,7 @@ impl Devices {
                 self.pending.retain(|n| *n != node);
                 self.releasing.retain(|n| *n != node);
                 self.waiting.remove(&node);
+                let bare = self.bare.remove(&node);
                 if self.vendor.contains_key(&node) {
                     if self.lock(node) {
                         report(Report::Ungrabbed(node));
@@ -541,7 +595,9 @@ impl Devices {
                         tracing::warn!("ungrabbing node {node}: {e}");
                     }
                     self.watch(node, false);
-                    report(Report::Ungrabbed(node));
+                    if !bare {
+                        report(Report::Ungrabbed(node));
+                    }
                 }
             }
             Output::SetLed {
@@ -587,7 +643,9 @@ impl Devices {
             | Output::RecordCursor { .. }
             | Output::QuickRecord { .. }
             | Output::QuickKeys { .. }
-            | Output::RecordingEnded { .. } => {}
+            | Output::RecordingEnded { .. }
+            | Output::Captured { .. }
+            | Output::CaptureEnded { .. } => {}
         }
     }
 
@@ -734,7 +792,9 @@ impl Devices {
                 tracing::warn!("ungrabbing node {node}: {e}");
             }
             self.watch(node, false);
-            report(Report::Ungrabbed(node));
+            if !self.bare.remove(&node) {
+                report(Report::Ungrabbed(node));
+            }
             failed.push(Input::Ungrabbed(node));
         }
         let pending = std::mem::take(&mut self.pending);
@@ -772,36 +832,49 @@ impl Devices {
                 failed.push(Input::GrabFailed(node));
                 continue;
             };
-            // A pad's node waits for its virtual pad, which has an id of its own.
-            let v_id = self
-                .pad_device
-                .iter()
-                .find(|(_, real)| **real == Some(n.device))
-                .map_or(n.device, |(pad, _)| *pad);
-            let Some((v, settle)) = self.virtuals.get_mut(&v_id) else {
-                report(Report::GrabFailed(
-                    node,
-                    "its virtual device couldn't be created".into(),
-                ));
-                failed.push(Input::GrabFailed(node));
-                continue;
+            // Key capture's grab: nothing it reads reaches a virtual device, and the device's
+            // status doesn't show it; a failure leaves the node out of capture.
+            let bare = self.bare.contains(&node);
+            let fail = |bare: &mut HashSet<NodeId>, why: String| {
+                if bare.remove(&node) {
+                    tracing::warn!("node {node} can't be grabbed for key capture: {why}");
+                } else {
+                    report(Report::GrabFailed(node, why));
+                }
             };
-            if !settle.settled(v) {
-                self.pending.push(node);
-                continue;
+            if !bare {
+                // A pad's node waits for its virtual pad, which has an id of its own.
+                let v_id = self
+                    .pad_device
+                    .iter()
+                    .find(|(_, real)| **real == Some(n.device))
+                    .map_or(n.device, |(pad, _)| *pad);
+                let Some((v, settle)) = self.virtuals.get_mut(&v_id) else {
+                    report(Report::GrabFailed(
+                        node,
+                        "its virtual device couldn't be created".into(),
+                    ));
+                    failed.push(Input::GrabFailed(node));
+                    continue;
+                };
+                if !settle.settled(v) {
+                    self.pending.push(node);
+                    continue;
+                }
             }
             match evdev::any_key_held(&n.file) {
                 _ if n.fresh => {}
                 Ok(false) => {}
                 Ok(true) => {
-                    if self.waiting.insert(node) {
-                        report(Report::Waiting(node));
+                    if !bare && self.waiting.insert(node) {
+                        let keys = evdev::keys_held(&n.file).unwrap_or_default();
+                        report(Report::Waiting(node, keys));
                     }
                     self.pending.push(node);
                     continue;
                 }
                 Err(e) => {
-                    report(Report::GrabFailed(node, e.to_string()));
+                    fail(&mut self.bare, e.to_string());
                     failed.push(Input::GrabFailed(node));
                     continue;
                 }
@@ -812,7 +885,7 @@ impl Devices {
                 } else {
                     e.to_string()
                 };
-                report(Report::GrabFailed(node, why));
+                fail(&mut self.bare, why);
                 failed.push(Input::GrabFailed(node));
                 continue;
             }
@@ -824,7 +897,9 @@ impl Devices {
             n.grabbed.store(true, Ordering::Release);
             self.waiting.remove(&node);
             self.watch(node, true);
-            report(Report::Grabbed(node));
+            if !bare {
+                report(Report::Grabbed(node));
+            }
         }
         failed
     }
@@ -870,6 +945,7 @@ impl Devices {
             self.pending.retain(|n| *n != id);
             self.releasing.retain(|n| *n != id);
             self.waiting.remove(&id);
+            self.bare.remove(&id);
         }
         self.identities.remove(&d);
     }

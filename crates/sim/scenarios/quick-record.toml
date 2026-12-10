@@ -58,6 +58,11 @@ wait-ms = 100
 tap = "g910/if0/KEY_S"
 [[steps]]
 wait-ms = 200
+# A GUI connected meanwhile is told about the new macro (its Macros list shows it).
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-stream --for-ms 3000 > ../quick-gui.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
 [[steps]]
 press = "g910/if0/KEY_LEFTCTRL"
 [[steps]]
@@ -72,6 +77,10 @@ release = "g910/if0/KEY_LEFTCTRL"
 exec = ["sh", "../run/journal.sh"]
 expect = ["saved as Quick recording 1"]
 within-ms = 2000
+[[steps]]
+exec = ["cat", "../quick-gui.log"]
+expect = ["subscribed", "config-changed macros/"]
+within-ms = 3000
 [[steps]]
 exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]
 expect = ["name = \"Quick recording 1\"", "steps = [", "{ type = \"key-tap\", key = \"KEY_B\"", "{ type = \"key-tap\", key = \"KEY_S\""]

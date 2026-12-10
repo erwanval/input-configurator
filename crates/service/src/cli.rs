@@ -33,6 +33,8 @@ pub fn run(command: &str, args: &[&str]) -> ExitCode {
         },
         ("cursor", _) => Request::Cursor,
         ("record", _) => Request::QuickRecord,
+        ("definitions", _) => Request::Definitions,
+        ("backups", _) => Request::Backups,
         _ => Request::Status,
     };
     match call(request) {
@@ -46,6 +48,30 @@ pub fn run(command: &str, args: &[&str]) -> ExitCode {
         }
         Ok(Reply::Recorded { macro_toml }) => {
             print!("{macro_toml}");
+            ExitCode::SUCCESS
+        }
+        // The generic definitions the service knows, each headed by its type id.
+        Ok(Reply::Definitions { types }) => {
+            for (i, t) in types.iter().enumerate() {
+                let gap = if i == 0 { "" } else { "\n" };
+                print!("{gap}# {}\n{}", t.type_id, t.toml);
+            }
+            ExitCode::SUCCESS
+        }
+        // GUI requests (ADR 0022): the CLI never sends them. *Show all devices* is the GUI's
+        // `--list --all`.
+        Ok(
+            Reply::Config { .. }
+            | Reply::Applied { .. }
+            | Reply::Undone { .. }
+            | Reply::AllDevices { .. }
+            | Reply::Imported { .. }
+            | Reply::Restored { .. },
+        ) => ExitCode::SUCCESS,
+        Ok(Reply::Backups { backups }) => {
+            for b in backups {
+                println!("{}", b.file);
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -158,6 +184,12 @@ fn render(s: &Status) -> String {
         if !d.preset.is_empty() && d.preset != "No preset" {
             out.push_str(&format!(", {}", d.preset));
         }
+        if let Some(p) = d.player {
+            out.push_str(&format!(", player {p}"));
+        }
+        if d.unsupported {
+            out.push_str(", not supported yet");
+        }
         out.push('\n');
     }
     out
@@ -185,7 +217,9 @@ mod tests {
                 slot: 1,
                 status: "Paused".into(),
                 preset: "No preset".into(),
+                ..DeviceStatus::default()
             }],
+            ..Status::default()
         };
         assert_eq!(
             render(&s),

@@ -51,3 +51,9 @@ On Linux, a tray icon is a StatusNotifierItem published over the **D-Bus session
 ### 2026-11-27
 - **Opening the GUI:** the tray's *Open* launches the GUI in a systemd unit of its own (`systemd-run --user`), never as a child of the service: a child would live in the service's cgroup, so a service restart, an update or a watchdog kill would take the GUI with it (`SPEC.md` §7.10).
 - **Build:** the service still has no GUI libraries, but it now links glibc and the system `libudev.so.1` instead of being a static binary (ADR 0010).
+
+### 2026-12-08
+From ROADMAP M4 step 6 (`SPEC.md` §7.10):
+- **`ksni`** publishes the icon and its menu, with its `async-io` feature: the same zbus as the service's other D-Bus code, on a small executor thread of its own. What the user picks comes back to the control thread on a channel; the tray changes nothing by itself. It is started even when no desktop tray is there yet, and registers when one appears. Its licence (the Unlicense) is allowed for this crate only (`deny.toml`).
+- **The icons are pixmaps the service draws** (the mockup v4 glyph and a badge per state, at several sizes), not icon-theme names: they need no installed file and look the same on every desktop. Placeholders until the visual design pass (ROADMAP M6).
+- **Starting paused is notified** only when the icon is hidden or no desktop tray has taken it 10 s after start.

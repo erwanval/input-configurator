@@ -1,14 +1,718 @@
-// Placeholder window until ROADMAP M4. Every control's accessible label is its test handle (ADR 0011, 0012).
+// The main window (mockup v4). Rust owns the state and fills these models in place (ADR 0011).
+import { Theme } from "theme.slint";
+import { Icon, Seg, StatusPill, Marker, PulseDot, Button, Tips, TipLayer, CutText, TipArea } from "widgets.slint";
+import { Icons, TitleBar, Banner, BannerInfo, StatusBar, Toast, Dialog, DialogInfo, DialogChoice, Menu, MenuInfo, MenuRow } from "shell.slint";
+import { DeviceList, DeviceItem, DrawingView, ShapeItem, SpotItem, ChangedList, ChangedItem, PanelChooser, PanelChip } from "devices.slint";
+import { Editor, EditorState, BehItem, Callout } from "editor.slint";
+import { DeviceSettingsView, SettingsState } from "devsettings.slint";
+import { TestView } from "testview.slint";
+import { ProfileList, ProfilePageView, ProfileRow, ProfilePage, EntryRow } from "profiles.slint";
+import { PresetList, PresetHeader, PresetListRow, PresetPage } from "presets.slint";
+import { PrefsView, PrefsState, BackupRow } from "prefs.slint";
+import { MacroList, MacroPageView, MacroRow, MacroPage, StepRow, GutLine, TimeBlock, StepEdit, KeyChoice } from "macros.slint";
+import { ExportDialog, ImportDialog, ExportState, ImportState, ShareRow } from "sharing.slint";
+
+export { ExportState, ImportState, ShareRow, BackupRow, Theme, PrefsState, MacroRow, MacroPage, StepRow, GutLine, TimeBlock, StepEdit, KeyChoice, PresetListRow, PresetPage, ProfileRow, ProfilePage, EntryRow, DialogInfo, DialogChoice, MenuInfo, MenuRow, PanelChip, BannerInfo, DeviceItem, ShapeItem, SpotItem, ChangedItem, EditorState, BehItem, Callout, SettingsState }
+
+export struct MarkerItem { tone: int, text: string, tooltip: string }
+
 export component MainWindow inherits Window {
     title: "Input Configurator";
-    preferred-width: 480px;
-    preferred-height: 240px;
+    preferred-width: 1320px;
+    preferred-height: 800px;
+    min-width: 1100px;
+    min-height: 640px;
+    background: Theme.bg;
+    default-font-size: 13px;
 
-    Text {
-        text: "Input Configurator";
-        accessible-role: text;
-        accessible-label: "App name";
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    // title bar and frame
+    in-out property <int> tab: 0;
+    in property <string> profile;
+    in property <bool> paused;
+    in property <bool> usable: true;
+    in property <bool> connecting;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> undo-label;
+    in property <string> redo-label;
+    in property <BannerInfo> banner;
+    in property <string> quick-record;
+    in property <string> toast;
+    in property <string> toast-action;
+    callback toggle-pause;
+    callback undo;
+    // the Settings tab (and the theme switch in the title bar)
+    in property <PrefsState> prefs;
+    callback set-theme(int);
+    callback st-toggle(string);
+    callback st-quick-mode(int);
+    callback st-quick-capture;
+    callback st-quick-pick(string);
+    callback st-quick-clear;
+    callback st-quick-suggest;
+    callback st-check-now;
+    // Export and import (SPEC §5.1): what to export ("all", "preset:<type>/<id>", "profile:<id>",
+    // "macro:<id>", "slot:<type>/<n>", "picked-presets", "picked-profiles", "picked-macros"), and
+    // the dialogs' controls.
+    callback share-export(string);
+    callback share-import;
+    callback share-restore(string);
+    callback share-import-backup(string);
+    in property <ExportState> export-state;
+    callback ex-check(string);
+    callback ex-section(string, bool);
+    callback ex-all(bool);
+    callback ex-folder(string);
+    callback ex-file(string);
+    callback ex-browse;
+    callback ex-cancel;
+    callback ex-export;
+    in property <ImportState> import-state;
+    callback im-check(string);
+    callback im-choose(string, int);
+    callback im-all(bool);
+    callback im-bulk(int);
+    callback im-only-conflicts;
+    callback im-layout(bool);
+    callback im-backup;
+    callback im-other-file;
+    callback im-abort;
+    callback im-import;
+    callback redo;
+    callback banner-act;
+    callback banner-details;
+    callback toast-act;
+    callback toast-show;
+    in property <DialogInfo> dialog;
+    callback dialog-cancel;
+    callback dialog-confirm;
+    callback dialog-choose(int);
+    callback dialog-field(string);
+    in property <MenuInfo> menu;
+    callback menu-pick(string);
+    callback menu-close;
+    callback menu-filter(string);
+    callback open-presets-at(length, length);
+    callback open-profiles-at(length, length);
+    callback open-history-at(length, length);
+    // the Profiles tab
+    in property <[ProfileRow]> profiles;
+    in property <bool> profiles-az;
+    in property <bool> settings-broken;
+    in property <ProfilePage> profile-page;
+    in property <int> profiles-picked;
+    callback pf-select(string, bool, bool);
+    callback pf-bulk-delete;
+    callback pf-select-all;
+    callback pf-filter(string);
+    callback pf-new;
+    callback pf-sort(bool);
+    callback pf-moved(string, int);
+    callback pf-rename(string);
+    callback pf-activate;
+    callback pf-duplicate;
+    callback pf-set-entry(string, string);
+    callback pf-edit-preset(string);
+    // the Presets tab
+    in property <[PresetListRow]> preset-rows;
+    in property <PresetPage> preset-page;
+    in property <int> presets-picked;
+    callback pr-select(string, string, bool, bool);
+    callback pr-bulk-delete;
+    callback pr-select-all;
+    callback pr-new(string);
+    callback pr-filter(string);
+    callback pr-rename(string);
+    callback pr-duplicate;
+    callback pr-convert;
+    callback pr-delete;
+    callback pf-delete;
+    // the Macros tab
+    in property <[MacroRow]> macro-rows;
+    in property <int> macro-picked;
+    in property <MacroPage> macro-page;
+    callback mc-select(string, bool, bool);
+    callback mc-new;
+    callback mc-bulk-delete;
+    callback mc-select-all;
+    callback mc-read-cursor;
+    callback mc-rename(string);
+    callback mc-undo;
+    callback mc-redo;
+    callback mc-discard;
+    callback mc-save;
+    callback mc-cancel-return;
+    callback mc-duplicate;
+    callback mc-delete;
+    callback mc-goto-user(int);
+    callback mc-toggle-unsafe;
+    callback mc-record;
+    callback mc-toggle-option(int);
+    callback mc-delay-mode(int);
+    callback mc-set-delay(string, string, string);
+    callback mc-toggle-range(string);
+    callback mc-step-click(int, bool, bool);
+    callback mc-box-select(float, float, bool);
+    callback mc-step-duplicate(int);
+    callback mc-step-delete(int);
+    callback mc-multi(string);
+    callback mc-paste;
+    callback mc-add(int);
+    callback mc-preview;
+    callback mc-drag(int, int);
+    callback mc-set-type(string);
+    callback mc-set-field(string, string);
+    callback mc-capture;
+    callback mc-key-search(string);
+    callback mc-pick-key(string);
+    callback mc-key(string, bool, bool, bool) -> bool;
+    callback tab-changed(int);
+    callback reset-file(string);
+    // The previous tab's focused element is gone with it: the window's shortcuts take the focus,
+    // so Ctrl+F and the others work before anything is clicked.
+    changed tab => { root.tab-changed(self.tab); shortcuts.focus(); Tips.hide(); }
+    // what the center shows: the Devices tab's view, or the drawing for the Presets tab
+    property <int> center-view: root.tab == 2 ? 0 : root.dev-view;
+
+    // device list
+    in property <[DeviceItem]> devices;
+    in property <string> current-device;
+    in property <bool> show-all;
+    callback select-device(string);
+    callback toggle-show-all;
+
+    // the selected device
+    in property <string> dev-name;
+    in property <string> dev-tech-name;
+    in property <int> dev-status-kind;
+    in property <string> dev-status;
+    in property <string> dev-status-why;
+    in property <[MarkerItem]> dev-markers;
+    in property <string> dev-connection;
+    in property <string> preset-label;
+    in property <bool> preset-temporary;
+    in property <[string]> views;
+    in property <int> view;
+    in property <float> draw-width;
+    in property <float> draw-height;
+    in property <[ShapeItem]> shapes;
+    in property <[SpotItem]> spots;
+    in property <[ChangedItem]> changed;
+    in property <bool> generic-drawing;
+    in property <bool> unsupported;
+    // press to find and the live strip (SPEC §5.1 Feedback and testing, §7.2)
+    in property <string> find-hint;
+    in property <bool> takes-keys;
+    in-out property <bool> drawing-focused;
+    in-out property <bool> pointer-over-drawing;
+    // Rust bumps it to give the drawing the focus (the Devices tab's default, SPEC §7.2).
+    in property <int> focus-request;
+    in property <bool> find-on;
+    in property <string> live-name;
+    in property <string> live-text;
+    in property <bool> live-would;
+    callback select-view(int);
+    callback pick(string);
+    callback hit(float, float);
+    callback hover(float, float);
+
+    // Buttons (0), Device settings (1) or Test (2) (SPEC §7.1)
+    in-out property <int> dev-view: 0;
+    in property <SettingsState> settings;
+    in property <bool> test-all;
+    in property <bool> test-frozen;
+    in property <[string]> test-raw;
+    in property <[string]> test-emitted;
+    callback test-set-all(bool);
+    callback test-freeze;
+    callback test-clear;
+    callback st-name(string);
+    callback st-identify;
+    callback st-stage(int, int);
+    callback st-add-stage;
+    callback st-delete-stage(int);
+    callback st-own-dpi;
+    callback st-start(string);
+    callback st-forget;
+    callback st-use-stage(int);
+    callback st-release;
+
+    // the button editor
+    in property <EditorState> editor;
+    callback ed-action(int);
+    callback ed-behaviour(int);
+    callback ed-option(string);
+    callback ed-scope(int);
+    callback ed-target(string);
+    callback ed-switch-mode(string);
+    callback ed-cycle-add(string);
+    callback ed-cycle-move(int, int);
+    callback ed-cycle-remove(int);
+    callback ed-interval(int, string);
+    callback ed-interval-mode(bool);
+    callback ed-trigger(int);
+    callback ed-global;
+    callback ed-reset;
+    callback ed-create-preset;
+    callback ed-capture;
+    in property <[PanelChip]> panels;
+    callback pick-panel(string);
+    callback ed-toggle-keylist;
+    callback ed-keylist-search(string);
+    callback ed-keylist-mod(int);
+    callback ed-pick-key(string);
+    callback ed-callout(int);
+    callback ed-macro-edit;
+    callback ed-macro-new;
+    // The window's Ctrl shortcuts (SPEC §7.2): Ctrl+Z, Ctrl+Shift+Z, Ctrl+W, Ctrl+F. Not while the
+    // drawing has the focus: there they come from the physical keys (the service's stream).
+    callback shortcut(string, bool) -> bool;
+    in property <int> find-request;
+    // The device drawing is on screen (a drawing that went away keeps its last focus state).
+    property <bool> drawing-shown: (root.tab == 0 || (root.tab == 2 && root.preset-page.shown)) && root.center-view == 0 && !(root.tab == 2 && root.preset-page.locked);
+
+    shortcuts := FocusScope {
+    focus-on-click: false;
+    init => { self.focus(); }
+    key-pressed(ev) => {
+        if (ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta && !(root.drawing-focused && root.drawing-shown)) { return root.shortcut(ev.text, ev.modifiers.shift) ? accept : reject; }
+        return reject;
+    }
+    VerticalLayout {
+        TitleBar {
+            tab: root.tab;
+            profile: root.profile;
+            paused: root.paused;
+            can-undo: root.can-undo;
+            can-redo: root.can-redo;
+            undo-label: root.undo-label;
+            redo-label: root.redo-label;
+            select-tab(i) => { root.tab-changed(i); root.tab = i; }
+            toggle-pause => { root.toggle-pause(); }
+            set-theme(i) => { root.set-theme(i); }
+            undo => { root.undo(); }
+            redo => { root.redo(); }
+            open-profiles(x, y) => { root.open-profiles-at(x, y); }
+            open-history(x, y) => { root.open-history-at(x, y); }
+        }
+        Banner {
+            info: root.banner;
+            act => { root.banner-act(); }
+            details => { root.banner-details(); }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            opacity: root.usable ? 1 : 0.45;
+            if root.tab == 3: ProfileList {
+                find: root.find-request;
+                width: 250px;
+                profiles: root.profiles;
+                az: root.profiles-az;
+                settings-broken: root.settings-broken;
+                picked: root.profiles-picked;
+                select(id, c, sh) => { root.pf-select(id, c, sh); }
+                bulk-delete => { root.pf-bulk-delete(); }
+                bulk-export => { root.share-export("picked-profiles"); }
+                import => { root.share-import(); }
+                select-all => { root.pf-select-all(); }
+                filter(t) => { root.pf-filter(t); }
+                new => { root.pf-new(); }
+                sort(az) => { root.pf-sort(az); }
+                moved(id, to) => { root.pf-moved(id, to); }
+            }
+            if root.tab == 3 && root.profile-page.shown: ProfilePageView {
+                horizontal-stretch: 1;
+                page: root.profile-page;
+                rename(t) => { root.pf-rename(t); }
+                activate => { root.pf-activate(); }
+                duplicate => { root.pf-duplicate(); }
+                export => { root.share-export("profile"); }
+                delete => { root.pf-delete(); }
+                set-entry(s, o) => { root.pf-set-entry(s, o); }
+                edit-preset(s) => { root.pf-edit-preset(s); }
+                reset-file(p) => { root.reset-file(p); }
+            }
+            if root.tab == 2: PresetList {
+                find: root.find-request;
+                width: 250px;
+                rows: root.preset-rows;
+                picked: root.presets-picked;
+                select(t, id, c, sh) => { root.pr-select(t, id, c, sh); }
+                bulk-delete => { root.pr-bulk-delete(); }
+                bulk-export => { root.share-export("picked-presets"); }
+                import => { root.share-import(); }
+                select-all => { root.pr-select-all(); }
+                new(t) => { root.pr-new(t); }
+                filter(q) => { root.pr-filter(q); }
+            }
+            if root.tab == 0: DeviceList {
+                width: 224px;
+                devices: root.devices;
+                current: root.current-device;
+                show-all: root.show-all;
+                select(k) => { root.select-device(k); }
+                toggle-show-all => { root.toggle-show-all(); }
+            }
+            if root.tab == 2 && !root.preset-page.shown: Rectangle {
+                horizontal-stretch: 1;
+                Text { text: "Pick a preset."; color: Theme.faint; }
+            }
+            if root.tab == 1: MacroList {
+                width: 250px;
+                rows: root.macro-rows;
+                picked: root.macro-picked;
+                select(id, c, sh) => { root.mc-select(id, c, sh); }
+                new => { root.mc-new(); }
+                bulk-delete => { root.mc-bulk-delete(); }
+                bulk-export => { root.share-export("picked-macros"); }
+                import => { root.share-import(); }
+                select-all => { root.mc-select-all(); }
+            }
+            if root.tab == 1 && root.macro-page.shown: MacroPageView {
+                horizontal-stretch: 1;
+                page: root.macro-page;
+                rename(t) => { root.mc-rename(t); }
+                undo => { root.mc-undo(); }
+                redo => { root.mc-redo(); }
+                discard => { root.mc-discard(); }
+                save => { root.mc-save(); }
+                cancel-return => { root.mc-cancel-return(); }
+                duplicate => { root.mc-duplicate(); }
+                export => { root.share-export("macro"); }
+                delete => { root.mc-delete(); }
+                goto-user(i) => { root.mc-goto-user(i); }
+                toggle-unsafe => { root.mc-toggle-unsafe(); }
+                record => { root.mc-record(); }
+                toggle-option(i) => { root.mc-toggle-option(i); }
+                delay-mode(i) => { root.mc-delay-mode(i); }
+                set-delay(k, a, b) => { root.mc-set-delay(k, a, b); }
+                toggle-range(k) => { root.mc-toggle-range(k); }
+                step-click(i, c, sh) => { root.mc-step-click(i, c, sh); }
+                box-select(a, b, c) => { root.mc-box-select(a, b, c); }
+                step-duplicate(i) => { root.mc-step-duplicate(i); }
+                step-delete(i) => { root.mc-step-delete(i); }
+                multi(op) => { root.mc-multi(op); }
+                paste => { root.mc-paste(); }
+                add(i) => { root.mc-add(i); }
+                preview => { root.mc-preview(); }
+                drag(i, d) => { root.mc-drag(i, d); }
+                set-type(t) => { root.mc-set-type(t); }
+                set-field(f, v) => { root.mc-set-field(f, v); }
+                capture => { root.mc-capture(); }
+                key-search(q) => { root.mc-key-search(q); }
+                pick-key(c) => { root.mc-pick-key(c); }
+                read-cursor => { root.mc-read-cursor(); }
+                key(t, c, sh, al) => { return root.mc-key(t, c, sh, al); }
+                reset-file(p) => { root.reset-file(p); }
+            }
+            if root.tab == 1 && !root.macro-page.shown: Rectangle {
+                horizontal-stretch: 1;
+                Text { text: "Pick a macro, or press + New."; color: Theme.faint; }
+            }
+            if root.tab == 4: PrefsView {
+                horizontal-stretch: 1;
+                state: root.prefs;
+                toggle(k) => { root.st-toggle(k); }
+                set-theme(i) => { root.set-theme(i); }
+                quick-mode(i) => { root.st-quick-mode(i); }
+                quick-capture => { root.st-quick-capture(); }
+                quick-pick(o) => { root.st-quick-pick(o); }
+                quick-clear => { root.st-quick-clear(); }
+                quick-suggest => { root.st-quick-suggest(); }
+                check-now => { root.st-check-now(); }
+                reset-file(p) => { root.reset-file(p); }
+                export-all => { root.share-export("all"); }
+                import-file => { root.share-import(); }
+                restore(f) => { root.share-restore(f); }
+                import-backup(f) => { root.share-import-backup(f); }
+            }
+            if root.tab == 0 || (root.tab == 2 && root.preset-page.shown): VerticalLayout {
+                horizontal-stretch: 1;
+                if root.tab == 2: PresetHeader {
+                    page: root.preset-page;
+                    rename(t) => { root.pr-rename(t); }
+                    duplicate => { root.pr-duplicate(); }
+                    convert => { root.pr-convert(); }
+                    export => { root.share-export("preset"); }
+                    delete => { root.pr-delete(); }
+                    reset-file(p) => { root.reset-file(p); }
+                }
+                // header: name, status and markers, the Preset menu
+                if root.tab == 0: HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-bottom: 8px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            CutText { text: root.dev-name; font-size: 17px; font-weight: 600; color: Theme.text; accessible-role: AccessibleRole.text; accessible-label: "Device name"; accessible-value: self.text; }
+                            if root.dev-tech-name != "": CutText { text: root.dev-tech-name; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            StatusPill { kind: root.dev-status-kind; text: root.dev-status; tip: root.dev-status-why; }
+                            for m in root.dev-markers: Marker { tone: m.tone; text: m.text; tooltip: m.tooltip; }
+                            CutText { text: root.dev-connection; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        }
+                    }
+                    if !root.unsupported: Rectangle {
+                        height: 32px;
+                        width: pl.preferred-width;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.line2;
+                        background: Theme.panel2;
+                        pl := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            Text { text: "Preset"; color: Theme.muted; vertical-alignment: center; }
+                            pll := Text { text: root.preset-label; font-weight: 700; color: Theme.text; vertical-alignment: center; overflow: elide; max-width: 260px; }
+                            if root.preset-temporary: Marker { y: 7px; tone: 1; text: "temporary"; }
+                            Text { text: "▾"; color: Theme.faint; vertical-alignment: center; }
+                        }
+                        accessible-role: button;
+                        accessible-label: "Preset";
+                        accessible-value: root.preset-label;
+                        accessible-action-default => { root.open-presets-at(self.absolute-position.x + self.width, self.absolute-position.y + self.height + 4px); }
+                        TipArea { tip: pll.preferred-width > pll.width + 0.5px ? root.preset-label : ""; mouse-cursor: pointer; clicked => { root.open-presets-at(parent.absolute-position.x + parent.width, parent.absolute-position.y + parent.height + 4px); } }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-bottom: 8px;
+                    spacing: 10px;
+                    if root.tab == 0: Seg { items: ["Buttons", "Device settings", "Test"]; current: root.dev-view; select(i) => { root.dev-view = i; } }
+                    if root.views.length > 1 && root.center-view == 0: Seg { items: root.views; current: root.view; select(i) => { root.select-view(i); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    // Press to find works on the drawing only, not in Device settings or Test.
+                    if root.tab == 0 && root.dev-view == 0: Rectangle {
+                        height: 30px;
+                        width: fl.preferred-width;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.line2;
+                        background: Theme.panel;
+                        fl := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            PulseDot { y: (parent.height - 8px) / 2; dot-color: root.find-on ? Theme.ok : Theme.faint; }
+                            Text { text: root.find-hint; font-size: 12px; color: Theme.muted; vertical-alignment: center; accessible-role: AccessibleRole.text; accessible-label: "Press to find"; accessible-value: self.text; }
+                        }
+                    }
+                }
+                if root.center-view == 1: HorizontalLayout {
+                    vertical-stretch: 1;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-bottom: 12px;
+                    Rectangle { horizontal-stretch: 1; DeviceSettingsView {
+                        width: min(parent.width, 640px);
+                        height: parent.height;
+                        x: (parent.width - self.width) / 2;
+                        state: root.settings;
+                        set-name(n) => { root.st-name(n); }
+                        identify => { root.st-identify(); }
+                        set-stage(i, v) => { root.st-stage(i, v); }
+                        add-stage => { root.st-add-stage(); }
+                        delete-stage(i) => { root.st-delete-stage(i); }
+                        own-dpi => { root.st-own-dpi(); }
+                        set-start(o) => { root.st-start(o); }
+                        pick-global(k) => { root.dev-view = 0; root.pick(k); }
+                        forget => { root.st-forget(); }
+                        export => { root.share-export("slot"); }
+                        use-stage(n) => { root.st-use-stage(n); }
+                        release => { root.st-release(); }
+                        reset-file(p) => { root.reset-file(p); }
+                    } }
+                }
+                if root.center-view == 2: HorizontalLayout {
+                    vertical-stretch: 1;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-bottom: 12px;
+                    TestView {
+                        device: root.dev-name;
+                        all: root.test-all;
+                        frozen: root.test-frozen;
+                        raw: root.test-raw;
+                        emitted: root.test-emitted;
+                        set-all(b) => { root.test-set-all(b); }
+                        freeze => { root.test-freeze(); }
+                        clear => { root.test-clear(); }
+                    }
+                }
+                if root.center-view == 0 && !(root.tab == 2 && root.preset-page.locked): HorizontalLayout {
+                    vertical-stretch: 1;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 10px;
+                    if root.unsupported: Rectangle {
+                        horizontal-stretch: 1;
+                        Text {
+                            width: 460px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            color: Theme.muted;
+                            text: "Not supported yet. This controller doesn't send standard gamepad buttons, so a virtual Xbox pad would drop its axes and buttons. It stays as it is.";
+                        }
+                    }
+                    if !root.unsupported && root.panels.length > 0: PanelChooser {
+                        panels: root.panels;
+                        pick(v) => { root.pick-panel(v); }
+                    }
+                    DrawingView {
+                        visible: !root.unsupported;
+                        takes-keys: root.takes-keys;
+                        focus-request: root.focus-request;
+                        changed focused => { root.drawing-focused = self.focused; }
+                        changed pointer-over => { root.pointer-over-drawing = self.pointer-over; }
+                        horizontal-stretch: 1;
+                        vw: root.draw-width;
+                        vh: root.draw-height;
+                        shapes: root.shapes;
+                        spots: root.spots;
+                        pick(k) => { root.pick(k); }
+                        hit(x, y) => { root.hit(x, y); }
+                        hover(x, y) => { root.hover(x, y); }
+                    }
+                    if !root.unsupported: ChangedList {
+                        items: root.changed;
+                        generic: root.generic-drawing;
+                        pick(k) => { root.pick(k); }
+                    }
+                }
+                if root.tab == 2 && root.preset-page.locked: Rectangle { vertical-stretch: 1; }
+                // the live strip
+                if root.tab == 0: HorizontalLayout { padding-left: 18px; padding-right: 18px; padding-top: 8px; Rectangle {
+                    height: 36px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: Theme.panel;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        spacing: 10px;
+                        Text { text: "LIVE"; font-size: 10.5px; font-weight: 600; color: Theme.faint; vertical-alignment: center; }
+                        if root.live-name == "": Text { text: "Press a button on the device: what it does shows here."; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                        if root.live-name != "": Text { text: root.live-name; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        if root.live-name != "": Text { text: "→"; color: Theme.faint; vertical-alignment: center; }
+                        if root.live-name != "": Text {
+                            text: root.live-would ? "would " + root.live-text : root.live-text;
+                            font-weight: 600;
+                            color: root.live-would ? Theme.accent : Theme.mapped;
+                            vertical-alignment: center;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Live feedback";
+                            accessible-value: root.live-name + " → " + self.text;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                } }
+                Rectangle { height: 12px; }
+            }
+            if (root.tab == 0 && root.dev-view == 0) || (root.tab == 2 && root.preset-page.shown && !root.preset-page.locked): Editor {
+                width: 340px;
+                state: root.editor;
+                set-action(i) => { root.ed-action(i); }
+                set-behaviour(i) => { root.ed-behaviour(i); }
+                set-option(o) => { root.ed-option(o); }
+                set-scope(i) => { root.ed-scope(i); }
+                set-target(o) => { root.ed-target(o); }
+                set-switch-mode(o) => { root.ed-switch-mode(o); }
+                go-settings => { root.tab = 4; }
+                cycle-add(o) => { root.ed-cycle-add(o); }
+                cycle-move(i, d) => { root.ed-cycle-move(i, d); }
+                cycle-remove(i) => { root.ed-cycle-remove(i); }
+                set-interval(k, t) => { root.ed-interval(k, t); }
+                set-interval-mode(f) => { root.ed-interval-mode(f); }
+                set-trigger(v) => { root.ed-trigger(v); }
+                toggle-global => { root.ed-global(); }
+                reset => { root.ed-reset(); }
+                create-preset => { root.ed-create-preset(); }
+                capture => { root.ed-capture(); }
+                toggle-keylist => { root.ed-toggle-keylist(); }
+                keylist-search(q) => { root.ed-keylist-search(q); }
+                keylist-mod(i) => { root.ed-keylist-mod(i); }
+                pick-key(c) => { root.ed-pick-key(c); }
+                callout-act(i) => { root.ed-callout(i); }
+                macro-edit => { root.ed-macro-edit(); }
+                macro-new => { root.ed-macro-new(); }
+            }
+        }
+        StatusBar {
+            usable: root.usable;
+            connecting: root.connecting;
+            paused: root.paused;
+            profile: root.profile;
+            quick-record: root.quick-record;
+        }
+    }
+    }
+    Toast {
+        x: (parent.width - self.width) / 2;
+        // Above the live strip when it shows: testing a change is the next thing to do.
+        y: parent.height - (root.tab == 0 ? 86px : 44px) - self.height;
+        text: root.toast;
+        action: root.toast-action;
+        act => { root.toast-act(); }
+        show-item => { root.toast-show(); }
+    }
+    Menu {
+        width: parent.width;
+        height: parent.height;
+        info: root.menu;
+        pick(t) => { root.menu-pick(t); }
+        close => { root.menu-close(); }
+        filter(t) => { root.menu-filter(t); }
+    }
+    ExportDialog {
+        width: parent.width;
+        height: parent.height;
+        state: root.export-state;
+        check(k) => { root.ex-check(k); }
+        section(k, on) => { root.ex-section(k, on); }
+        all(on) => { root.ex-all(on); }
+        folder(t) => { root.ex-folder(t); }
+        file(t) => { root.ex-file(t); }
+        browse => { root.ex-browse(); }
+        cancel => { root.ex-cancel(); }
+        export => { root.ex-export(); }
+    }
+    ImportDialog {
+        width: parent.width;
+        height: parent.height;
+        state: root.import-state;
+        check(k) => { root.im-check(k); }
+        choose(k, i) => { root.im-choose(k, i); }
+        all(on) => { root.im-all(on); }
+        bulk(i) => { root.im-bulk(i); }
+        only-conflicts => { root.im-only-conflicts(); }
+        layout(c) => { root.im-layout(c); }
+        backup => { root.im-backup(); }
+        other-file => { root.im-other-file(); }
+        abort => { root.im-abort(); }
+        import => { root.im-import(); }
+    }
+    Dialog {
+        width: parent.width;
+        height: parent.height;
+        info: root.dialog;
+        cancel => { root.dialog-cancel(); }
+        confirm => { root.dialog-confirm(); }
+        choose(i) => { root.dialog-choose(i); }
+        field-edited(t) => { root.dialog-field(t); }
+    }
+    TipLayer {
+        width: parent.width;
+        height: parent.height;
     }
 }

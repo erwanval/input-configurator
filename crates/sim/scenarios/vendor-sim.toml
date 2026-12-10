@@ -22,9 +22,9 @@ create = "pad"
 wait-ms = 1500
 
 # Only hid-generic binds (the bus is virtual, so no vendor driver claims the ids), and the
-# vendor descriptors make no evdev node.
+# vendor descriptors make no evdev node. Sorted: the kernel numbers hidraw nodes in no fixed order.
 [[steps]]
-exec = ["sh", "-c", "for h in /sys/class/hidraw/*; do u=$h/device/uevent; grep -q '^HID_PHYS=ic-sim/' $u && echo \"$(grep ^HID_PHYS= $u) $(basename $(readlink $h/device/driver))\"; done; ls -d /sys/devices/virtual/misc/uhid/*/input 2>/dev/null; echo end"]
+exec = ["sh", "-c", "for h in /sys/class/hidraw/*; do u=$h/device/uevent; grep -q '^HID_PHYS=ic-sim/' $u && echo \"$(grep ^HID_PHYS= $u) $(basename $(readlink $h/device/driver))\"; done | sort; ls -d /sys/devices/virtual/misc/uhid/*/input 2>/dev/null; echo end"]
 expect = ["HID_PHYS=ic-sim/1-3/input1 hid-generic", "HID_PHYS=ic-sim/1-5/input0 hid-generic", "HID_PHYS=ic-sim/1-5/input1 hid-generic", "end"]
 expect-absent = ["/input\n", "razer", "hidpp"]
 

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The Slint GUI (ADR 0011). A stub until ROADMAP M4."
+description = "The Slint GUI (ADR 0011)"
 
 [lib]
 name = "ic_gui"
@@ -19,15 +19,33 @@ path = "src/main.rs"
 mcp = ["slint/mcp"]
 
 [dependencies]
+ic-codes = { path = "../codes" }
+ic-definitions = { path = "../definitions", features = ["drawings"] }
+ic-install = { path = "../install" }
+ic-ipc = { path = "../ipc" }
+ic-model = { path = "../model" }
+# The system file pickers through the XDG desktop portal (SPEC §5.1 Export and import); the same
+# zbus as the service.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Key labels in the user's layout; loads libxkbcommon at run time, as winit already does.
+xkbcommon-dl = "0.4"
 # Software renderer, as chosen in spike T0 (ADR 0011).
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "accessibility"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "accessibility", "unstable-winit-030"] }
+# The tray's *Open* raises the window with the click's activation token (`src/activate.rs`):
+# xdg-activation-v1 on winit's own Wayland connection. The same crates and versions winit uses.
+raw-window-handle = "0.6"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # Slint doesn't expose it: loads libfontconfig.so.1 at run time, so the build needs no fontconfig-devel
 # and the binary's NEEDED list stays as ADR 0020 checks it.
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
 
 [dev-dependencies]
-# Must match the slint version exactly (ADR 0012, layer 3).
-i-slint-backend-testing = "=1.19.1"
+# Must match the slint version exactly (ADR 0012, layer 3). The software renderer makes
+# `Window::take_snapshot` work headless, for the reference-image checks.
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+png = "0.18"
 
 [build-dependencies]
 slint-build = "=1.19.1"

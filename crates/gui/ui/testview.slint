@@ -1,0 +1,70 @@
+// The Devices tab's Test view (SPEC §5.1 Feedback and testing): what the device sends and what
+// the app sends, side by side, scrolling like a log. Shown only while the window is open, never
+// written to a log (ADR 0019).
+import { Theme } from "theme.slint";
+import { Button, Seg } from "widgets.slint";
+
+component Column inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <[string]> lines;
+    background: Theme.panel;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 8px;
+            padding-left: 12px;
+            spacing: 8px;
+            Text { text: root.title; font-weight: 600; color: Theme.text; }
+            Text { text: root.note; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        // Follows the newest line at the bottom, like a terminal, until scrolled up; scrolling
+        // back to the bottom follows again. A wheel that scrolls the log adds its own lines below
+        // without moving what is being read.
+        fl := Flickable {
+            vertical-stretch: 1;
+            property <bool> follow: true;
+            property <length> content-h: lv.preferred-height;
+            changed content-h => { if (self.follow) { self.content-y = min(0px, self.height - self.content-h); } }
+            changed height => { if (self.follow) { self.content-y = min(0px, self.height - self.content-h); } }
+            flicked => { self.follow = self.content-y <= self.height - self.content-h + 4px; }
+            accessible-role: list;
+            accessible-label: root.title;
+            lv := VerticalLayout {
+                padding: 6px;
+                padding-left: 12px;
+                alignment: start;
+                for l in root.lines: Text { text: l; font-family: "monospace"; font-size: 11.5px; color: Theme.muted; }
+            }
+        }
+    }
+}
+
+export component TestView inherits VerticalLayout {
+    in property <string> device;
+    in property <bool> all;
+    in property <bool> frozen;
+    in property <[string]> raw;
+    in property <[string]> emitted;
+    callback set-all(bool);
+    callback freeze;
+    callback clear;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Seg { small: true; items: [root.device, "All devices"]; current: root.all ? 1 : 0; select(i) => { root.set-all(i == 1); } }
+        Button { text: root.frozen ? "▶ Resume" : "❚❚ Pause"; clicked => { root.freeze(); } }
+        Button { text: "Clear"; clicked => { root.clear(); } }
+        Text { text: "Shown only while this window is open, never written to a log (it contains keystrokes)."; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 10px;
+        Column { title: "Raw events"; note: "what the device sends"; lines: root.raw; }
+        Column { title: "Emitted events"; note: "what the app sends, by virtual device"; lines: root.emitted; }
+    }
+}

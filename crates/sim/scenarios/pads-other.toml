@@ -1,0 +1,71 @@
+# M4 (SPEC §5.2 Controllers): a pad that isn't Xbox-type becomes Controller 1 for a keyboard's
+# Controller action; the service says it will be seen as an Xbox pad (a desktop notification,
+# logged). A controller without standard gamepad roles (a wheel) stays as it is and is reported
+# "not supported yet".
+version = 1
+
+[devices]
+g910 = { description = "../devices/logitech-g910.toml", port = "1-3" }
+pad = { description = "../devices/generic-pad.toml", port = "1-7" }
+wheel = { description = "../devices/generic-wheel.toml", port = "1-8" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-c1"]
+[[steps]]
+create = "g910"
+[[steps]]
+create = "pad"
+[[steps]]
+create = "wheel"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["sh", "-c", "timeout 10 dbus-monitor --session \"interface='org.freedesktop.Notifications',member='Notify'\" > ../pad-notes.log 2>&1 &"]
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+# The generic pad is Controller 1: virtualised, pure pass-through.
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = [
+  "Generic Test Pad (usb-1209-0002, slot 1): Remapped, player 1",
+  "Generic Test Wheel (usb-1209-0003, slot 1): Native, not supported yet",
+]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["usb-1209-0002/1: seen as an Xbox pad while remapped"]
+within-ms = 2000
+[[steps]]
+exec = ["cat", "../pad-notes.log"]
+expect = ["string \"Generic Test Pad is seen as an Xbox pad\"", "no gyro, touchpad or PlayStation features"]
+within-ms = 2000
+# Its buttons still reach its virtual pad, and the keyboard's A combines with them.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../other.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad/#0/BTN_EAST"
+[[steps]]
+tap = "g910/if0/KEY_A"
+[[steps]]
+exec = ["cat", "../other.log"]
+expect = ["pad/1 BTN_EAST 1", "pad/1 BTN_EAST 0", "pad/1 BTN_SOUTH 1", "pad/1 BTN_SOUTH 0"]
+within-ms = 3000
+# The wheel is never grabbed: another reader still gets its buttons.
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch ic-sim/1-8/input0 --for-ms 1200 > ../wheel.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "wheel/#0/BTN_TRIGGER"
+[[steps]]
+exec = ["cat", "../wheel.log"]
+expect = ["BTN_TRIGGER 1", "BTN_TRIGGER 0"]
+within-ms = 2500
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

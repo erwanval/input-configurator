@@ -27,6 +27,7 @@ An ADR records **why** a technical choice was made and which options were reject
 | [0019](0019-t8-logging-and-diagnostics.md) | T8: service logs to the journal, GUI to a file; input events can't be logged; diagnostics as a redacted text report | Accepted |
 | [0020](0020-t9-ci-and-releases.md) | T9: CI checks on GitHub Actions; releases built, checked and signed on the author's machine, published in a public releases-only repository | Accepted |
 | [0021](0021-helper-protocol.md) | Service ↔ root helper: short text commands in length-prefixed frames over a socket-activated Unix socket, open files passed alongside; hides belong to a connection | Accepted |
+| [0022](0022-configuration-changes-as-item-batches.md) | The GUI changes the configuration in batches of whole item files, checked against the versions it read; the service writes them and keeps them as undo steps; the rules live in the `model` crate | Accepted |
 
 Roadmap item T (T1–T10) will add one ADR per technical decision, numbered in sequence like the others; each one's title names its T item, and "ADR Tn" in `ROADMAP.md` means that ADR.
 

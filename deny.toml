@@ -35,6 +35,10 @@ exceptions = [
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-core" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-core-macros" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-renderer-software" },
+    # The tray icon (ADR 0003): a public-domain dedication, as permissive as MIT.
+    { allow = ["Unlicense"], crate = "ksni" },
+    # Mozilla's CA certificates, which the update check trusts (SPEC §6.3): a permissive data licence.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
 ]
 
 [bans]

@@ -53,6 +53,10 @@ pub const REL_HWHEEL_HI_RES: u16 = 0x0c;
 /// one's release (`SPEC.md` §5.2 Behaviours).
 const TAP_GAP: Duration = Duration::from_millis(20);
 
+/// Key capture's hard limit: its grabs never outlive it (`SPEC.md` §5.2 Keys and keyboard
+/// layout).
+pub const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
+
 /// Why remapping is paused, for `status` and the notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseReason {
@@ -363,6 +367,15 @@ pub enum Input {
     /// The screen layout changed, or is unknown (`None`: not KDE, or the KWin bridge is
     /// missing). The absolute pointer is made again for a new bounding box (ADR 0017).
     Layout(Option<Bounds>),
+    /// A key field starts listening (`SPEC.md` §5.2 Keys and keyboard layout): these nodes are
+    /// grabbed (each once none of its keys is held), paused or not, and their keys go to
+    /// capture only, for [`CAPTURE_LIMIT`] at most. Starting again restarts it.
+    StartCapture(BTreeSet<NodeId>),
+    /// The field stops listening. `at_once` (the GUI went away): the capture grabs end now,
+    /// keys held or not; otherwise each ends once its keys are released, within the limit.
+    StopCapture {
+        at_once: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -486,6 +499,21 @@ pub enum Output {
         id: u64,
         steps: Vec<ic_model::macros::Step>,
     },
+    /// Grab the node for key capture once none of its keys is held. It needs no virtual
+    /// device (nothing it sends reaches one) and doesn't change the device's status. A node
+    /// already grabbed, or waiting to be ungrabbed, stays grabbed, now for capture.
+    CaptureGrab(NodeId),
+    /// A key event that went to key capture: for the GUI only (the session makes it a stream
+    /// event, never logged).
+    Captured {
+        node: NodeId,
+        code: u16,
+        value: i32,
+    },
+    /// Key capture ended by itself: its limit (`timed_out`), a full release or a suspend.
+    CaptureEnded {
+        timed_out: bool,
+    },
 }
 
 /// One event of the keystroke streams (ADR 0014).
@@ -523,6 +551,9 @@ struct Node {
     failed: bool,
     /// Keys physically down, as the engine saw them.
     pressed: BTreeSet<u16>,
+    /// Grabbed for key capture only (its plan doesn't grab it): no virtual device, and none of
+    /// its events goes anywhere but to capture.
+    bare: bool,
     /// Pad inputs from axes held now (d-pad directions, triggers past their press point), and
     /// the last hat value per hat axis.
     axis_held: BTreeSet<InputKey>,
@@ -543,6 +574,7 @@ impl Node {
             ungrabbing: false,
             failed: false,
             pressed: BTreeSet::new(),
+            bare: false,
             axis_held: BTreeSet::new(),
             hats: BTreeMap::new(),
             dropping: false,
@@ -569,6 +601,20 @@ enum Handler {
     Nothing,
     /// A DPI hold: its release ends it.
     DpiHold(u32),
+    /// Key capture: its release goes to capture too, even after it ends (`SPEC.md` §5.2 Keys
+    /// and keyboard layout).
+    Capture,
+}
+
+/// Key capture under way (`SPEC.md` §5.2 Keys and keyboard layout).
+#[derive(Debug)]
+struct Capture {
+    /// A key field listens. Once it stops, capture lasts until its grabs are released.
+    listening: bool,
+    /// The keyboard nodes it grabs: those without pointer axes (the session picks them).
+    nodes: BTreeSet<NodeId>,
+    /// Its grabs end at once then.
+    until: Duration,
 }
 
 #[derive(Debug)]
@@ -588,6 +634,7 @@ pub struct Engine {
     rng: Rng,
     macros: BTreeMap<String, Arc<Macro>>,
     layout: Option<Bounds>,
+    capture: Option<Capture>,
 }
 
 impl Engine {
@@ -608,6 +655,7 @@ impl Engine {
             rng: Rng::new(seed),
             macros: BTreeMap::new(),
             layout: None,
+            capture: None,
         }
     }
 
@@ -625,6 +673,23 @@ impl Engine {
         self.nodes.values().filter(|n| n.grabbed).count()
     }
 
+    /// A key field listens (`SPEC.md` §5.2 Keys and keyboard layout).
+    pub fn listening(&self) -> bool {
+        self.capture.as_ref().is_some_and(|c| c.listening)
+    }
+
+    /// The node's grabbed keys go to capture now: a field listens and captures it, or it is
+    /// grabbed for capture alone.
+    pub fn captures(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|n| n.bare) || self.listens_to(node)
+    }
+
+    fn listens_to(&self, node: NodeId) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|c| c.listening && c.nodes.contains(&node))
+    }
+
     /// When to call again with [`Input::Tick`], if anything is scheduled.
     pub fn next_deadline(&self) -> Option<Duration> {
         let acts = self.acts.values().filter_map(Act::deadline);
@@ -634,12 +699,17 @@ impl Engine {
             .flat_map(|n| n.taps.values())
             .filter(|q| q.pending > 0)
             .map(|q| q.free_at);
-        acts.chain(taps).min()
+        let capture = self.capture.as_ref().map(|c| c.until);
+        acts.chain(taps).chain(capture).min()
     }
 
     pub fn handle(&mut self, input: Input, now: Duration) -> Vec<Output> {
         let mut out = Vec::new();
         self.advance(now, &mut out);
+        // Key capture's grabs never outlive its limit (`SPEC.md` §5.2 Keys and keyboard layout).
+        if self.capture.as_ref().is_some_and(|c| now >= c.until) {
+            self.end_capture(Some(true), &mut out);
+        }
         // An event inside a report: the report ends with the device's own SYN_REPORT.
         let mid_report =
             matches!(input, Input::Event { ty, code, .. } if ty != EV_SYN || code != SYN_REPORT);
@@ -670,6 +740,7 @@ impl Engine {
             Input::Tick | Input::Observed { .. } => {}
             Input::DeviceGone(device) => self.device_gone(device, &mut out),
             Input::Suspend => {
+                self.end_capture(Some(false), &mut out);
                 self.cancel(|_| true, &mut out);
                 self.handlers.clear();
                 self.toggles.clear();
@@ -740,6 +811,21 @@ impl Engine {
                     self.apply_grabs(&mut out);
                 }
             }
+            Input::StartCapture(nodes) => {
+                self.capture = Some(Capture {
+                    listening: true,
+                    nodes,
+                    until: now + CAPTURE_LIMIT,
+                });
+                self.apply_grabs(&mut out);
+            }
+            Input::StopCapture { at_once: true } => self.end_capture(None, &mut out),
+            Input::StopCapture { at_once: false } => {
+                if let Some(c) = &mut self.capture {
+                    c.listening = false;
+                    self.apply_grabs(&mut out);
+                }
+            }
             Input::DropPad(pad) => {
                 self.cancel(|a| a.device == pad, &mut out);
                 self.outputs.release_all(Some(pad), &mut out);
@@ -753,7 +839,43 @@ impl Engine {
         if !mid_report {
             self.outputs.flush(&mut out);
         }
+        // Capture is over once no field listens and its last grab is released.
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|c| !c.listening && !self.nodes.values().any(|n| n.bare))
+        {
+            self.capture = None;
+        }
         out
+    }
+
+    /// Ends key capture at once: its own grabs are released now, keys held or not (`SPEC.md`
+    /// §5.2 Keys and keyboard layout); the desktop ignores the releases of keys it never saw
+    /// pressed. `ended`: it ended by itself (whether by its limit), for the GUI, if a field
+    /// still listened.
+    fn end_capture(&mut self, ended: Option<bool>, out: &mut Vec<Output>) {
+        let Some(c) = self.capture.take() else {
+            return;
+        };
+        let mut released = BTreeSet::new();
+        for (&id, n) in &mut self.nodes {
+            if std::mem::take(&mut n.bare) {
+                n.grabbed = false;
+                n.ungrabbing = false;
+                n.forget_input();
+                released.insert(id);
+                out.push(Output::Ungrab(id));
+            }
+        }
+        self.handlers.retain(|(n, _), _| !released.contains(n));
+        if c.listening
+            && let Some(timed_out) = ended
+        {
+            out.push(Output::CaptureEnded { timed_out });
+        }
+        // A plan that wants one of them grabs it again, the usual way.
+        self.apply_grabs(out);
     }
 
     // --- Timers ----------------------------------------------------------------------------
@@ -867,6 +989,8 @@ impl Engine {
                 0 => self.release(node_id, code, now, out),
                 _ => {} // kernel repeat is never a press (`SPEC.md` §5.2)
             },
+            // Key capture: nothing of the node reaches the desktop or a mapping.
+            _ if self.captures(node_id) => {}
             EV_REL => self.rel(node_id, code, value, now, out),
             EV_ABS => self.abs(node_id, code, value, now, out),
             _ => {} // EV_MSC and the rest: not in the virtual devices' set
@@ -879,6 +1003,21 @@ impl Engine {
         };
         if !n.pressed.insert(code) {
             return; // already down (after a resync)
+        }
+        // Key capture: no mapping fires and nothing reaches the desktop (`SPEC.md` §5.2 Keys
+        // and keyboard layout). A node grabbed for capture alone swallows presses after the
+        // field stops listening, until its keys are up and its grab ends.
+        if self.captures(node_id) {
+            self.handlers
+                .insert((node_id, InputKey::key(code)), Handler::Capture);
+            if self.listens_to(node_id) {
+                out.push(Output::Captured {
+                    node: node_id,
+                    code,
+                    value: 1,
+                });
+            }
+            return;
         }
         self.press_input(node_id, InputKey::key(code), now, out);
     }
@@ -1027,6 +1166,12 @@ impl Engine {
                 code,
                 stage,
                 on: false,
+            }),
+            // Once capture stops listening, the release is swallowed.
+            Some(Handler::Capture) if self.listens_to(node_id) => out.push(Output::Captured {
+                node: node_id,
+                code,
+                value: 0,
             }),
             _ => {}
         }
@@ -1256,34 +1401,64 @@ impl Engine {
         self.apply_grabs(out);
     }
 
-    /// Grabs what the plans want and releases what they no longer want, unless paused. Each
+    /// Grabs what the plans want and releases what they no longer want, unless paused, and
+    /// what key capture wants, paused or not (`SPEC.md` §5.2 Keys and keyboard layout). Each
     /// virtual device comes before its first grab.
     fn apply_grabs(&mut self, out: &mut Vec<Output>) {
-        if self.paused.is_some() || self.inactive {
-            return;
+        let active = self.paused.is_none() && !self.inactive;
+        if active {
+            self.make_pointers(out);
         }
-        self.make_pointers(out);
+        let capture = match &self.capture {
+            Some(c) if c.listening && !self.inactive => c.nodes.clone(),
+            _ => BTreeSet::new(),
+        };
         for (&id, n) in &mut self.nodes {
             // A vendor node acts without a grab: its outputs need the virtual device.
-            if n.plan.vendor && !n.plan.bindings.is_empty() && self.virtuals.insert(n.device) {
+            if active
+                && n.plan.vendor
+                && !n.plan.bindings.is_empty()
+                && self.virtuals.insert(n.device)
+            {
                 out.push(Output::CreateVirtual(n.device));
             }
-            if n.plan.grab && n.ungrabbing {
+            // While paused or inactive, no node is grabbed for its plan (the full release
+            // ungrabbed them all): a grab then is capture's.
+            let plan = active && n.plan.grab;
+            let capture = capture.contains(&id) && !n.plan.vendor;
+            if plan && n.bare {
+                // Capture's grab has no virtual device: once no field listens, it ends when
+                // the keys are up, and the plan's grab follows the usual way (`ungrabbed`).
+                if capture && n.ungrabbing {
+                    n.ungrabbing = false;
+                    out.push(Output::CaptureGrab(id)); // cancels the waiting ungrab
+                } else if !capture && !n.ungrabbing {
+                    n.ungrabbing = true;
+                    out.push(Output::UngrabWhenUp(id));
+                }
+            } else if plan && n.ungrabbing {
                 n.ungrabbing = false;
                 out.push(Output::Grab(id)); // cancels the waiting ungrab
-            } else if n.plan.grab && !n.grabbed && !n.failed {
+            } else if plan && !n.grabbed && !n.failed {
                 let v = n.plan.pad.as_ref().map_or(n.device, |p| p.target);
                 if self.virtuals.insert(v) {
                     out.push(Output::CreateVirtual(v));
                 }
                 n.grabbed = true;
                 out.push(Output::Grab(id));
-            } else if !n.plan.grab && n.grabbed && !n.ungrabbing {
+            } else if !plan && capture && (!n.bare || n.ungrabbing) {
+                // Grabbed for capture alone: a new grab, or one the plan let go of, kept.
+                n.bare = true;
+                n.grabbed = true;
+                n.ungrabbing = false;
+                out.push(Output::CaptureGrab(id));
+            } else if !plan && !capture && n.grabbed && !n.ungrabbing {
                 // Until its keys are up, the node follows its new plan: passed through.
                 n.ungrabbing = true;
                 out.push(Output::UngrabWhenUp(id));
             }
-            if n.plan.grab
+            if plan
+                && !n.bare
                 && needs_companion(&n.plan, &self.macros)
                 && self.companions.insert(n.device)
             {
@@ -1328,9 +1503,14 @@ impl Engine {
         }
         n.ungrabbing = false;
         n.grabbed = false;
+        let bare = std::mem::take(&mut n.bare);
         n.forget_input();
         self.cancel(|a| a.origin.0 == node_id, out);
         self.handlers.retain(|(n, _), _| *n != node_id);
+        if bare {
+            // Its plan may want it grabbed now that capture is done with it.
+            self.apply_grabs(out);
+        }
     }
 
     /// A profile switch (every device) or a device-preset switch (one device): toggles,
@@ -1359,8 +1539,16 @@ impl Engine {
         };
         n.grabbed = false;
         n.ungrabbing = false;
-        n.failed = true;
         n.forget_input();
+        if std::mem::take(&mut n.bare) {
+            // Key capture goes on without it: it isn't asked for again, and it has no virtual
+            // device to destroy.
+            if let Some(c) = &mut self.capture {
+                c.nodes.remove(&node_id);
+            }
+            return;
+        }
+        n.failed = true;
         let device = n.device;
         if !self.nodes.values().any(|n| n.device == device && n.grabbed)
             && self.virtuals.remove(&device)
@@ -1395,6 +1583,9 @@ impl Engine {
             out.push(Output::DestroyVirtual(device));
         }
         self.nodes.retain(|id, _| !nodes.contains(id)); // closed with the device: nothing to ungrab
+        if let Some(c) = &mut self.capture {
+            c.nodes.retain(|id| !nodes.contains(id));
+        }
         self.companions.remove(&device);
         if self.virtuals.remove(&device) {
             self.outputs.release_all(Some(device), out);
@@ -1431,9 +1622,14 @@ impl Engine {
         for (&id, n) in &mut self.nodes {
             n.forget_input();
             n.ungrabbing = false;
+            n.bare = false;
             if std::mem::take(&mut n.grabbed) {
                 out.push(Output::Ungrab(id));
             }
+        }
+        // Key capture ends with every other grab (`SPEC.md` §5.2 Keys and keyboard layout).
+        if self.capture.take().is_some_and(|c| c.listening) {
+            out.push(Output::CaptureEnded { timed_out: false });
         }
         self.companions.clear();
         for device in std::mem::take(&mut self.virtuals) {

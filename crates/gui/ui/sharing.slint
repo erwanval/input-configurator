@@ -1,0 +1,429 @@
+// Export and import (mockup v4 `dExport`, `dImport`; SPEC §5.1 Export and import). Rust fills
+// the rows; each row is a section heading, a type heading, or an item.
+import { Theme } from "theme.slint";
+import { Button, LinkButton, Field, KeyFocus, FocusRing, TipArea } from "widgets.slint";
+
+export struct ShareRow {
+    // what Rust knows the row by
+    key: string,
+    // a section heading ("Profiles"), with `note` after it and All / None links on export
+    section: string,
+    // a type heading under Presets ("Razer Naga Trinity")
+    sub: string,
+    name: string,
+    note: string,
+    tag: string,
+    checked: bool,
+    // needed by a checked item: the box can't be unchecked
+    locked: bool,
+    needed: string,
+    // the conflict's marker, empty for none
+    conflict: string,
+    // a red note: "replaces yours…"
+    danger: string,
+    // blue: "new device type…"
+    info: string,
+    choices: [string],
+    choice: int,
+    is-new: bool,
+}
+
+export struct ExportState {
+    shown: bool,
+    rows: [ShareRow],
+    folder: string,
+    file: string,
+    summary: string,
+    error: string,
+    confirm: string,
+    can-export: bool,
+}
+
+export struct ImportState {
+    shown: bool,
+    file: string,
+    rows: [ShareRow],
+    only-conflicts: bool,
+    conflicts: int,
+    layout-shown: bool,
+    layout-text: string,
+    same-chars: bool,
+    layout-note: string,
+    backup: bool,
+    summary: string,
+    confirm: string,
+    can-import: bool,
+}
+
+// A check box for a row.
+component Box inherits Rectangle {
+    in property <bool> on;
+    in property <bool> locked;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: on ? (locked ? Theme.line2 : Theme.accent) : Theme.line2;
+    background: on ? (locked ? Theme.panel3 : Theme.accent) : Theme.bg;
+    if on: Text { text: "✓"; font-size: 11px; color: root.locked ? Theme.muted : Theme.on-accent; }
+}
+
+// A small segmented choice: Overwrite / Keep both / Skip.
+component Choices inherits HorizontalLayout {
+    in property <[string]> items;
+    in property <int> current;
+    in property <string> owner;
+    callback pick(int);
+    spacing: 0px;
+    for t[i] in root.items: Rectangle {
+        height: 24px;
+        width: ct.preferred-width + 16px;
+        border-width: 1px;
+        border-color: Theme.line2;
+        border-radius: 6px;
+        background: i == root.current ? (t == "Overwrite" ? Theme.err-soft : Theme.sel-bg) : cta.has-hover ? Theme.panel2 : Theme.bg;
+        ct := Text { text: t; font-size: 11.5px; color: i == root.current ? (t == "Overwrite" ? Theme.err : Theme.text) : Theme.muted; font-weight: i == root.current ? 600 : 400; }
+        accessible-role: button;
+        accessible-label: t + " " + root.owner;
+        accessible-item-selected: i == root.current;
+        accessible-action-default => { root.pick(i); }
+        cta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); } }
+    }
+}
+
+component ItemRow inherits VerticalLayout {
+    in property <ShareRow> item;
+    in property <bool> export;
+    callback check(string);
+    callback choose(string, int);
+    callback section(string, bool);
+    if item.section != "": HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 4px;
+        spacing: 10px;
+        Text { text: item.section; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; color: Theme.faint; vertical-alignment: center; accessible-role: text; accessible-label: item.section; }
+        if item.note != "": Text { text: item.note; font-size: 11.5px; color: Theme.warn; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        if root.export: LinkButton { text: "All"; font-size: 12px; accessible-label: "All " + item.section; clicked => { root.section(item.key, true); } }
+        if root.export: LinkButton { text: "None"; font-size: 12px; accessible-label: "None " + item.section; clicked => { root.section(item.key, false); } }
+    }
+    if item.sub != "": Text { text: item.sub; font-size: 11.5px; color: Theme.muted; height: 22px; vertical-alignment: center; }
+    if item.section == "" && item.sub == "": Rectangle {
+        height: rl.preferred-height;
+        background: item.conflict != "" ? Theme.warn-soft : transparent;
+        border-radius: 6px;
+        accessible-role: checkbox;
+        accessible-label: item.name;
+        accessible-checked: item.checked;
+        accessible-enabled: !item.locked;
+        accessible-description: item.needed != "" ? item.needed : item.conflict;
+        accessible-action-default => { if (!item.locked) { root.check(item.key); } }
+        TipArea {
+            tip: item.needed != "" ? item.needed : item.conflict;
+            // The choices stay clickable: the box and the name toggle.
+            width: parent.width - (item.choices.length > 0 ? 240px : 0px);
+            mouse-cursor: item.locked ? default : pointer;
+            clicked => { if (!item.locked) { root.check(item.key); } }
+        }
+        rl := HorizontalLayout {
+            padding: 5px;
+            padding-left: 8px;
+            spacing: 9px;
+            VerticalLayout {
+                alignment: center;
+                Box { on: item.checked; locked: item.locked; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: item.name; color: item.checked ? Theme.text : Theme.muted; font-weight: 500; vertical-alignment: center; }
+                    if item.note != "": Text { text: "· " + item.note; font-size: 12px; color: Theme.faint; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                    if item.note == "": Rectangle { horizontal-stretch: 1; }
+                }
+                if item.needed != "": Text { text: item.needed; font-size: 11.5px; color: Theme.faint; }
+                if item.danger != "": Text { text: item.danger; font-size: 11.5px; color: Theme.err; wrap: word-wrap; }
+                if item.info != "": Text { text: item.info; font-size: 11.5px; color: Theme.accent; wrap: word-wrap; }
+            }
+            if item.tag != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 20px;
+                    width: tt.preferred-width + 12px;
+                    border-radius: 5px;
+                    background: Theme.panel3;
+                    tt := Text { text: item.tag; font-size: 11px; color: Theme.muted; }
+                }
+            }
+            if item.conflict != "": Text { text: "⚠ " + item.conflict; font-size: 11.5px; color: Theme.warn; vertical-alignment: center; }
+            if item.choices.length > 0: VerticalLayout {
+                alignment: center;
+                Choices { items: item.choices; current: item.choice; owner: item.name; pick(i) => { root.choose(item.key, i); } }
+            }
+            if item.is-new: Text { text: "new"; font-size: 11px; color: Theme.ok; vertical-alignment: center; }
+        }
+    }
+}
+
+// The frame both dialogs share: a scrim, a tall panel, a title, a body and a foot.
+component Frame inherits Rectangle {
+    in property <string> title;
+    in property <string> title-note;
+    callback cancel;
+    background: Theme.scrim;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.cancel(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(root.width - 60px, 760px);
+            height: root.height - 60px;
+            background: Theme.panel;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line2;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: Theme.shadow;
+            accessible-role: groupbox;
+            accessible-label: root.title + " dialog";
+            VerticalLayout {
+                HorizontalLayout {
+                    padding: 14px;
+                    padding-left: 16px;
+                    spacing: 8px;
+                    Text { text: root.title; font-size: 15px; font-weight: 600; color: Theme.text; }
+                    Text { text: root.title-note; font-size: 12px; color: Theme.faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                @children
+            }
+        }
+    }
+}
+
+export component ExportDialog inherits Rectangle {
+    in property <ExportState> state;
+    callback check(string);
+    callback section(string, bool);
+    callback all(bool);
+    callback folder(string);
+    callback file(string);
+    callback browse;
+    callback cancel;
+    callback export;
+    visible: state.shown;
+    if state.shown: Frame {
+        width: root.width;
+        height: root.height;
+        title: "Export";
+        title-note: "choose what goes in the file";
+        cancel => { root.cancel(); }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 14px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "☑ Check all"; clicked => { root.all(true); } }
+                Button { text: "☐ Uncheck all"; clicked => { root.all(false); } }
+                Text { text: "What a checked item needs is included automatically. Device types travel with their presets."; wrap: word-wrap; font-size: 12px; color: Theme.faint; vertical-alignment: center; horizontal-stretch: 1; }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: Theme.bg;
+                Flickable {
+                    el := VerticalLayout {
+                        width: parent.width;
+                        padding: 8px;
+                        alignment: start;
+                        for r in root.state.rows: ItemRow {
+                            item: r;
+                            export: true;
+                            check(k) => { root.check(k); }
+                            section(k, on) => { root.section(k, on); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Folder"; width: 64px; color: Theme.muted; vertical-alignment: center; }
+                Field { label: "Folder"; text: root.state.folder; horizontal-stretch: 1; edited(t) => { root.folder(t); } }
+                Button { text: "Browse…"; clicked => { root.browse(); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "File name"; width: 64px; color: Theme.muted; vertical-alignment: center; }
+                Field { label: "File name"; text: root.state.file; horizontal-stretch: 1; edited(t) => { root.file(t); } }
+            }
+            Text { text: "The file has no serial numbers or USB ports: profiles and device settings refer to slots like “Xbox One controller 2”."; wrap: word-wrap; font-size: 12px; color: Theme.faint; }
+            if root.state.error != "": Text { text: root.state.error; wrap: word-wrap; font-size: 12px; color: Theme.err; }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            Text { text: root.state.summary; font-size: 12.5px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: "Export summary"; accessible-value: self.text; }
+            Button { text: "Cancel"; clicked => { root.cancel(); } }
+            Button { text: root.state.confirm; primary: true; enabled: root.state.can-export; clicked => { root.export(); } }
+        }
+    }
+}
+
+export component ImportDialog inherits Rectangle {
+    in property <ImportState> state;
+    callback check(string);
+    callback choose(string, int);
+    callback all(bool);
+    callback bulk(int);
+    callback only-conflicts;
+    callback layout(bool);
+    callback backup;
+    callback other-file;
+    callback abort;
+    callback import;
+    visible: state.shown;
+    if state.shown: Frame {
+        width: root.width;
+        height: root.height;
+        title: "Import";
+        title-note: root.state.file;
+        cancel => { root.abort(); }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 14px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "☑ Check all"; clicked => { root.all(true); } }
+                Button { text: "☐ Uncheck all"; clicked => { root.all(false); } }
+                LinkButton { text: "Choose another file…"; font-size: 12px; vertical-alignment: center; clicked => { root.other-file(); } }
+                Rectangle { horizontal-stretch: 1; }
+                if root.state.conflicts > 0: Rectangle {
+                    width: oc.preferred-width;
+                    oc := HorizontalLayout {
+                        spacing: 6px;
+                        Box { y: (parent.height - 16px) / 2; on: root.state.only-conflicts; }
+                        Text { text: "Only show conflicts"; font-size: 12.5px; color: Theme.text; vertical-alignment: center; }
+                    }
+                    accessible-role: checkbox;
+                    accessible-label: "Only show conflicts";
+                    accessible-checked: root.state.only-conflicts;
+                    accessible-action-default => { root.only-conflicts(); }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.only-conflicts(); } }
+                }
+            }
+            if root.state.layout-shown: Rectangle {
+                height: lq.preferred-height;
+                border-radius: 9px;
+                border-width: 1px;
+                border-color: Theme.warn-line;
+                background: Theme.warn-soft;
+                lq := VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    Text { text: "⚠ " + root.state.layout-text; wrap: word-wrap; font-weight: 600; color: Theme.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for c[i] in [
+                            { t: "Keep the same physical keys", d: "Best for games: WASD stays where it is, but a shortcut’s letter can change.", on: !root.state.same-chars },
+                            { t: "Keep the same characters", d: "Best for shortcuts: Ctrl+Z stays Ctrl+Z, but key positions move.", on: root.state.same-chars },
+                        ]: Rectangle {
+                            horizontal-stretch: 1;
+                            height: cl.preferred-height;
+                            border-radius: 8px;
+                            border-width: c.on ? 2px : 1px;
+                            border-color: c.on ? Theme.accent : Theme.line2;
+                            background: Theme.bg;
+                            cl := VerticalLayout {
+                                padding: 8px;
+                                spacing: 2px;
+                                Text { text: c.t; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                                Text { text: c.d; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; }
+                            }
+                            accessible-role: button;
+                            accessible-label: c.t;
+                            accessible-item-selected: c.on;
+                            accessible-action-default => { root.layout(i == 1); }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.layout(i == 1); } }
+                        }
+                    }
+                    Text { text: "Applies to key actions and macro key steps, never to the keys being remapped."; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; }
+                }
+            }
+            if root.state.layout-note != "": Text { text: root.state.layout-note; wrap: word-wrap; font-size: 12px; color: Theme.faint; }
+            if root.state.conflicts > 0: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "⚠ " + root.state.conflicts + (root.state.conflicts == 1 ? " conflict" : " conflicts"); color: Theme.warn; font-weight: 600; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: "For all conflicts:"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+                Button { text: "Overwrite all"; clicked => { root.bulk(0); } }
+                Button { text: "Keep both for all"; tip: "Device settings are skipped"; clicked => { root.bulk(1); } }
+                Button { text: "Skip all conflicts"; clicked => { root.bulk(2); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: Theme.bg;
+                Flickable {
+                    il := VerticalLayout {
+                        width: parent.width;
+                        padding: 8px;
+                        alignment: start;
+                        for r in root.state.rows: ItemRow {
+                            item: r;
+                            check(k) => { root.check(k); }
+                            choose(k, i) => { root.choose(k, i); }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: bl.preferred-height;
+                bl := HorizontalLayout {
+                    spacing: 9px;
+                    VerticalLayout { alignment: start; padding-top: 1px; Box { on: root.state.backup; } }
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: "Export a backup before import"; color: Theme.text; }
+                        Text { text: "A full backup is saved to the backups folder first, so you can go back with Restore."; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; }
+                    }
+                }
+                accessible-role: checkbox;
+                accessible-label: "Export a backup before import";
+                accessible-checked: root.state.backup;
+                accessible-action-default => { root.backup(); }
+                TouchArea { mouse-cursor: pointer; clicked => { root.backup(); } }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            Text { text: root.state.summary; font-size: 12.5px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; accessible-role: text; accessible-label: "Import summary"; accessible-value: self.text; }
+            Button { text: "Abort"; clicked => { root.abort(); } }
+            Button { text: root.state.confirm; primary: true; enabled: root.state.can-import; clicked => { root.import(); } }
+        }
+    }
+}

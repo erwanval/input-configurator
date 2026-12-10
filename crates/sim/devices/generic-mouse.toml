@@ -1,0 +1,16 @@
+# Written by hand (ROADMAP M4, generic definitions): a made-up USB mouse on pid.codes' test id
+# (1209:0001), which no shipped definition matches, so the service builds a generic definition
+# for it (ADR 0018). Not a recording of a real device.
+version = 1
+name = "Generic Test Mouse"
+
+[[nodes]]
+interface = 0
+name = "Generic Test Mouse"
+bus = "usb"
+vid = 0x1209
+pid = 0x0001
+version = 0x0100
+keys = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE"]
+rel = ["REL_X", "REL_Y", "REL_WHEEL"]
+msc = ["MSC_SCAN"]

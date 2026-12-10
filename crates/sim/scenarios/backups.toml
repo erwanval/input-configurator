@@ -1,0 +1,88 @@
+# M4 step 5, import and backups (SPEC §5.1 Import, Backups; §6.5 Safe writes), driven as the GUI
+# (`ic-sim gui-request`). An import is written as one batch, after a full backup when asked; the
+# backups list shows it; Restore saves a before-restore backup, then puts the configuration back
+# exactly (the imported macro goes, the profile order comes back, an unreadable file comes back
+# unchanged). A restore whose marker is still there at start runs again.
+version = 1
+
+[devices]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "none"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["profile"]
+within-ms = 4000
+# My configuration: profile "Mine" with an unreadable macro next to it, and a custom order.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"apply":{"label":"Setup","changes":[{"path":"profiles/mine.toml","base":null,"text":"version = 1\nname = \"Mine\"\n"},{"path":"settings.toml","base":null,"text":"version = 1\nprofile-order = [\"mine\"]\n"}]}}']
+expect = ['"applied"']
+[[steps]]
+exec = ["sh", "-c", "mkdir -p ~/.config/input-configurator/macros && printf 'name = [' > ~/.config/input-configurator/macros/broken.toml"]
+[[steps]]
+wait-ms = 600
+# The import: a macro and a profile, the profile at the end of the order; a backup first.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"import":{"source":"/srv/shared/friends.icx","backup":true,"changes":[{"path":"macros/roll.toml","base":null,"text":"version = 1\nname = \"Roll\"\n"},{"path":"profiles/hades.toml","base":null,"text":"version = 1\nname = \"Hades\"\n"}]}}']
+expect = ['"imported"', '"backup":"before-import-']
+[[steps]]
+exec = ["input-configurator-service-sim", "backups"]
+expect = ["before-import-"]
+# The backup was made before the import, keeps only the file's name, and carries the broken file.
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/backups/before-import-*.icx"]
+expect = ['kind = "before-import"', 'created-by = "friends.icx"', "full = true", 'profile-order = ["mine"]', "[profiles.mine]", '[unreadable."macros/broken.toml"]', 'content = "name = ["']
+expect-absent = ["Roll", "Hades", "/srv/shared"]
+[[steps]]
+exec = ["ic-sim", "gui-request", '"backups"']
+expect = ['"kind":"before-import"', '"created-by":"friends.icx"', '"full":true']
+# A batch refused: the import's base version is stale, so nothing is written and no backup made.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"import":{"source":"x.icx","backup":true,"changes":[{"path":"macros/roll.toml","base":null,"text":"version = 1\nname = \"Roll 2\"\n"}]}}']
+expect = ["error", "macros/roll.toml"]
+[[steps]]
+exec = ["sh", "-c", "ls ~/.config/input-configurator/backups/ | wc -l"]
+expect = ["1"]
+# Restore the before-import backup: a before-restore backup first, then everything as it was.
+[[steps]]
+exec = ["sh", "-c", "rm ~/.config/input-configurator/macros/broken.toml"]
+[[steps]]
+wait-ms = 600
+[[steps]]
+exec = ["sh", "-c", "f=$(ls ~/.config/input-configurator/backups/ | grep before-import); ic-sim gui-request \"{\\\"restore\\\":{\\\"file\\\":\\\"$f\\\"}}\""]
+expect = ['"restored"', '"backup":"before-restore-']
+[[steps]]
+exec = ["sh", "-c", "ls ~/.config/input-configurator/macros/ ~/.config/input-configurator/profiles/; cat ~/.config/input-configurator/macros/broken.toml; echo; cat ~/.config/input-configurator/settings.toml"]
+expect = ["broken.toml", "mine.toml", "name = [", 'profile-order = ["mine"]']
+expect-absent = ["roll.toml", "hades.toml"]
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/backups/before-restore-*.icx"]
+expect = ['kind = "before-restore"', "[profiles.hades]", "[macros.roll]"]
+[[steps]]
+exec = ["test", "-e", "../../.local/state/input-configurator/restore-in-progress"]
+exit-code = 1
+# A restore interrupted: its marker names the before-restore backup; the next start runs it.
+[[steps]]
+exec = ["systemctl", "--user", "stop", "input-configurator"]
+[[steps]]
+exec = ["sh", "-c", "ls ~/.config/input-configurator/backups/ | grep before-restore > ~/.local/state/input-configurator/restore-in-progress"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["sh", "-c", "ls ~/.config/input-configurator/macros/ ~/.config/input-configurator/profiles/"]
+expect = ["roll.toml", "hades.toml", "mine.toml"]
+within-ms = 4000
+[[steps]]
+exec = ["test", "-e", "../../.local/state/input-configurator/restore-in-progress"]
+exit-code = 1
+within-ms = 4000
+# A restore made no second backup.
+[[steps]]
+exec = ["sh", "-c", "ls ~/.config/input-configurator/backups/ | grep -c before-restore"]
+expect = ["1"]
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

@@ -1,0 +1,7 @@
+version = 1
+name = "Pad"
+
+# X (BTN_NORTH on the xone pad) presses A on the virtual pad.
+[mappings."pad/BTN_NORTH"]
+action = "controller"
+button = "BTN_SOUTH"

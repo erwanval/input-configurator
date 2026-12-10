@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::devices::Device;
 use ic_definitions::Kind;
+use ic_model::forget::Forget;
+use ic_model::ids::SlotRef;
 
 /// What filled a slot last: its serial when usable, else its USB port path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +191,38 @@ impl Slots {
             .expect("a free slot exists")
     }
 
+    /// *Forget this slot* (`SPEC.md` §4.2): what filled the slot is forgotten, and when the
+    /// slots above it moved down, what filled them moves with them, so a device that comes back
+    /// finds its settings. Returns what filled the forgotten slot, for an undo.
+    pub fn forget(&mut self, forget: &Forget) -> Option<Filler> {
+        let ts = self.types.get_mut(&forget.slot.type_id)?;
+        let mut map = numbered(ts, &forget.slot.type_id);
+        let gone = forget.apply_to(&mut map);
+        ts.slots = map
+            .into_iter()
+            .map(|(k, v)| (k.slot.to_string(), v))
+            .collect();
+        gone
+    }
+
+    /// The undo of [`Slots::forget`]: the slots move back, and what filled the forgotten slot
+    /// fills it again, unless a device filled it or another slot since.
+    pub fn unforget(&mut self, forget: &Forget, filler: Option<Filler>) {
+        let ts = self.types.entry(forget.slot.type_id.clone()).or_default();
+        let mut map = numbered(ts, &forget.slot.type_id);
+        forget.undo_on(&mut map, None);
+        if let Some(f) = filler
+            && !map.contains_key(&forget.slot)
+            && !map.values().any(|g| *g == f)
+        {
+            map.insert(forget.slot.clone(), f);
+        }
+        ts.slots = map
+            .into_iter()
+            .map(|(k, v)| (k.slot.to_string(), v))
+            .collect();
+    }
+
     /// The slots held by kept virtual pads, as the session reports them.
     pub fn hold(&mut self, held: BTreeSet<(String, u32)>) {
         self.held = held;
@@ -204,6 +238,14 @@ impl Slots {
         ts.slots.retain(|_, f| *f != filler);
         ts.slots.insert(slot.to_string(), filler);
     }
+}
+
+/// A type's slot memory keyed by slot (entries whose key isn't a number are dropped).
+fn numbered(ts: &TypeSlots, type_id: &str) -> BTreeMap<SlotRef, Filler> {
+    ts.slots
+        .iter()
+        .filter_map(|(k, f)| Some((SlotRef::new(type_id, k.parse().ok()?), f.clone())))
+        .collect()
 }
 
 /// Rule 4: by USB port path compared segment by segment as numbers, devices without one last;
@@ -231,6 +273,12 @@ mod tests {
     use super::*;
     use crate::devices::{Origin, Serial};
     use ic_definitions::Bus;
+
+    impl Slots {
+        fn clone_for_test(&self) -> Slots {
+            Slots::load(&self.save(), &self.session)
+        }
+    }
 
     fn dev(port: Option<&str>, input: u32, serial: Option<&str>) -> Device {
         Device {
@@ -313,6 +361,31 @@ mod tests {
             (a.type_id.clone(), 2),
         ]));
         assert_eq!(slots.connect(&dev(Some("1-9"), 9, None)), 3);
+    }
+
+    #[test]
+    fn forgetting_a_slot_moves_the_memory_above_it_and_its_undo_puts_it_back() {
+        let (a, b, c) = (
+            dev(None, 5, Some("pad-a")),
+            dev(Some("1-8"), 6, None),
+            dev(None, 7, Some("pad-c")),
+        );
+        let mut slots = Slots::new("s");
+        assert_eq!(slots.assign_at_start(&[&a, &b, &c]), [2, 1, 3]);
+        for (d, n) in [(&a, 2), (&b, 1), (&c, 3)] {
+            slots.disconnect(&d.type_id, n);
+        }
+        let saved = slots.save();
+        let forget = Forget::new(SlotRef::new(&a.type_id, 2), &[]);
+        let gone = slots.forget(&forget);
+        assert_eq!(gone, Some(Filler::Serial("pad-a".into())));
+        // Pad c comes back in slot 2, where its settings went; b keeps slot 1.
+        assert_eq!(slots.clone_for_test().connect(&c), 2);
+        assert_eq!(slots.clone_for_test().connect(&b), 1);
+        // Pad a is forgotten: the lowest free slot.
+        assert_eq!(slots.clone_for_test().connect(&a), 1);
+        slots.unforget(&forget, gone);
+        assert_eq!(slots.save(), saved);
     }
 
     #[test]

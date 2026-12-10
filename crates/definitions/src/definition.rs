@@ -90,6 +90,17 @@ pub struct InputDef {
     pub emits: Option<Vec<String>>,
     /// Absent: its own code is its standard role. `""`: none.
     pub standard: Option<String>,
+    /// It reports only while the device module has unlocked it (G910 G-keys, M-keys, MR).
+    #[serde(default, rename = "needs-unlock")]
+    pub needs_unlock: bool,
+}
+
+impl InputDef {
+    /// It can be the quick-record shortcut: not a button that, locked, sends a key of its own
+    /// (G1-G9 send F1-F9 then, so the service can't tell them apart, SPEC 5.1 Macros).
+    pub fn can_be_quick_record(&self) -> bool {
+        !(self.needs_unlock && self.emits.as_ref().is_some_and(|e| !e.is_empty()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -135,6 +146,8 @@ struct RawFile {
     nodes: Vec<GenericNode>,
     #[serde(default)]
     aliases: BTreeMap<String, String>,
+    unlock_name: Option<String>,
+    quick_record_suggestion: Option<String>,
 }
 
 /// A parsed and checked device definition. Its id is its file name (ADR 0018).
@@ -155,6 +168,10 @@ pub struct Definition {
     pub xbox_type: bool,
     pub nodes: Vec<GenericNode>,
     pub aliases: BTreeMap<String, String>,
+    /// What the GUI calls the inputs that need unlocking ("G-keys").
+    pub unlock_name: Option<String>,
+    /// The input the quick-record setting suggests while it's empty (the G910's MR).
+    pub quick_record_suggestion: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +230,8 @@ impl Definition {
             xbox_type: file.xbox_type,
             nodes: file.nodes,
             aliases: file.aliases,
+            unlock_name: file.unlock_name,
+            quick_record_suggestion: file.quick_record_suggestion,
         };
         def.check().map_err(DefinitionError::Invalid)?;
         Ok(def)
@@ -281,6 +300,7 @@ impl Definition {
         if self.kind != Kind::Controller && (self.virtual_pad.is_some() || self.xbox_type) {
             return Err("`virtual-pad` and `xbox-type` are for controllers".into());
         }
+        self.check_unlock()?;
         if let Some(dpi) = &self.dpi
             && (self.kind != Kind::Mouse || dpi.step == 0 || dpi.min > dpi.max)
         {
@@ -382,6 +402,36 @@ impl Definition {
     }
 }
 
+impl Definition {
+    fn check_unlock(&self) -> Result<(), String> {
+        let any = self.inputs.iter().any(|i| i.needs_unlock);
+        if any && self.module.is_none() {
+            return Err("`needs-unlock` inputs need a `module` that unlocks them".into());
+        }
+        if any
+            != self
+                .unlock_name
+                .as_deref()
+                .is_some_and(|n| !n.trim().is_empty())
+        {
+            return Err("`unlock-name` goes with at least one `needs-unlock` input".into());
+        }
+        if let Some(id) = &self.quick_record_suggestion {
+            let Some(input) = self.inputs.iter().find(|i| &i.id == id) else {
+                return Err(format!(
+                    "`quick-record-suggestion`: `{id}` isn't in the inputs"
+                ));
+            };
+            if self.kind == Kind::Controller || !input.can_be_quick_record() {
+                return Err(format!(
+                    "`quick-record-suggestion`: `{id}` can't be the quick-record shortcut"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn valid_role_name(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
@@ -456,6 +506,46 @@ main = { interface = 0 }
             "{MINIMAL}[dpi]\nmin = 200\nmax = 100\nstep = 50\n"
         ));
         assert!(e.contains("[dpi]"), "{e}");
+    }
+
+    #[test]
+    fn unlock_fields() {
+        let module = MINIMAL.replace("kind = \"mouse\"", "kind = \"keyboard\"\nmodule = \"m\"");
+        let with = |extra: &str, inputs: &str| {
+            module
+                .replace(
+                    "kind = \"keyboard\"",
+                    &format!("kind = \"keyboard\"\n{extra}"),
+                )
+                .replace(
+                    "inputs = [ { id = \"main/BTN_LEFT\", name = \"Left\" } ]",
+                    inputs,
+                )
+        };
+        let inputs = r#"inputs = [ { id = "main/G1", name = "G1", emits = ["KEY_F1"], needs-unlock = true },
+  { id = "main/MR", name = "MR", emits = [], needs-unlock = true } ]"#;
+        let def = parse(&with(
+            "unlock-name = \"G-keys\"\nquick-record-suggestion = \"main/MR\"",
+            inputs,
+        ))
+        .unwrap();
+        assert!(!def.inputs[0].can_be_quick_record());
+        assert!(def.inputs[1].can_be_quick_record());
+        assert_eq!(def.quick_record_suggestion.as_deref(), Some("main/MR"));
+        let e = invalid(&with("", inputs));
+        assert!(e.contains("unlock-name"), "{e}");
+        let e = invalid(&with(
+            "unlock-name = \"G-keys\"\nquick-record-suggestion = \"main/G1\"",
+            inputs,
+        ));
+        assert!(e.contains("can't be the quick-record shortcut"), "{e}");
+        let e = invalid(&with(
+            "unlock-name = \"G-keys\"\nquick-record-suggestion = \"main/G2\"",
+            inputs,
+        ));
+        assert!(e.contains("isn't in the inputs"), "{e}");
+        let e = invalid(&with("unlock-name = \"G-keys\"", inputs).replace("module = \"m\"\n", ""));
+        assert!(e.contains("need a `module`"), "{e}");
     }
 
     #[test]

@@ -1,0 +1,6 @@
+version = 1
+name = "Action"
+
+[mappings."side12/KEY_1"]
+action = "key"
+keys = ["KEY_LEFTCTRL", "KEY_C"]

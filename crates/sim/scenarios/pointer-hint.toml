@@ -1,0 +1,60 @@
+# M4 (SPEC §5.2 Virtual devices): the first time a mouse's pointer node is grabbed, the GUI gets
+# the one-time pointer speed hint; the state file keeps that it was given, so it never comes
+# back, a restart included. Side-panel mappings alone never grab the pointer node.
+version = 1
+
+[devices]
+naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-remap"]
+[[steps]]
+create = "naga"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"pointer-hint":false']
+expect-absent = ['"pointer-hint":true']
+# A pointer-node button remapped by hand: the pointer node is grabbed, the hint is due.
+[[steps]]
+exec = ["sh", "-c", "printf '\\n[mappings.\"main/BTN_SIDE\"]\\naction = \"key\"\\nkeys = [\"KEY_B\"]\\n' >> ~/.config/input-configurator/presets/razer-naga-trinity/action.toml"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["action.toml: reloaded", "razer-naga-trinity/1: pointer speed hint"]
+within-ms = 3000
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"pointer-hint":true']
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "cat ~/.local/state/input-configurator/state.toml"]
+expect = ["[slots.\"razer-naga-trinity/1\"]", "pointer-hint-shown = true"]
+# The GUI dismisses it.
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"pointer-hint-seen":{"slot":"razer-naga-trinity/1"}}', '"status"']
+expect-absent = ['"pointer-hint":true']
+# Once given, never again: not after a restart, which grabs the pointer node again.
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+within-ms = 4000
+# Its nodes are all grabbed by then.
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"pointer-hint":false']
+expect-absent = ['"pointer-hint":true']
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

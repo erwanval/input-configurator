@@ -1,0 +1,414 @@
+// The Settings tab (mockup v4 `rSettings`, SPEC §5.1 Macros: Quick record, §6.3 Updates, §6.5
+// Settings, §7.2, §7.10, §5.1 Export and import, Backups): a list of sections on the left, the
+// cards on the right. Uninstall comes with M5.
+import { AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, LinkButton, Seg, Combo, Keycap, KeyField, BrokenBox, KeyFocus, FocusRing } from "widgets.slint";
+
+// A backup in Settings → Backup & sharing.
+export struct BackupRow { file: string, date: string, what: string, version: string, full: bool, problem: string }
+
+export struct PrefsState {
+    // settings.toml can't be read: its error, and every control is read-only
+    read-only: bool,
+    broken: string,
+    // "Start remapping when I log in": 1 on, 0 off, -1 systemd can't tell
+    login: int,
+    tray: bool,
+    close-keeps: bool,
+    theme: int,
+    quick-button: bool,
+    quick-keys: [string],
+    quick-capturing: bool,
+    quick-mods: string,
+    quick-error: string,
+    quick-options: [string],
+    quick-current: string,
+    quick-note: string,
+    quick-unlock: string,
+    quick-suggest: string,
+    quick-suggest-action: string,
+    rec-notify: bool,
+    rec-options: string,
+    notify-profile: bool,
+    notify-dpi: bool,
+    show-all: bool,
+    version: string,
+    update-text: string,
+    update-available: string,
+    update-notes: string,
+    can-check: bool,
+    check-updates: bool,
+    shortcuts: [string],
+    shortcut-texts: [string],
+    backups: [BackupRow],
+    backups-note: string,
+}
+
+// A checkbox with its hint below (mockup v4 `cb2`).
+component SettingCheck inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    callback toggled;
+    height: cl.preferred-height;
+    opacity: enabled ? 1 : 0.45;
+    cl := HorizontalLayout {
+        spacing: 9px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: on ? Theme.accent : Theme.line2;
+                background: on ? Theme.accent : Theme.bg;
+                if on: Text { text: "✓"; font-size: 11px; color: Theme.on-accent; }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.text; wrap: word-wrap; color: Theme.text; }
+            if root.hint != "": Text { text: root.hint; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; }
+        }
+    }
+    accessible-role: checkbox;
+    accessible-label: text;
+    accessible-checked: on;
+    accessible-enabled: enabled;
+    accessible-description: hint;
+    accessible-action-default => { if (enabled) { root.toggled(); } }
+    TouchArea { mouse-cursor: enabled ? pointer : default; clicked => { if (root.enabled) { root.toggled(); } } }
+    ckf := KeyFocus { label: "check " + root.text; active: root.enabled; activate => { root.toggled(); } }
+    FocusRing { show: ckf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+component PCard inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    background: Theme.panel;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line;
+    height: cl.preferred-height;
+    cl := VerticalLayout {
+        padding: 14px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        Text { text: root.title; font-size: 14px; font-weight: 600; color: Theme.text; accessible-role: text; accessible-label: root.title; }
+        if root.detail != "": Text { text: root.detail; wrap: word-wrap; font-size: 12.5px; color: Theme.muted; }
+        @children
+    }
+}
+
+component Note inherits Text {
+    wrap: word-wrap;
+    font-size: 11.5px;
+    color: Theme.muted;
+}
+
+// A blue callout with a link (mockup v4 `.callout.blue`).
+component InfoBox inherits Rectangle {
+    in property <string> text;
+    in property <string> action;
+    in property <string> extra;
+    callback act;
+    height: il.preferred-height;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.accent-line;
+    background: Theme.accent-soft;
+    il := VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        Text { text: root.text; wrap: word-wrap; color: Theme.text; }
+        if root.extra != "": Text { text: root.extra; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
+        if root.action != "": HorizontalLayout {
+            alignment: start;
+            LinkButton { text: root.action; clicked => { root.act(); } }
+        }
+    }
+}
+
+export component PrefsView inherits Rectangle {
+    in property <PrefsState> state;
+    callback toggle(string);
+    callback set-theme(int);
+    callback quick-mode(int);
+    callback quick-capture;
+    callback quick-pick(string);
+    callback quick-clear;
+    callback quick-suggest;
+    callback check-now;
+    callback reset-file(string);
+    callback export-all;
+    callback import-file;
+    callback restore(string);
+    callback import-backup(string);
+    property <int> section;
+    property <bool> ro: state.read-only;
+    // Scrolls the cards so that one is at the top (the list on the left).
+    function go(i: int, y: length) {
+        root.section = i;
+        flick.content-y = max(-y, min(0px, flick.height - flick.content-height));
+    }
+    HorizontalLayout {
+        Rectangle {
+            width: 210px;
+            background: Theme.panel;
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+            VerticalLayout {
+                alignment: start;
+                padding: 10px;
+                spacing: 2px;
+                Text { text: "Settings"; font-size: 12px; font-weight: 600; color: Theme.faint; height: 26px; vertical-alignment: center; }
+                for name[i] in ["General", "Quick record", "Notifications", "Emergency stop", "Shortcuts", "Backup & sharing", "Updates", "About"]: Rectangle {
+                    height: 32px;
+                    border-radius: 7px;
+                    background: i == root.section ? Theme.sel-bg : nta.has-hover ? Theme.panel2 : transparent;
+                    Text { x: 10px; text: name; color: Theme.text; font-weight: i == root.section ? 600 : 400; }
+                    accessible-role: tab;
+                    accessible-label: "Settings section " + name;
+                    accessible-item-selected: i == root.section;
+                    accessible-action-default => { nta.clicked(); }
+                    nta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (i == 0) { root.go(i, general.y); }
+                            if (i == 1) { root.go(i, quick.y); }
+                            if (i == 2) { root.go(i, notif.y); }
+                            if (i == 3) { root.go(i, estop.y); }
+                            if (i == 4) { root.go(i, keys.y); }
+                            if (i == 5) { root.go(i, backup.y); }
+                            if (i == 6) { root.go(i, updates.y); }
+                            if (i == 7) { root.go(i, about.y); }
+                        }
+                    }
+                    nkf := KeyFocus { label: "section " + name; activate => { nta.clicked(); } }
+                    FocusRing { show: nkf.ring; radius: 7px; width: parent.width + 6px; height: parent.height + 6px; }
+                }
+            }
+        }
+        flick := Flickable {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                x: 0;
+                width: min(flick.width, 900px);
+                alignment: start;
+                padding: 18px;
+                padding-right: 26px;
+                spacing: 12px;
+                if state.broken != "": BrokenBox {
+                    text: "Your settings (settings.toml) can’t be read. The service started paused, with default settings. The profile list is A–Z until it’s fixed.";
+                    path: "settings.toml";
+                    error: state.broken;
+                    reset(p) => { root.reset-file(p); }
+                }
+                general := PCard {
+                    title: "General";
+                    SettingCheck {
+                        text: "Start remapping when I log in";
+                        hint: state.login < 0 ? "The app’s systemd user unit isn’t installed, so this can’t be changed here." : "Enables the app’s systemd user unit. Turned off, remapping starts when you open the app.";
+                        on: state.login == 1;
+                        enabled: state.login >= 0;
+                        toggled => { root.toggle("login"); }
+                    }
+                    SettingCheck { text: "Show the tray icon"; on: state.tray; enabled: !ro; toggled => { root.toggle("tray"); } }
+                    SettingCheck {
+                        text: "Closing the window keeps remapping running in the tray";
+                        hint: "Unchecked, closing the window also stops remapping, like Quit in the tray.";
+                        on: state.close-keeps;
+                        enabled: !ro;
+                        toggled => { root.toggle("close"); }
+                    }
+                    if !state.tray && state.close-keeps: Note { text: "With the tray icon hidden, remapping keeps running after you close the window, with nothing visible. Open the app to pause or quit."; color: Theme.warn; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        padding-top: 6px;
+                        alignment: start;
+                        Text { text: "Theme"; width: 60px; color: Theme.muted; vertical-alignment: center; }
+                        Seg { small: true; items: ["System", "Light", "Dark"]; current: state.theme; select(i) => { if (!ro) { root.set-theme(i); } } }
+                        Text { text: "also in the title bar"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                    }
+                }
+                quick := PCard {
+                    title: "Quick record";
+                    detail: "Press this shortcut anywhere, even in a game, to start recording a new macro; press it again to stop. The recording is saved under Macros as “Quick recording N”, assigned to no button. It works whatever the active preset, but not while remapping is paused.";
+                    HorizontalLayout {
+                        alignment: start;
+                        Seg { small: true; items: ["Key combination", "Device button"]; current: state.quick-button ? 1 : 0; select(i) => { if (!ro) { root.quick-mode(i); } } }
+                    }
+                    if !state.quick-button: HorizontalLayout {
+                        spacing: 8px;
+                        KeyField {
+                            width: 360px;
+                            label: "Quick-record shortcut";
+                            capturing: state.quick-capturing;
+                            mods: state.quick-mods;
+                            keys: state.quick-keys;
+                            value-label: state.quick-keys.length == 0 ? "not set" : "set";
+                            enabled: !ro;
+                            clicked => { root.quick-capture(); }
+                        }
+                        if state.quick-keys.length > 0: VerticalLayout { alignment: center; Button { text: "Clear"; accessible-label: "Clear the quick-record shortcut"; enabled: !ro; clicked => { root.quick-clear(); } } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if !state.quick-button: Note { text: "Detected on the physical keys, either side of each modifier, exactly these modifiers. On a remapped keyboard its last key is swallowed; on others the game sees it too. Ctrl+Alt+Backspace and Ctrl+Alt+F1–F7 can’t be used."; }
+                    if !state.quick-button && state.quick-error != "": Note { text: state.quick-error; color: Theme.err; }
+                    if state.quick-button && state.quick-options.length == 0: Note { text: "No keyboard or mouse here has a button that can be the shortcut. Controller buttons can’t be used."; }
+                    if state.quick-button && state.quick-options.length > 0: HorizontalLayout {
+                        spacing: 8px;
+                        Combo {
+                            width: 360px;
+                            label: "Quick-record button";
+                            options: state.quick-options;
+                            current: state.quick-current == "" ? "Pick a button…" : state.quick-current;
+                            enabled: !ro;
+                            selected(o) => { root.quick-pick(o); }
+                        }
+                        VerticalLayout { alignment: center; Button { text: "Clear"; accessible-label: "Clear the quick-record shortcut"; enabled: !ro; clicked => { root.quick-clear(); } } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if state.quick-button && state.quick-note != "": Note { text: state.quick-note; }
+                    if state.quick-button && state.quick-unlock != "": Note { text: state.quick-unlock; color: Theme.text; font-weight: 600; }
+                    if state.quick-suggest != "": InfoBox {
+                        text: state.quick-suggest;
+                        action: ro ? "" : state.quick-suggest-action;
+                        act => { root.quick-suggest(); }
+                    }
+                    SettingCheck {
+                        text: "Show a desktop notification when recording starts and stops";
+                        hint: "The tray icon can’t be seen during a fullscreen game, and a recording captures keystrokes.";
+                        on: state.rec-notify;
+                        enabled: !ro;
+                        toggled => { root.toggle("rec-notify"); }
+                    }
+                    Note { text: state.rec-options; }
+                }
+                notif := PCard {
+                    title: "Notifications";
+                    detail: "For changes made from a device button, when the window may be hidden. Fullscreen games or Do Not Disturb may hide them; the tray icon’s tooltip always shows the active profile.";
+                    SettingCheck { text: "Notify on profile switch (e.g. “Profile: Ember Knights”)"; on: state.notify-profile; enabled: !ro; toggled => { root.toggle("notify-profile"); } }
+                    SettingCheck {
+                        text: "Notify on DPI change (e.g. “DPI 1600, stage 2”)";
+                        hint: "Not for “Hold for DPI stage”, which would notify on every press.";
+                        on: state.notify-dpi;
+                        enabled: !ro;
+                        toggled => { root.toggle("notify-dpi"); }
+                    }
+                    SettingCheck { text: "Show all devices in the Devices tab (hidden ones are read-only)"; on: state.show-all; enabled: !ro; toggled => { root.toggle("show-all"); } }
+                }
+                estop := PCard {
+                    title: "Emergency stop";
+                    detail: "Releases every device, stops all macros and repeats, and pauses remapping, whatever the configuration. Works on any keyboard, on the physical keys. Resume from the tray or the title bar. Pause does the same release, without the notification.";
+                    Rectangle {
+                        height: 44px;
+                        border-radius: 8px;
+                        background: Theme.panel2;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            spacing: 5px;
+                            alignment: start;
+                            Text { text: "Hold"; color: Theme.text; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Keycap { text: "Ctrl"; } }
+                            Text { text: "+"; color: Theme.muted; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Keycap { text: "Alt"; } }
+                            Text { text: "+"; color: Theme.muted; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Keycap { text: "Backspace"; } }
+                            Text { text: "for 2 seconds"; color: Theme.text; vertical-alignment: center; }
+                            Text { text: "   fixed, can’t be remapped"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                        }
+                        accessible-role: text;
+                        accessible-label: "Emergency stop: hold Ctrl+Alt+Backspace for 2 seconds";
+                    }
+                }
+                keys := PCard {
+                    title: "Keyboard shortcuts";
+                    detail: "Keys pressed together with Ctrl don’t trigger press to find.";
+                    for k[i] in state.shortcuts: HorizontalLayout {
+                        spacing: 12px;
+                        height: 26px;
+                        HorizontalLayout { width: 230px; alignment: start; VerticalLayout { alignment: center; Keycap { text: k; font-size: 11.5px; } } }
+                        Text { text: state.shortcut-texts[i]; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                }
+                backup := PCard {
+                    title: "Backup & sharing";
+                    detail: "Export or import profiles, presets, macros and device settings. Choose exactly what to include. Handy for a new computer, or to share a setup with friends.";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "↑ Export…"; accessible-label: "Export…"; clicked => { root.export-all(); } }
+                        Button { text: "↓ Import…"; accessible-label: "Import…"; clicked => { root.import-file(); } }
+                    }
+                    Text { text: "Backups"; font-weight: 600; color: Theme.text; }
+                    Note { text: "Saved automatically before an import, a restore and an update, in ~/.config/input-configurator/backups/. Each kind keeps its last 10."; }
+                    if state.backups.length == 0: Note { text: state.backups-note != "" ? state.backups-note : "No backups yet."; }
+                    if state.backups.length > 0: HorizontalLayout {
+                        spacing: 10px;
+                        Text { width: 160px; text: "Date"; font-size: 11.5px; color: Theme.faint; }
+                        Text { horizontal-stretch: 1; text: "Made"; font-size: 11.5px; color: Theme.faint; }
+                        Text { width: 80px; text: "App version"; font-size: 11.5px; color: Theme.faint; }
+                        Rectangle { width: 140px; }
+                    }
+                    for b in state.backups: HorizontalLayout {
+                        spacing: 10px;
+                        height: 28px;
+                        Text { width: 160px; text: b.date; color: Theme.text; vertical-alignment: center; }
+                        Text { horizontal-stretch: 1; text: b.problem != "" ? b.file + " · " + b.problem : b.what; color: b.problem != "" ? Theme.warn : Theme.muted; vertical-alignment: center; overflow: elide; accessible-role: text; accessible-label: "Backup " + b.file; accessible-value: self.text; }
+                        Text { width: 80px; text: b.version; color: Theme.muted; vertical-alignment: center; }
+                        HorizontalLayout {
+                            width: 140px;
+                            spacing: 12px;
+                            alignment: end;
+                            if b.full && b.problem == "": LinkButton { text: "Restore…"; font-size: 12.5px; vertical-alignment: center; accessible-label: "Restore " + b.file; clicked => { root.restore(b.file); } }
+                            if b.problem == "": LinkButton { text: "Import…"; font-size: 12.5px; vertical-alignment: center; accessible-label: "Import " + b.file; clicked => { root.import-backup(b.file); } }
+                        }
+                    }
+                    if state.backups.length > 0 && state.backups-note != "": Note { text: state.backups-note; color: Theme.warn; }
+                }
+                updates := PCard {
+                    title: "Updates";
+                    detail: "Input Configurator " + state.version + ". Updates come from the project’s releases page, signed. Updating is never automatic.";
+                    if state.update-available != "": InfoBox {
+                        text: "Version " + state.update-available + " is available.";
+                        extra: state.update-notes + (state.update-notes == "" ? "" : "\n") + "Updating from the app comes with a later version of the app (ROADMAP M5).";
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Button { text: "Check now"; enabled: state.can-check; clicked => { root.check-now(); } }
+                        Text { text: state.update-text; color: Theme.muted; font-size: 12px; vertical-alignment: center; wrap: word-wrap; }
+                    }
+                    SettingCheck { text: "Check for updates when the app starts"; on: state.check-updates; enabled: !ro; toggled => { root.toggle("check-updates"); } }
+                }
+                about := PCard {
+                    title: "About";
+                    detail: "Input Configurator " + state.version + " · MIT licence · remaps keyboards, mice and controllers on Linux.";
+                    HorizontalLayout {
+                        alignment: start;
+                        // AboutSlint takes its colours from the system's scheme, not from the
+                        // app's theme switch: its badge does too, so it stays readable.
+                        Rectangle {
+                            border-radius: 10px;
+                            background: Theme.system-dark ? #1f1f1f : #ffffff;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            AboutSlint { }
+                        }
+                    }
+                    Text { text: "The user interface is built with Slint (royalty-free licence 2.0). This credit is the licence’s condition for shipping it."; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; }
+                }
+            }
+        }
+    }
+}

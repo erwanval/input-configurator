@@ -28,8 +28,9 @@ use crate::engine::{
 #[derive(Clone, Debug)]
 pub struct DeviceInfo {
     pub slot: SlotRef,
-    /// The shipped definition; `None` for a generic type (roles as they are, each input's
-    /// default is its own code).
+    /// The shipped definition, or a generic type's (ADR 0018). A generic definition has no
+    /// roles table, listed inputs, DPI or virtual pad identity, so it acts like `None`: roles
+    /// as they are, each input's default is its own code.
     pub definition: Option<Arc<Definition>>,
     pub nodes: Vec<NodeInfo>,
 }

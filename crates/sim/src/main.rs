@@ -7,7 +7,7 @@ use std::time::Duration;
 use ic_sim::description::Description;
 use ic_sim::description::unhex;
 use ic_sim::live::Live;
-use ic_sim::{client, guard, gui_record, gui_stream, record, scenario, settle, watch};
+use ic_sim::{client, guard, gui_record, gui_request, gui_stream, record, scenario, settle, watch};
 
 const HELP: &str = "\
 ic-sim <command>
@@ -30,6 +30,10 @@ ic-sim <command>
       Connect to the service as the GUI, start its recorder, stop it after n ms (default
       2000) and print the recorded macro; with --focus, the window has focus between those
       times; with --close yes, the GUI goes away instead of pressing Stop. (test VMs only)
+  gui-request '<json request>'...
+      Connect to the service as the GUI, send each request (the IPC's JSON, e.g.
+      '{\"forget-slot\":{\"slot\":\"xbox-one-controller/1\"}}' or '\"all-devices\"') in turn
+      and print each answer as one JSON line (errors as `error: {…}`). (test VMs only)
   settle [--count <n>]
       Create a virtual device like the service's n times (default 20) and print how long
       KWin takes to open each one.                                       (test VMs only)
@@ -88,6 +92,9 @@ fn main() -> ExitCode {
                 close,
             })
         }),
+        ["gui-request", requests @ ..] if !requests.is_empty() => {
+            in_vm().and_then(|()| gui_request::gui_request(requests))
+        }
         ["settle", rest @ ..] => in_vm().and_then(|()| {
             let n = option(rest, "--count")?
                 .map(|s| s.parse::<u32>().map_err(|_| format!("bad --count {s}")))

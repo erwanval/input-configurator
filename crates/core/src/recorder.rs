@@ -25,6 +25,7 @@ const MOTION_GROUP: Duration = Duration::from_millis(120);
 const MIN_MOVE: i32 = 3;
 const MAX_HOLD_MS: u32 = 10_000;
 const BTN_LEFT: u16 = 0x110;
+const BTN_RIGHT: u16 = 0x111;
 
 /// One event as it reaches the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +61,19 @@ enum Held {
     Pad(PadButton),
 }
 
+impl Held {
+    fn release(self) -> Captured {
+        match self {
+            Held::Key(code) => Captured::Key { code, down: false },
+            Held::Button(code) => Captured::Button { code, down: false },
+            Held::Pad(button) => Captured::Pad {
+                button,
+                down: false,
+            },
+        }
+    }
+}
+
 impl Captured {
     fn held(&self) -> Option<(Held, bool)> {
         match *self {
@@ -84,8 +98,10 @@ pub struct Trim {
     /// The other keys of the quick-record combination: their presses still held at the end are
     /// dropped.
     pub keys: Vec<u16>,
-    /// The GUI's Stop button was clicked: the last left click is dropped.
-    pub stop_click: bool,
+    /// The clicks that stopped the recording, dropped from its end (`SPEC.md` §5.2 Macros):
+    /// 1 for the GUI's Stop button; 2 for the tray's *Stop recording*, the click that opened
+    /// the tray menu and the one that chose it.
+    pub stop_clicks: u8,
 }
 
 #[derive(Debug)]
@@ -158,12 +174,30 @@ impl Recorder {
             &mut events,
             |e| matches!(e, Captured::Key { code, down: true } if trim.keys.contains(code)),
         );
-        if trim.stop_click {
+        for _ in 0..trim.stop_clicks {
             drop_stop_click(&mut events);
         }
+        release_held(&mut events);
         let events = group_motion(events);
         steps(&events)
     }
+}
+
+/// Presses still held when the recording stopped get their release at its end, so a recording
+/// never makes an unsafe macro (`SPEC.md` §5.2 Macros).
+fn release_held(events: &mut Vec<Event>) {
+    let mut held: Vec<Held> = Vec::new();
+    for (_, e, _) in events.iter() {
+        match e.held() {
+            Some((h, true)) if !held.contains(&h) => held.push(h),
+            Some((h, false)) => held.retain(|x| *x != h),
+            _ => {}
+        }
+    }
+    let Some(end) = events.last().map(|(t, _, _)| *t) else {
+        return;
+    };
+    events.extend(held.into_iter().map(|h| (end, h.release(), None)));
 }
 
 /// Drops the presses matching `pred` that have no release after them.
@@ -185,17 +219,23 @@ fn drop_unreleased(events: &mut Vec<Event>, pred: impl Fn(&Captured) -> bool) {
     events.retain(|_| k.next().unwrap_or(true));
 }
 
-/// The click on the GUI's Stop button: the last left press, and its release if recorded.
+/// A click that stopped the recording: the last left or right press, and its release if
+/// recorded.
 fn drop_stop_click(events: &mut Vec<Event>) {
-    let press = Captured::Button {
-        code: BTN_LEFT,
-        down: true,
-    };
-    if let Some(i) = events.iter().rposition(|(_, e, _)| *e == press) {
-        let release = Captured::Button {
-            code: BTN_LEFT,
-            down: false,
+    let found = events.iter().rposition(|(_, e, _)| {
+        matches!(
+            e,
+            Captured::Button {
+                code: BTN_LEFT | BTN_RIGHT,
+                down: true
+            }
+        )
+    });
+    if let Some(i) = found {
+        let Captured::Button { code, .. } = events[i].1 else {
+            return;
         };
+        let release = Captured::Button { code, down: false };
         if let Some(j) = events[i..].iter().position(|(_, e, _)| *e == release) {
             events.remove(i + j);
         }
@@ -500,7 +540,7 @@ mod tests {
         r.feed(t(520), key(KEY_LEFTALT, true));
         let trim = Trim {
             keys: vec![KEY_LEFTCTRL, KEY_LEFTALT],
-            stop_click: false,
+            stop_clicks: 0,
         };
         assert_eq!(
             r.finish(&trim),
@@ -532,7 +572,7 @@ mod tests {
         );
         let trim = Trim {
             keys: vec![],
-            stop_click: true,
+            stop_clicks: 1,
         };
         assert_eq!(
             r.finish(&trim),
@@ -540,6 +580,57 @@ mod tests {
                 StepAction::KeyTap {
                     key: k(KEY_R),
                     hold_ms: 20
+                },
+                0
+            )]
+        );
+    }
+
+    #[test]
+    fn a_key_still_held_at_the_stop_is_released_at_the_end() {
+        // Shift held down through the stop: the macro gets its release, so it isn't unsafe.
+        let mut r = Recorder::new(Options::default());
+        r.feed(t(0), key(KEY_LEFTSHIFT, true));
+        r.feed(t(100), key(KEY_A, true));
+        r.feed(t(130), key(KEY_A, false));
+        assert_eq!(
+            r.finish(&Trim::default()),
+            vec![
+                step(StepAction::KeyDown(k(KEY_LEFTSHIFT)), 100),
+                step(
+                    StepAction::KeyTap {
+                        key: k(KEY_A),
+                        hold_ms: 30
+                    },
+                    0
+                ),
+                step(StepAction::KeyUp(k(KEY_LEFTSHIFT)), 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tray_menu_clicks_are_trimmed() {
+        // A click of the macro, then the tray: a right click opens the menu, a left click
+        // chooses *Stop recording*, whose release may come after the stop.
+        let button = |code, down| Captured::Button { code, down };
+        let mut r = Recorder::new(Options::default());
+        r.feed(t(0), button(BTN_LEFT, true));
+        r.feed(t(50), button(BTN_LEFT, false));
+        r.feed(t(900), button(BTN_RIGHT, true));
+        r.feed(t(950), button(BTN_RIGHT, false));
+        r.feed(t(1500), button(BTN_LEFT, true));
+        let trim = Trim {
+            keys: vec![],
+            stop_clicks: 2,
+        };
+        assert_eq!(
+            r.finish(&trim),
+            vec![step(
+                StepAction::Click {
+                    button: k(BTN_LEFT),
+                    hold_ms: 50,
+                    position: None
                 },
                 0
             )]

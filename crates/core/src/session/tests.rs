@@ -1106,6 +1106,113 @@ fn controller1_virtualises_a_native_pad_and_a_kept_pad_holds_its_slot() {
     assert!(!o.iter().any(|o| matches!(o, Output::DestroyVirtual(_))));
 }
 
+/// Two pads, each with its own preset, both asleep: their virtual pads are kept.
+fn two_kept_pads() -> T {
+    let mut c = pad_config();
+    c.profiles.insert(
+        "pad".into(),
+        profile(
+            "Pad",
+            &[
+                ("xbox-one-controller/1", "q"),
+                ("xbox-one-controller/2", "q"),
+            ],
+        ),
+    );
+    let mut t = T::new(c, "pad");
+    t.add(3, pad_in_slot(1, 21));
+    t.add(4, pad_in_slot(2, 22));
+    t.send(Request::Engine(Input::DeviceGone(3)));
+    let o = t.send(Request::Engine(Input::DeviceGone(4)));
+    assert!(o.contains(&Output::PadsHeld(vec![
+        SlotRef::new("xbox-one-controller", 1),
+        SlotRef::new("xbox-one-controller", 2)
+    ])));
+    t
+}
+
+/// The configuration after forgetting `slot` (its profile entries, the ones above moved).
+fn forgotten(t: &T, forget: &Forget) -> Arc<Config> {
+    let mut c = (*t.s.config).clone();
+    for p in c.profiles.values_mut() {
+        forget.apply_to(&mut p.entries);
+    }
+    Arc::new(c)
+}
+
+#[test]
+fn forgetting_a_slot_destroys_its_kept_pad_and_moves_the_ones_above_and_back() {
+    let mut t = two_kept_pads();
+    let before = (*t.s.config).clone();
+    let forget = Forget::new(SlotRef::new("xbox-one-controller", 1), &[]);
+    let config = forgotten(&t, &forget);
+    let o = t.send(Request::Forget {
+        forget: forget.clone(),
+        undo: false,
+        variant: None,
+        config,
+    });
+    assert!(o.contains(&Output::DestroyVirtual(PAD_IDS)), "{o:?}");
+    assert!(!o.contains(&Output::DestroyVirtual(PAD_IDS + 1)), "{o:?}");
+    // Slot 2's kept pad is slot 1's now.
+    assert!(
+        o.contains(&Output::PadsHeld(vec![SlotRef::new(
+            "xbox-one-controller",
+            1
+        )])),
+        "{o:?}"
+    );
+    assert_eq!(
+        t.s.pad_slots(),
+        [(PAD_IDS + 1, Some(SlotRef::new("xbox-one-controller", 1)))]
+    );
+    // Its undo moves it back; the destroyed pad isn't made again.
+    let o = t.send(Request::Forget {
+        forget,
+        undo: true,
+        variant: None,
+        config: Arc::new(before),
+    });
+    assert!(
+        !o.iter().any(|o| matches!(o, Output::CreateVirtual(_))),
+        "{o:?}"
+    );
+    assert!(
+        o.contains(&Output::PadsHeld(vec![SlotRef::new(
+            "xbox-one-controller",
+            2
+        )])),
+        "{o:?}"
+    );
+    // Its pad wakes in its own slot 2 and drives it again.
+    let o = t.add(5, pad_in_slot(2, 23));
+    assert!(o.contains(&Output::PadAttached {
+        pad: PAD_IDS + 1,
+        device: Some(5)
+    }));
+}
+
+#[test]
+fn releasing_a_controller_destroys_only_its_kept_pad() {
+    let mut t = two_kept_pads();
+    let o = t.send(Request::ReleasePad(SlotRef::new("xbox-one-controller", 2)));
+    assert!(o.contains(&Output::DestroyVirtual(PAD_IDS + 1)), "{o:?}");
+    assert!(!o.contains(&Output::DestroyVirtual(PAD_IDS)), "{o:?}");
+    assert!(
+        o.contains(&Output::PadsHeld(vec![SlotRef::new(
+            "xbox-one-controller",
+            1
+        )])),
+        "{o:?}"
+    );
+    // A slot with no kept pad: nothing happens.
+    let o = t.send(Request::ReleasePad(SlotRef::new("xbox-one-controller", 2)));
+    assert!(
+        !o.iter().any(|o| matches!(o, Output::DestroyVirtual(_))),
+        "{o:?}"
+    );
+}
+
 // --- M3: macros -------------------------------------------------------------------------------
 
 fn with_macro(mut c: Config, id: &str, steps: &str) -> Config {
@@ -1335,6 +1442,60 @@ fn the_quick_record_combination_is_read_on_physical_keys_and_its_last_key_swallo
 }
 
 #[test]
+fn the_quick_record_combination_is_not_recorded_on_a_keyboard_only_read() {
+    // Ctrl+KP0 on the G910 under No preset (nothing grabbed): the desktop gets KP0, the
+    // recording doesn't, so the macro doesn't end on a press with no release.
+    use crate::recorder::{Options, Trim};
+    use ic_model::settings::QuickRecord;
+    const KEY_KP0: u16 = 82;
+    let mut c = config();
+    c.settings.quick_record = Some(QuickRecord::Keys(vec![
+        code("KEY_LEFTCTRL"),
+        code("KEY_KP0"),
+    ]));
+    let mut t = T::new(c, "desktop");
+    assert_eq!(grabs(&t.add(2, g910())), Vec::<u32>::new());
+    t.send(Request::RecordStart {
+        id: 3,
+        options: Options::default(),
+        ignore_focused: false,
+    });
+    let observed = |code, value| {
+        Request::Engine(Input::Observed {
+            node: G910,
+            ty: EV_KEY,
+            code,
+            value,
+        })
+    };
+    t.send(observed(KEY_R, 1));
+    t.at(30);
+    t.send(observed(KEY_R, 0));
+    t.at(500);
+    t.send(observed(29, 1));
+    let o = t.send(observed(KEY_KP0, 1));
+    assert!(o.contains(&Output::QuickRecord { trim: vec![29] }), "{o:?}");
+    let o = t.send(Request::RecordStop {
+        trim: Trim {
+            keys: vec![29],
+            stop_clicks: 0,
+        },
+    });
+    let Some(Output::RecordingEnded { steps, .. }) = o.first() else {
+        panic!("{o:?}")
+    };
+    assert_eq!(
+        steps.iter().map(|s| s.action.clone()).collect::<Vec<_>>(),
+        [ic_model::macros::StepAction::KeyTap {
+            key: Code::new(EventType::Key, KEY_R),
+            hold_ms: 30
+        }]
+    );
+    // Its release goes no further either.
+    assert!(t.send(observed(KEY_KP0, 0)).is_empty());
+}
+
+#[test]
 fn a_quick_record_button_replaces_its_mapping_and_never_grabs_by_itself() {
     use ic_model::settings::QuickRecord;
     let button = |input: &str| {
@@ -1392,4 +1553,118 @@ fn the_g910_mr_key_as_the_quick_record_button_never_unlocks_the_keyboard() {
     let o = t.key(HIDPP, g("MR"), 1);
     assert!(o.contains(&Output::QuickRecord { trim: vec![] }), "{o:?}");
     assert_eq!(keys(&o), []);
+}
+
+/// A mouse whose main node has keys too (`SPEC.md` §5.2 Keys and keyboard layout: some gaming
+/// mice): key capture only reads it.
+fn mouse_with_keys() -> DeviceInfo {
+    DeviceInfo {
+        slot: SlotRef::new("generic-mouse", 1),
+        definition: None,
+        nodes: vec![NodeInfo {
+            id: 30,
+            role: Some("main".into()),
+            keys: [KEY_1, KEY_2, 0x110, 0x111].into_iter().collect(),
+            rel: BTreeSet::from([0, 1, 8]),
+            axes: BTreeMap::new(),
+            vendor: false,
+        }],
+    }
+}
+
+fn observed(node: u32, code: u16, value: i32) -> Request {
+    Request::Engine(Input::Observed {
+        node,
+        ty: EV_KEY,
+        code,
+        value,
+    })
+}
+
+#[test]
+fn key_capture_grabs_keyboards_reads_mice_with_keys_and_streams_without_a_subscription() {
+    use ic_model::settings::QuickRecord;
+    let mut c = config();
+    c.settings.quick_record = Some(QuickRecord::Keys(vec![code("KEY_LEFTCTRL"), code("KEY_R")]));
+    let mut t = T::new(c, "games");
+    t.add(1, naga());
+    t.add(2, g910());
+    t.add(3, mouse_with_keys());
+    // The Naga's side panel and the G910's keys are grabbed for their presets already; the
+    // Naga's keyboard node (extra) isn't, and is grabbed for capture. Neither the Naga's main
+    // node (buttons only), the G910's HID++ node, nor the mouse with keys (pointer axes) is.
+    let o = t.send(Request::StartCapture);
+    let grabs: Vec<u32> = o
+        .iter()
+        .filter_map(|o| match o {
+            Output::CaptureGrab(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(grabs, [2]);
+    // A remapped key goes to capture: no mapping fires, nothing is emitted. Nor does the
+    // quick-record shortcut fire.
+    t.key(G910, KEY_LEFTCTRL, 1);
+    let o = t.key(G910, KEY_R, 1);
+    assert_eq!(streams(&o), ["in logitech-g910/1 keys/KEY_R 1"]);
+    assert!(!o.iter().any(|o| matches!(o, Output::QuickRecord { .. })));
+    let o = t.key(G910, KEY_A, 1);
+    assert_eq!(keys(&o), []);
+    assert_eq!(streams(&o), ["in logitech-g910/1 keys/KEY_A 1"]);
+    // The mouse's keys are captured, and reach the desktop too; its buttons aren't keys.
+    assert_eq!(
+        streams(&t.send(observed(30, KEY_1, 1))),
+        ["in generic-mouse/1 main/KEY_1 1"]
+    );
+    assert_eq!(
+        streams(&t.send(observed(30, 0x110, 1))),
+        Vec::<String>::new()
+    );
+    // Stopped: the keyboard grabbed for capture alone is released once its keys are up; the
+    // releases of captured keys are swallowed.
+    assert_eq!(
+        t.send(Request::StopCapture { at_once: false }),
+        [Output::UngrabWhenUp(2)]
+    );
+    for code in [KEY_A, KEY_R, KEY_LEFTCTRL] {
+        let o = t.key(G910, code, 0);
+        assert_eq!((keys(&o), streams(&o)), (vec![], vec![]));
+    }
+    assert_eq!(
+        streams(&t.send(observed(30, KEY_2, 1))),
+        Vec::<String>::new()
+    );
+    // The G910's mapping works again.
+    assert_eq!(keys(&t.key(G910, KEY_A, 1)), [(KEY_B, 1)]);
+    t.key(G910, KEY_A, 0);
+    // Subscribed to inputs: each captured key reaches the GUI once.
+    t.send(Request::Streams {
+        inputs: true,
+        outputs: false,
+    });
+    t.send(Request::StartCapture);
+    assert_eq!(
+        streams(&t.key(G910, KEY_A, 1)),
+        ["in logitech-g910/1 keys/KEY_A 1"]
+    );
+    assert_eq!(
+        streams(&t.send(observed(30, KEY_1, 0))),
+        ["in generic-mouse/1 main/KEY_1 0"]
+    );
+}
+
+#[test]
+fn key_capture_ends_by_itself_after_10_s() {
+    let mut t = T::new(config(), "desktop");
+    t.add(2, g910());
+    assert_eq!(t.send(Request::StartCapture), [Output::CaptureGrab(G910)]);
+    assert_eq!(t.s.next_deadline(), Some(Duration::from_secs(10)));
+    t.at(10_000);
+    assert_eq!(
+        t.send(Request::Engine(Input::Tick)),
+        [
+            Output::Ungrab(G910),
+            Output::CaptureEnded { timed_out: true }
+        ]
+    );
 }

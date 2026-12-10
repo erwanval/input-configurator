@@ -1,0 +1,19 @@
+# Written by hand (ROADMAP M4, SPEC §5.2 Controllers): a made-up USB racing wheel on pid.codes'
+# test id (1209:0003). Its buttons are joystick codes, not gamepad ones, so it has no standard
+# roles: listed as not supported yet and never virtualised. Not a recording of a real device.
+version = 1
+name = "Generic Test Wheel"
+
+[[nodes]]
+interface = 0
+name = "Generic Test Wheel"
+bus = "usb"
+vid = 0x1209
+pid = 0x0003
+version = 0x0100
+keys = ["BTN_TRIGGER", "BTN_THUMB", "BTN_THUMB2", "BTN_TOP", "BTN_TOP2", "BTN_PINKIE"]
+abs = [
+  { code = "ABS_X", min = 0, max = 1023, fuzz = 0, flat = 0, resolution = 0 },
+  { code = "ABS_Z", min = 0, max = 255, fuzz = 0, flat = 0, resolution = 0 },
+  { code = "ABS_RZ", min = 0, max = 255, fuzz = 0, flat = 0, resolution = 0 },
+]

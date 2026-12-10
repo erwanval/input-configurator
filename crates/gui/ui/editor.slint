@@ -1,0 +1,527 @@
+// The button editor (mockup v4, SPEC §5.1 Remapping model, §5.2 Behaviours): what a button does
+// and how it triggers. Changes apply at once (SPEC §7.4); Rust turns each one into a batch for
+// the service (ADR 0022).
+import { Theme } from "theme.slint";
+import { Icon, Button, LinkButton, Combo, Field, Switch, Seg, KeyFocus, FocusRing, Keycap, Slider, KeyField, TipArea, CutText } from "widgets.slint";
+import { Icons } from "shell.slint";
+
+export struct BehItem { name: string, desc: string, on: bool, info: bool, tl-in: string, tl-out: string, value: int }
+// A callout: 1 blue (information), 2 amber (warning), 3 red, 4 purple (Global button).
+export struct Callout { tone: int, text: string, action: string }
+
+// A row of the key list: a group's title (`group` set) or a key.
+export struct KeyRow { group: string, label: string, alias: string, code: string }
+
+export struct EditorState {
+    // nothing selected: the "Pick a button" placeholder
+    empty: bool,
+    title: string,
+    default-text: string,
+    footer: string,
+    // 0 editable, 1 No preset (create a preset), 2 No preset (except Global buttons), 3 quick record,
+    // 4 read-only (a broken file, a panel not supported yet)
+    mode: int,
+    lock-text: string,
+    // the Global button switch (Devices tab only)
+    global-shown: bool,
+    global-on: bool,
+    global-note: string,
+    replaced: string,
+    // 0 Default, 1 Key, 2 Mouse, 3 Controller, 4 Macro, 5 DPI, 6 Profile, 7 Disable
+    action: int,
+    dpi-allowed: bool,
+    // no macro exists yet: the Macro tile records a new one for this button
+    no-macros: bool,
+    can-reset: bool,
+    keys: [string],
+    capturing: bool,
+    capture-mods: string,
+    // the searchable key list (SPEC §5.2 Keys and keyboard layout)
+    keylist: bool,
+    keylist-rows: [KeyRow],
+    // Ctrl, Shift, Alt, Super held with the picked key
+    keylist-mods: [bool],
+    value-label: string,
+    options: [string],
+    option: string,
+    // Profile actions: 0 whole profile, 1 only this device's preset
+    scope: int,
+    // "Switch to": next / previous / a fixed one / a cycle list (SPEC §5.1 Remapping model)
+    switch-modes: [string],
+    switch-mode: string,
+    fixed-shown: bool,
+    target-options: [string],
+    target: string,
+    cycle-shown: bool,
+    cycle: [string],
+    cycle-add: [string],
+    restored: string,
+    behaviours: [BehItem],
+    interval-shown: bool,
+    interval-title: string,
+    interval-fixed: bool,
+    interval-ms: string,
+    interval-min: string,
+    interval-max: string,
+    interval-hint: string,
+    trigger-shown: bool,
+    trigger: int,
+    trigger-hint: string,
+    callouts: [Callout],
+}
+
+// ▲, ▼ or ✕ on a cycle list's row.
+component CycleButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 24px;
+    height: 24px;
+    y: 3px;
+    border-radius: 6px;
+    background: cta.has-hover && enabled ? Theme.panel3 : transparent;
+    opacity: enabled ? 1 : 0.3;
+    Text { text: root.glyph; font-size: 10px; color: Theme.muted; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    cta := TouchArea { mouse-cursor: enabled ? pointer : default; clicked => { if (root.enabled) { root.clicked(); } } }
+    ckf := KeyFocus { label: root.label; active: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: ckf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+component SectionTitle inherits Text {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.9px;
+    color: Theme.faint;
+}
+
+component Tile inherits Rectangle {
+    horizontal-stretch: 1;
+    min-width: 0px;
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> on;
+    in property <string> tip;
+    callback clicked;
+    height: 52px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: on ? Theme.accent : ta.has-hover ? Theme.line2 : Theme.line;
+    background: on ? Theme.accent-soft : Theme.panel2;
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        Icon { x: (parent.width - 18px) / 2; d: root.icon; color: on ? Theme.accent : Theme.muted; }
+        Text { text: root.text; font-size: 11.5px; color: on || ta.has-hover ? Theme.text : Theme.muted; horizontal-alignment: center; }
+    }
+    accessible-role: button;
+    accessible-label: "Action " + text;
+    accessible-description: tip;
+    accessible-item-selected: on;
+    accessible-action-default => { root.clicked(); }
+    ta := TipArea { tip: root.tip; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    kf := KeyFocus { label: "Action " + root.text; activate => { root.clicked(); } }
+    FocusRing { show: kf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+component Notice inherits Rectangle {
+    in property <Callout> c;
+    callback act;
+    property <color> fg: c.tone == 1 ? Theme.accent : c.tone == 2 ? Theme.warn : c.tone == 3 ? Theme.err : Theme.global;
+    background: c.tone == 1 ? Theme.accent-soft : c.tone == 2 ? Theme.warn-soft : c.tone == 3 ? Theme.err-soft : Theme.global-soft;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: fg.with-alpha(0.5);
+    height: nl.preferred-height;
+    nl := VerticalLayout {
+        padding: 9px;
+        padding-left: 11px;
+        spacing: 6px;
+        Text { text: c.text; wrap: word-wrap; font-size: 12px; color: Theme.text; accessible-role: AccessibleRole.text; accessible-label: "Notice"; accessible-value: self.text; }
+        if c.action != "": LinkButton { text: c.action; font-size: 12px; clicked => { root.act(); } }
+    }
+}
+
+export component Editor inherits Rectangle {
+    in property <EditorState> state;
+    callback set-action(int);
+    callback set-behaviour(int);
+    callback set-option(string);
+    callback set-scope(int);
+    callback set-target(string);
+    callback set-switch-mode(string);
+    // the quick-record button's "Change in Settings"
+    callback go-settings;
+    callback cycle-add(string);
+    // index, -1 up or 1 down
+    callback cycle-move(int, int);
+    callback cycle-remove(int);
+    callback set-interval(int, string);
+    callback set-interval-mode(bool);
+    callback set-trigger(int);
+    callback toggle-global;
+    callback reset;
+    callback create-preset;
+    callback capture;
+    callback toggle-keylist;
+    callback keylist-search(string);
+    callback keylist-mod(int);
+    callback pick-key(string);
+    callback callout-act(int);
+    // SPEC §5.1 Macros, From a button: *Edit ↗* and *Record a new macro for this button*.
+    callback macro-edit;
+    callback macro-new;
+    background: Theme.panel;
+    Rectangle { x: 0; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        if state.empty: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+            Icon { x: (parent.width - 40px) / 2; d: Icons.target; size: 40px; color: Theme.faint; }
+            Text { text: "Pick a button"; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
+            Text { text: "Click it on the drawing,\nor just press it on the device."; color: Theme.muted; horizontal-alignment: center; }
+        }
+        if !state.empty: Flickable {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                alignment: start;
+                HorizontalLayout {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: state.title; font-size: 15px; font-weight: 600; color: Theme.text; accessible-role: AccessibleRole.text; accessible-label: "Selected button"; accessible-value: self.text; }
+                        Text { text: "Default: " + state.default-text; font-size: 12px; color: Theme.muted; }
+                    }
+                    if state.can-reset && state.mode == 0: LinkButton { text: "Reset"; clicked => { root.reset(); } }
+                }
+                if state.mode == 1 || state.mode == 2 || state.mode == 3 || state.mode == 4: Rectangle {
+                    height: ll.preferred-height;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: Theme.line2;
+                    background: Theme.panel2;
+                    ll := VerticalLayout {
+                        padding: 12px;
+                        Text { text: state.lock-text; wrap: word-wrap; color: Theme.muted; accessible-role: AccessibleRole.text; accessible-label: "Read-only"; accessible-value: self.text; }
+                        if state.mode == 3: LinkButton { text: "Change in Settings"; font-size: 12px; clicked => { root.go-settings(); } }
+                    }
+                }
+                if state.mode == 3 && state.replaced != "": Text { text: state.replaced; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; accessible-role: AccessibleRole.text; accessible-label: "Replaced mapping"; accessible-value: self.text; }
+                if state.global-shown && (state.mode == 0 || state.mode == 2): Rectangle {
+                    height: 50px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: state.global-on ? Theme.global-line : Theme.line;
+                    background: state.global-on ? Theme.global-soft : Theme.panel2;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: "Global button"; font-weight: 500; color: Theme.text; }
+                            Text { text: "Same in every preset, except No preset"; font-size: 11.5px; color: Theme.muted; }
+                        }
+                        Switch { on: state.global-on; on-text: ""; off-text: ""; accessible-label: "Global button switch"; toggled => { root.toggle-global(); } }
+                    }
+                }
+                if state.global-shown && state.global-note != "": Text { text: state.global-note; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; accessible-role: AccessibleRole.text; accessible-label: "Not active in"; accessible-value: self.text; }
+                if state.global-shown && state.replaced != "": Text { text: state.replaced; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; accessible-role: AccessibleRole.text; accessible-label: "Replaced mapping"; accessible-value: self.text; }
+                if state.mode == 1 || state.mode == 2: Button { text: "+ Create a preset"; primary: true; clicked => { root.create-preset(); } }
+                if state.mode == 0: VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "WHAT IT DOES"; }
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "Default"; icon: "M4 12a8 8 0 1 0 3-6.2M4 4v4h4"; on: state.action == 0; clicked => { root.set-action(0); } }
+                            Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "Key"; icon: "M7 5h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM9 10h6M9 14h4"; on: state.action == 1; clicked => { root.set-action(1); } }
+                            Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "Mouse"; icon: "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 3v7M6 10h12"; on: state.action == 2; clicked => { root.set-action(2); } }
+                            Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "Controller"; icon: "M9.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M9.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M4.8 12a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M14.8 12a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0"; on: state.action == 3; clicked => { root.set-action(3); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Tile {
+                                horizontal-stretch: 1;
+                                width: (root.width - 32px - 18px) / 4;
+                                text: "Macro";
+                                icon: "M4 6h10M4 12h7M4 18h10M16 10l5 3-5 3z";
+                                on: state.action == 4;
+                                tip: "Turbo and macros may break the rules of online competitive games, and some games detect them from input timing.";
+                                clicked => { if (state.no-macros) { root.macro-new(); } else { root.set-action(4); } }
+                            }
+                            if state.dpi-allowed: Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "DPI"; icon: "M4 18h3M10 18V9M14 18V5M18 18v-6"; on: state.action == 5; clicked => { root.set-action(5); } }
+                            Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "Profile"; icon: "M4 8h13l-3-3M20 16H7l3 3"; on: state.action == 6; clicked => { root.set-action(6); } }
+                            Tile { horizontal-stretch: 1; width: (root.width - 32px - 18px) / 4; text: "Disable"; icon: "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M6.5 6.5l11 11"; on: state.action == 7; clicked => { root.set-action(7); } }
+                        }
+                    }
+                    if state.action == 1: VerticalLayout {
+                        spacing: 5px;
+                        Text { text: "Key or shortcut"; font-size: 12px; color: Theme.muted; }
+                        HorizontalLayout {
+                        spacing: 6px;
+                        KeyField {
+                            horizontal-stretch: 1;
+                            label: "Key or shortcut";
+                            capturing: state.capturing;
+                            mods: state.capture-mods;
+                            keys: state.keys;
+                            value-label: state.value-label;
+                            clicked => { root.capture(); }
+                        }
+                        Button {
+                            height: 40px;
+                            text: "List";
+                            primary: state.keylist;
+                            clicked => { root.toggle-keylist(); }
+                        }
+                        }
+                        if state.keylist: Rectangle {
+                            height: kl.preferred-height;
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: Theme.line2;
+                            background: Theme.bg;
+                            clip: true;
+                            kl := VerticalLayout {
+                                Field {
+                                    label: "Search keys";
+                                    placeholder: "Search: “A”, “Esc”, “Volume up”, “F13”…";
+                                    border-width: 0px;
+                                    edited(t) => { root.keylist-search(t); }
+                                    // Opened (with List or Ctrl+F), the list takes typing at once.
+                                    init => { self.focus-input(); }
+                                }
+                                Rectangle { height: 1px; background: Theme.line; }
+                                Flickable {
+                                    height: 170px;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        for r in state.keylist-rows: VerticalLayout {
+                                            if r.group != "": HorizontalLayout { padding-left: 10px; Text {
+                                                height: 22px;
+                                                text: r.group;
+                                                font-size: 10.5px;
+                                                letter-spacing: 0.7px;
+                                                color: Theme.faint;
+                                                vertical-alignment: bottom;
+                                            } }
+                                            if r.group == "": Rectangle {
+                                                height: 26px;
+                                                background: kta2.has-hover ? Theme.panel2 : transparent;
+                                                HorizontalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    spacing: 8px;
+                                                    VerticalLayout { alignment: center; Keycap { text: r.label; } }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    Text {
+                                                        // Slint has no tooltips: the code shows on hover.
+                                                        text: kta2.has-hover ? r.code : r.alias;
+                                                        min-width: 0px;
+                                                        overflow: elide;
+                                                        font-size: 11px;
+                                                        color: Theme.faint;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                accessible-role: button;
+                                                accessible-label: "Key " + r.label;
+                                                accessible-action-default => { root.pick-key(r.code); }
+                                                kta2 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-key(r.code); } }
+                                            }
+                                        }
+                                        if state.keylist-rows.length == 0: HorizontalLayout { padding-left: 10px; Text {
+                                            height: 26px;
+                                            text: "No key matches";
+                                            color: Theme.faint;
+                                            vertical-alignment: center;
+                                        } }
+                                    }
+                                }
+                                Rectangle { height: 1px; background: Theme.line; }
+                                HorizontalLayout {
+                                    padding: 6px;
+                                    padding-left: 10px;
+                                    spacing: 6px;
+                                    Text { text: "With:"; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+                                    for m[i] in ["Ctrl", "Shift", "Alt", "Super"]: Rectangle {
+                                        width: mt.preferred-width + 14px;
+                                        height: 22px;
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: state.keylist-mods[i] ? Theme.accent : Theme.line2;
+                                        background: state.keylist-mods[i] ? Theme.accent-soft : transparent;
+                                        mt := Text { text: m; font-size: 11.5px; color: Theme.text; }
+                                        accessible-role: checkbox;
+                                        accessible-label: "With " + m;
+                                        accessible-checked: state.keylist-mods[i];
+                                        accessible-action-default => { root.keylist-mod(i); }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.keylist-mod(i); } }
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: "Hover a key for its code";
+                                        font-size: 11px;
+                                        color: Theme.faint;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                        if state.capturing: Text {
+                            text: "Every key you press is captured, even Meta, Alt+Tab or Print, and none reaches the desktop. Hold modifiers first for a shortcut. Stops after 10 s without a key.";
+                            wrap: word-wrap;
+                            font-size: 11.5px;
+                            color: Theme.rec-text;
+                        }
+                    }
+                    if state.action == 2 || state.action == 3 || state.action == 4 || state.action == 5: VerticalLayout {
+                        spacing: 5px;
+                        Text { text: state.value-label; font-size: 12px; color: Theme.muted; }
+                        Combo { label: state.value-label; options: state.options; current: state.option; selected(o) => { root.set-option(o); } }
+                        if state.action == 4: HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            LinkButton { text: "Edit ↗"; accessible-label: "Edit the macro"; clicked => { root.macro-edit(); } }
+                            LinkButton { text: "+ Record a new macro for this button ↗"; clicked => { root.macro-new(); } }
+                        }
+                    }
+                    if state.action == 6: VerticalLayout {
+                        spacing: 6px;
+                        Seg { items: ["Whole profile", "Only this device's preset"]; current: state.scope; select(i) => { root.set-scope(i); } }
+                        Text { text: "Switch to"; font-size: 12px; color: Theme.muted; }
+                        Combo { label: "Switch to"; options: state.switch-modes; current: state.switch-mode; selected(o) => { root.set-switch-mode(o); } }
+                        if state.fixed-shown: Combo { label: "Target"; options: state.target-options; current: state.target; selected(o) => { root.set-target(o); } }
+                        if state.cycle-shown: VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Each press goes to the next one, wrapping around:"; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                            if state.cycle.length == 0: Text { text: "Empty list: add at least two."; font-size: 12px; color: Theme.faint; }
+                            for name[i] in state.cycle: Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: Theme.panel2;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
+                                    Text { text: i + 1; width: 16px; font-size: 11px; color: Theme.faint; vertical-alignment: center; }
+                                    Text { text: name; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                    CycleButton { glyph: "▲"; label: "Move " + name + " up"; enabled: i > 0; clicked => { root.cycle-move(i, -1); } }
+                                    CycleButton { glyph: "▼"; label: "Move " + name + " down"; enabled: i < state.cycle.length - 1; clicked => { root.cycle-move(i, 1); } }
+                                    CycleButton { glyph: "✕"; label: "Remove " + name; clicked => { root.cycle-remove(i); } }
+                                }
+                                accessible-role: list-item;
+                                accessible-label: "Cycle " + (i + 1) + ": " + name;
+                            }
+                            if state.cycle-add.length > 0: Combo { label: "Add to the cycle"; options: state.cycle-add; current: "+ Add…"; selected(o) => { root.cycle-add(o); } }
+                        }
+                    }
+                    if state.restored != "": Text { text: "↺ " + state.restored; font-size: 11px; color: Theme.ok; }
+                    if state.behaviours.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        padding-top: 8px;
+                        SectionTitle { text: "HOW IT TRIGGERS"; }
+                        for b in state.behaviours: Rectangle {
+                            height: bl.preferred-height;
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: b.on ? Theme.accent : bta.has-hover ? Theme.line2 : Theme.line;
+                            background: b.on ? Theme.accent-soft : Theme.panel2;
+                            bl := HorizontalLayout {
+                                padding: 8px;
+                                padding-left: 10px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        alignment: start;
+                                        Text { text: b.name; font-weight: 500; color: Theme.text; }
+                                        if b.info: Icon { y: (parent.height - 13px) / 2; size: 13px; d: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 11v6M12 7.5h.01"; color: Theme.faint; }
+                                    }
+                                    Text { text: b.desc; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; }
+                                }
+                                Rectangle {
+                                    width: 112px;
+                                    height: 34px;
+                                    Path { viewbox-width: 112; viewbox-height: 34; commands: b.tl-in; stroke: Theme.faint; stroke-width: 1.4px; fill: transparent; }
+                                    Path { viewbox-width: 112; viewbox-height: 34; commands: b.tl-out; stroke: Theme.accent; stroke-width: 1.4px; fill: transparent; }
+                                }
+                            }
+                            accessible-role: button;
+                            accessible-label: "Behaviour " + b.name;
+                            accessible-description: b.info ? "Turbo and macros may break the rules of online competitive games, and some games detect them from input timing." : b.desc;
+                            accessible-item-selected: b.on;
+                            accessible-action-default => { root.set-behaviour(b.value); }
+                            bta := TipArea { tip: b.info ? "Turbo and macros may break the rules of online competitive games, and some games detect them from input timing." : ""; mouse-cursor: pointer; clicked => { root.set-behaviour(b.value); } }
+                            bkf := KeyFocus { label: "Behaviour " + b.name; activate => { root.set-behaviour(b.value); } }
+                            FocusRing { show: bkf.ring; radius: 9px; width: parent.width + 6px; height: parent.height + 6px; }
+                        }
+                    }
+                    if state.interval-shown: Rectangle {
+                        height: il.preferred-height;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: Theme.bg;
+                        il := VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            Text { text: state.interval-title; font-size: 12px; color: Theme.muted; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Seg { small: true; items: ["Fixed", "Random"]; current: state.interval-fixed ? 0 : 1; select(i) => { root.set-interval-mode(i == 0); } }
+                            }
+                            if state.interval-fixed: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Field { width: 70px; label: "Interval"; text: state.interval-ms; input-type: number; align: right; committed(t) => { root.set-interval(0, t); } }
+                                Text { text: "ms"; color: Theme.muted; vertical-alignment: center; }
+                            }
+                            if !state.interval-fixed: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "Between"; color: Theme.muted; vertical-alignment: center; }
+                                Field { width: 64px; label: "Interval from"; text: state.interval-min; input-type: number; align: right; committed(t) => { root.set-interval(1, t); } }
+                                Text { text: "and"; color: Theme.muted; vertical-alignment: center; }
+                                Field { width: 64px; label: "Interval to"; text: state.interval-max; input-type: number; align: right; committed(t) => { root.set-interval(2, t); } }
+                                Text { text: "ms"; color: Theme.muted; vertical-alignment: center; }
+                            }
+                            Text { text: state.interval-hint; wrap: word-wrap; font-size: 11px; color: Theme.faint; }
+                        }
+                    }
+                    if state.trigger-shown: VerticalLayout {
+                        spacing: 6px;
+                        padding-top: 8px;
+                        SectionTitle { text: "TRIGGER PRESS POINT"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Slider { horizontal-stretch: 1; label: "Trigger press point"; minimum: 10; maximum: 90; value: state.trigger; committed(v) => { root.set-trigger(v); } }
+                            Text { text: state.trigger + " %"; width: 40px; color: Theme.text; vertical-alignment: center; }
+                        }
+                        Text { text: state.trigger-hint; wrap: word-wrap; font-size: 11px; color: Theme.faint; }
+                    }
+                }
+                for c[i] in state.callouts: Notice { c: c; act => { root.callout-act(i); } }
+            }
+        }
+        Rectangle {
+            height: 40px;
+            Rectangle { height: 1px; y: 0; background: Theme.line; }
+            CutText { x: 16px; width: parent.width - 32px; text: state.footer; font-size: 11.5px; color: Theme.faint; }
+        }
+    }
+}

@@ -1,0 +1,896 @@
+// The Macros tab (mockup v4 `rMacroSide`, `rMacroPage`; SPEC §5.1 Macros): the macro list with
+// multi-select, and the selected macro's draft: name, Save / Discard / Undo / Redo, "Used by",
+// the recorder, the delays, a timeline, the steps with their down/up pair lines, the inline step
+// editor and the add bar. Rust owns the draft and fills these models (ADR 0011).
+import { Theme } from "theme.slint";
+import { Icon, Button, LinkButton, Field, Seg, Combo, BrokenBox, Keycap, Marker, TipArea } from "widgets.slint";
+import { Icons } from "shell.slint";
+
+export struct MacroRow { id: string, name: string, sub: string, current: bool, picked: bool, unsafe-on: bool, dirty: bool, broken: bool }
+
+// A pair line in one step's margin: its lane, the part it draws (1 the down, 2 the up, 3 a step in
+// between), and whether its pair is selected (`on`) or another one is (`dim`).
+export struct GutLine { lane: int, part: int, on: bool, dim: bool, cat: int }
+
+export struct StepRow {
+    index: int,
+    // 0 keys, 1 mouse, 2 controller, 3 wait
+    cat: int,
+    icon: string,
+    text: string,
+    detail: string,
+    tip: string,
+    // "then wait": shown, exact or a range, its values, locked (Same for all) with its text
+    wait-shown: bool,
+    wait-range: bool,
+    wait-a: string,
+    wait-b: string,
+    wait-locked: bool,
+    wait-text: string,
+    selected: bool,
+    pair-hl: bool,
+    unpaired: bool,
+    unsafe-mark: bool,
+    offscreen: bool,
+    playing: bool,
+    lines: [GutLine],
+}
+
+export struct TimeBlock { x: float, w: float, cat: int, selected: bool, playing: bool }
+
+export struct KeyChoice { label: string, code: string }
+
+// The inline editor of the one selected step.
+export struct StepEdit {
+    shown: bool,
+    index: int,
+    types: [string],
+    type-name: string,
+    // 1 key, 2 mouse button, 3 controller button, 4 wheel, 5 move by, 6 move to, 0 nothing more
+    kind: int,
+    key: string,
+    capturing: bool,
+    key-query: string,
+    key-choices: [KeyChoice],
+    buttons: [string],
+    button: string,
+    has-hold: bool,
+    hold: string,
+    has-pos: bool,
+    pos: string,
+    wheel-up: bool,
+    notches: string,
+    x: string,
+    y: string,
+    kde: bool,
+    // *Read the cursor in 3 s* (a position, KDE only): offered, and its countdown while it runs
+    can-read: bool,
+    reading: string,
+    // where the cursor is now, while a position step is selected ("Cursor now: 1612, 448")
+    live: string,
+}
+
+export struct MacroPage {
+    shown: bool,
+    id: string,
+    name: string,
+    name-error: string,
+    dirty: bool,
+    can-undo: bool,
+    can-redo: bool,
+    can-save: bool,
+    save-text: string,
+    // the back-to-button banner (SPEC §5.1 Macros: From a button)
+    ret: string,
+    used-by: [string],
+    used-more: string,
+    used-tip: string,
+    unsafe-on: bool,
+    recording: bool,
+    rec-enabled: bool,
+    rec-tip: string,
+    rec-note: string,
+    ignore-focus: bool,
+    rec-move: bool,
+    rec-pos: bool,
+    kde: bool,
+    per-step: bool,
+    same-range: bool,
+    same-a: string,
+    same-b: string,
+    // the screen layout chip (SPEC §5.2 Macros): 0 same as now, 1 differs, 2 a step is off-screen
+    layout: string,
+    layout-now: string,
+    layout-state: int,
+    layout-warn: string,
+    multi: string,
+    multi-note: string,
+    multi-wait: bool,
+    multi-range: bool,
+    multi-a: string,
+    multi-b: string,
+    multi-hold: string,
+    total: string,
+    blocks: [TimeBlock],
+    steps: [StepRow],
+    lanes: int,
+    edit: StepEdit,
+    add-at: string,
+    paste: string,
+    pad-note: string,
+    broken: string,
+    broken-path: string,
+    broken-error: string,
+}
+
+global MacroColors {
+    out property <[color]> cat: [#4cc3c7, #c08cff, #63c77a, Theme.faint];
+}
+
+// A checkbox (mockup v4 `.cb`).
+export component Check inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    callback toggled;
+    height: 24px;
+    width: cl.preferred-width;
+    opacity: enabled ? 1 : 0.45;
+    cl := HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            width: 15px;
+            height: 15px;
+            y: (parent.height - 15px) / 2;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: on ? Theme.accent : Theme.line2;
+            background: on ? Theme.accent : Theme.bg;
+            if on: Text { text: "✓"; font-size: 11px; color: Theme.on-accent; }
+        }
+        Text { text: root.text; font-size: 12.5px; color: Theme.text; vertical-alignment: center; }
+    }
+    accessible-role: checkbox;
+    accessible-label: text;
+    accessible-checked: on;
+    accessible-enabled: enabled;
+    accessible-description: tip;
+    accessible-action-default => { if (enabled) { root.toggled(); } }
+    TipArea { tip: root.tip; mouse-cursor: enabled ? pointer : default; clicked => { if (root.enabled) { root.toggled(); } } }
+}
+
+// A delay: one value, or a random range, with the button that switches between them.
+component DelayInput inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> range;
+    in property <string> a;
+    in property <string> b;
+    in property <bool> locked;
+    callback set(string, string);
+    callback toggle;
+    spacing: 4px;
+    alignment: start;
+    Field { width: 58px; height: 26px; align: right; label: root.label; text: root.a; committed(t) => { if (t != root.a) { root.set(t, root.range ? root.b : ""); } } }
+    if root.range: Text { text: "–"; color: Theme.faint; vertical-alignment: center; }
+    if root.range: Field { width: 58px; height: 26px; align: right; label: root.label + " to"; text: root.b; committed(t) => { if (t != root.b) { root.set(root.a, t); } } }
+    Text { text: "ms"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        y: 2px;
+        border-radius: 5px;
+        background: rta.has-hover ? Theme.panel3 : transparent;
+        Text { text: root.range ? "=" : "↔"; color: Theme.muted; }
+        accessible-role: button;
+        accessible-label: root.range ? root.label + ": use an exact value" : root.label + ": use a random range";
+        accessible-action-default => { root.toggle(); }
+        rta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
+    }
+}
+
+export component MacroList inherits Rectangle {
+    in property <[MacroRow]> rows;
+    in property <int> picked;
+    callback select(string, bool, bool);
+    callback select-all;
+    callback new;
+    callback bulk-delete;
+    callback bulk-export;
+    callback import;
+    background: Theme.panel;
+    // Ctrl+A selects every macro once the list has the focus (a click on a row gives it).
+    lfs := FocusScope {
+        key-pressed(ev) => {
+            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "a" || ev.text == "A")) { root.select-all(); return accept; }
+            return reject;
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            Text { text: "MACROS · " + root.rows.length; font-size: 11px; font-weight: 600; letter-spacing: 0.9px; color: Theme.faint; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: "+ New"; height: 26px; font-size: 12px; accessible-label: "New macro"; clicked => { root.new(); } }
+        }
+        if root.picked > 1: Rectangle {
+            height: 32px;
+            border-radius: 7px;
+            background: Theme.accent-soft;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                Text { text: root.picked + " selected"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; accessible-role: AccessibleRole.text; accessible-label: "Macros selected"; accessible-value: self.text; }
+                LinkButton { text: "Export…"; accessible-label: "Export the selected macros"; vertical-alignment: center; clicked => { root.bulk-export(); } }
+                Text { text: "  "; }
+                LinkButton { text: "Delete…"; accessible-label: "Delete the selected macros"; vertical-alignment: center; clicked => { root.bulk-delete(); } }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for r in root.rows: Rectangle {
+                    height: 44px;
+                    border-radius: 7px;
+                    border-width: r.current || r.picked ? 1px : 0px;
+                    border-color: Theme.accent-line;
+                    background: r.current ? Theme.accent-soft : r.picked ? Theme.sel-bg : rta.has-hover ? Theme.panel2 : transparent;
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if r.broken: Text { text: "⚠"; color: Theme.warn; }
+                            mn := Text { text: r.name; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                            // Its tip is the row's: a TouchArea on the marker would take the row's clicks.
+                            if r.unsafe-on: Marker { tone: 2; text: "unsafe"; }
+                            if r.dirty: Rectangle { width: 8px; height: 8px; y: 5px; border-radius: 4px; background: Theme.warn; }
+                        }
+                        Text { text: r.sub; font-size: 11px; color: Theme.faint; overflow: elide; }
+                    }
+                    accessible-role: list-item;
+                    accessible-label: "Macro " + r.name;
+                    accessible-item-selected: r.current || r.picked;
+                    accessible-description: r.sub;
+                    accessible-action-default => { root.select(r.id, false, false); }
+                    rta := TipArea {
+                        tip: (mn.preferred-width > mn.width + 0.5px ? r.name + (r.unsafe-on ? "\n" : "") : "") + (r.unsafe-on ? "Allow unsafe macro is on: it may hold a key until it ends" : "");
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                                lfs.focus();
+                                root.select(r.id, ev.modifiers.control, ev.modifiers.shift);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout { alignment: start; LinkButton { text: "↓ Import…"; font-size: 12px; accessible-label: "Import…"; clicked => { root.import(); } } }
+            Text { text: "Ctrl / Shift / Ctrl+Shift+click to select several"; wrap: word-wrap; font-size: 11px; color: Theme.faint; }
+        }
+    }
+}
+
+// One step of the list, with its pair lines, its "then wait", Duplicate and Delete, and below it
+// the inline editor when it is the only one selected.
+component StepLine inherits Rectangle {
+    in property <StepRow> s;
+    in property <int> lanes;
+    in property <bool> dragging;
+    callback clicked(bool, bool);
+    callback duplicate;
+    callback delete;
+    callback set-wait(string, string);
+    callback toggle-wait;
+    callback grip-down;
+    callback grip-moved(length);
+    callback grip-up(length);
+    property <length> gut: max(22px, 8px + root.lanes * 8px + 6px);
+    property <color> tint: MacroColors.cat[s.cat];
+    height: 36px;
+    border-radius: 8px;
+    border-width: s.selected ? 1px : s.pair-hl ? 1px : 0px;
+    border-color: s.selected ? Theme.accent-line : root.tint;
+    background: s.playing ? Theme.mapped-soft : s.selected ? Theme.sel-bg : s.offscreen ? Theme.err-soft : rta.has-hover ? Theme.panel2 : Theme.panel;
+    opacity: dragging ? 0.6 : 1;
+    if s.unsafe-mark: Rectangle { x: 0; width: 3px; background: Theme.warn; border-radius: 1.5px; }
+    rta := TipArea {
+        tip: (stt.preferred-width > stt.width + 0.5px || std.preferred-width > std.width + 0.5px ? s.text + " " + s.detail + (s.tip != "" ? "\n" : "") : "") + s.tip;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                root.clicked(ev.modifiers.control, ev.modifiers.shift);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-right: 6px;
+        spacing: 0px;
+        // the grip and the number
+        Rectangle {
+            width: 44px;
+            HorizontalLayout {
+                padding-left: 6px;
+                spacing: 4px;
+                Rectangle {
+                    width: 12px;
+                    for i in 6: Rectangle {
+                        x: mod(i, 2) * 6px;
+                        y: (parent.height - 14px) / 2 + floor(i / 2) * 5px + 1px;
+                        width: 3px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: Theme.faint;
+                    }
+                    TouchArea {
+                        mouse-cursor: move;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down) { root.grip-down(); }
+                            if (ev.kind == PointerEventKind.up) { root.grip-up(self.mouse-y - self.pressed-y); }
+                        }
+                        moved => { root.grip-moved(self.mouse-y - self.pressed-y); }
+                    }
+                }
+                Text { text: s.index + 1; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; }
+            }
+        }
+        // the pair lines
+        Rectangle {
+            width: root.gut;
+            for l in s.lines: Rectangle {
+                x: 8px + l.lane * 8px;
+                y: l.part == 1 ? root.height / 2 : 0;
+                width: l.on ? 3px : 2px;
+                height: l.part == 3 ? root.height : root.height / 2;
+                background: MacroColors.cat[l.cat];
+                opacity: l.dim ? 0.25 : 1;
+            }
+            for l in s.lines: Rectangle {
+                visible: l.part != 3;
+                x: 4px + l.lane * 8px;
+                y: root.height / 2 - 5px;
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                border-width: 2px;
+                border-color: MacroColors.cat[l.cat];
+                background: l.part == 1 ? MacroColors.cat[l.cat] : Theme.panel;
+                opacity: l.dim ? 0.35 : 1;
+            }
+            if s.unpaired: Text { x: 4px; text: "⚠"; color: Theme.warn; vertical-alignment: center; height: root.height; }
+        }
+        // the icon
+        Rectangle {
+            width: 34px;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                x: 2px;
+                y: (parent.height - 24px) / 2;
+                border-radius: 6px;
+                background: root.tint.with-alpha(0.18);
+                Icon { d: s.icon; size: 15px; color: root.tint; }
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            stt := Text { text: s.text; color: Theme.text; vertical-alignment: center; overflow: elide; }
+            std := Text { text: s.detail; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        }
+        if s.wait-shown: HorizontalLayout {
+            width: 270px;
+            alignment: end;
+            spacing: 6px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            Text { text: "then wait"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+            if s.wait-locked: Text { text: s.wait-text; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+            if !s.wait-locked: DelayInput {
+                label: "Step " + (s.index + 1) + " then wait";
+                range: s.wait-range;
+                a: s.wait-a;
+                b: s.wait-b;
+                set(a, b) => { root.set-wait(a, b); }
+                toggle => { root.toggle-wait(); }
+            }
+        }
+        if !s.wait-shown: Text { width: 270px; text: "end"; font-size: 12px; color: Theme.faint; vertical-alignment: center; horizontal-alignment: right; }
+        Rectangle { width: 8px; }
+        Rectangle {
+            width: 22px;
+            Text { text: "⧉"; color: dta.has-hover ? Theme.text : Theme.faint; }
+            accessible-role: button;
+            accessible-label: "Duplicate step " + (s.index + 1);
+            accessible-action-default => { root.duplicate(); }
+            dta := TouchArea { mouse-cursor: pointer; clicked => { root.duplicate(); } }
+        }
+        Rectangle {
+            width: 22px;
+            Text { text: "✕"; color: xta.has-hover ? Theme.err : Theme.faint; }
+            accessible-role: button;
+            accessible-label: "Delete step " + (s.index + 1);
+            accessible-action-default => { root.delete(); }
+            xta := TouchArea { mouse-cursor: pointer; clicked => { root.delete(); } }
+        }
+    }
+    accessible-role: list-item;
+    accessible-label: "Step " + (s.index + 1);
+    accessible-value: s.text + (s.detail != "" ? " " + s.detail : "");
+    accessible-description: s.tip;
+    accessible-item-selected: s.selected;
+    accessible-action-default => { root.clicked(false, false); }
+}
+
+component SmallLabel inherits Text { font-size: 11px; color: Theme.faint; }
+
+// The inline editor of one step (mockup v4 `stepEditor`).
+component StepEditor inherits Rectangle {
+    in property <StepEdit> e;
+    callback set-type(string);
+    callback set-field(string, string);
+    callback capture;
+    callback key-search(string);
+    callback pick-key(string);
+    callback read-cursor;
+    height: el.preferred-height;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.accent-line;
+    background: Theme.panel2;
+    el := VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 3px;
+                width: 210px;
+                SmallLabel { text: "Step type"; }
+                Combo { label: "Step type"; options: e.types; current: e.type-name; selected(o) => { root.set-type(o); } }
+            }
+            if e.kind == 1: VerticalLayout {
+                spacing: 3px;
+                width: 200px;
+                SmallLabel { text: "Key"; }
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: e.capturing ? 2px : 1px;
+                    border-color: e.capturing ? Theme.rec : kta.has-hover ? Theme.accent : Theme.line2;
+                    background: e.capturing ? Theme.rec-soft : Theme.bg;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        if e.capturing: Text { text: "● Press a key…"; color: Theme.rec-text; vertical-alignment: center; }
+                        if !e.capturing: VerticalLayout { alignment: center; Keycap { text: e.key; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: e.capturing ? "✕ Cancel" : "Change"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Step key";
+                    accessible-value: e.capturing ? "listening" : e.key;
+                    accessible-action-default => { root.capture(); }
+                    kta := TouchArea { mouse-cursor: pointer; clicked => { root.capture(); } }
+                }
+            }
+            if e.kind == 2 || e.kind == 3: VerticalLayout {
+                spacing: 3px;
+                width: 200px;
+                SmallLabel { text: e.kind == 2 ? "Button" : "Controller button"; }
+                Combo { label: e.kind == 2 ? "Mouse button" : "Controller button"; options: e.buttons; current: e.button; selected(o) => { root.set-field("button", o); } }
+            }
+            if e.has-hold: VerticalLayout {
+                spacing: 3px;
+                width: 90px;
+                SmallLabel { text: "Hold (ms)"; }
+                Field { height: 34px; label: "Hold (ms)"; align: right; text: e.hold; committed(t) => { if (t != e.hold) { root.set-field("hold", t); } } }
+            }
+            if e.has-pos: VerticalLayout {
+                spacing: 3px;
+                width: 110px;
+                SmallLabel { text: "At position"; }
+                Field { height: 34px; label: "At position"; text: e.pos; committed(t) => { if (t != e.pos) { root.set-field("pos", t); } } }
+            }
+            if e.kind == 4: VerticalLayout {
+                spacing: 3px;
+                width: 120px;
+                SmallLabel { text: "Direction"; }
+                Combo { label: "Wheel direction"; options: ["Up", "Down"]; current: e.wheel-up ? "Up" : "Down"; selected(o) => { root.set-field("dir", o); } }
+            }
+            if e.kind == 4: VerticalLayout {
+                spacing: 3px;
+                width: 80px;
+                SmallLabel { text: "Notches"; }
+                Field { height: 34px; label: "Notches"; align: right; text: e.notches; committed(t) => { if (t != e.notches) { root.set-field("notches", t); } } }
+            }
+            if e.kind == 5 || e.kind == 6: VerticalLayout {
+                spacing: 3px;
+                width: 90px;
+                SmallLabel { text: e.kind == 5 ? "Right (units)" : "X"; }
+                Field { height: 34px; label: e.kind == 5 ? "Right (units)" : "X"; align: right; text: e.x; committed(t) => { if (t != e.x) { root.set-field("x", t); } } }
+            }
+            if e.kind == 5 || e.kind == 6: VerticalLayout {
+                spacing: 3px;
+                width: 90px;
+                SmallLabel { text: e.kind == 5 ? "Down (units)" : "Y"; }
+                Field { height: 34px; label: e.kind == 5 ? "Down (units)" : "Y"; align: right; text: e.y; committed(t) => { if (t != e.y) { root.set-field("y", t); } } }
+            }
+        }
+        if e.kind == 1: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Field { width: 210px; height: 28px; label: "Search keys"; placeholder: "Or search: “Esc”, “F13”…"; text: e.key-query; edited(t) => { root.key-search(t); } }
+            for k in e.key-choices: Rectangle {
+                width: kc.preferred-width;
+                height: 28px;
+                kc := VerticalLayout { alignment: center; Keycap { text: k.label; } }
+                accessible-role: button;
+                accessible-label: "Key " + k.label;
+                accessible-action-default => { root.pick-key(k.code); }
+                TouchArea { mouse-cursor: pointer; clicked => { root.pick-key(k.code); } }
+            }
+        }
+        if e.kind == 5: Text { text: "Units aren’t pixels: the desktop applies pointer acceleration. For an exact spot, use “Move cursor to position”."; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; }
+        if e.can-read: HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Button {
+                text: e.reading != "" ? "Cancel" : "⌖ Read the cursor in 3 s";
+                height: 28px;
+                font-size: 12px;
+                accessible-label: e.reading != "" ? "Cancel reading the cursor" : "Read the cursor in 3 s";
+                tip: "Point at the spot, anywhere on your screens, and wait: the position is read through KDE.";
+                clicked => { root.read-cursor(); }
+            }
+            Text {
+                text: e.reading != "" ? e.reading : "Point at the spot and wait: no need to click.";
+                font-size: 12px;
+                color: e.reading != "" ? Theme.accent : Theme.faint;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Cursor reading";
+                accessible-value: self.text;
+            }
+            if e.live != "": Text {
+                text: e.live;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Cursor now";
+                accessible-value: self.text;
+            }
+        }
+        if e.kind == 6: Text { text: "In KDE’s logical pixels, across all screens. For the desktop and games that use its cursor: a game that captures the pointer ignores it."; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; }
+    }
+}
+
+export component MacroPageView inherits Rectangle {
+    in property <MacroPage> page;
+    callback rename(string);
+    callback undo;
+    callback redo;
+    callback discard;
+    callback save;
+    callback cancel-return;
+    callback duplicate;
+    callback export;
+    callback delete;
+    callback goto-user(int);
+    callback toggle-unsafe;
+    callback record;
+    callback toggle-option(int);
+    callback delay-mode(int);
+    callback set-delay(string, string, string);
+    callback toggle-range(string);
+    callback step-click(int, bool, bool);
+    callback box-select(float, float, bool);
+    callback step-duplicate(int);
+    callback step-delete(int);
+    callback multi(string);
+    callback paste;
+    callback add(int);
+    callback preview;
+    callback drag(int, int);
+    callback set-type(string);
+    callback set-field(string, string);
+    callback capture;
+    callback key-search(string);
+    callback pick-key(string);
+    callback read-cursor;
+    callback key(string, bool, bool, bool) -> bool;
+    callback reset-file(string);
+    property <length> row-h: 38px;
+    property <int> dragging: -1;
+    property <length> drag-dy;
+    property <length> box-x0: -1px;
+    property <length> box-x1;
+    fs := FocusScope {
+        key-pressed(ev) => {
+            if (ev.text == Key.Delete) { return root.key("delete", false, false, false) ? accept : reject; }
+            if (ev.text == Key.UpArrow && ev.modifiers.alt) { return root.key("up", false, false, true) ? accept : reject; }
+            if (ev.text == Key.DownArrow && ev.modifiers.alt) { return root.key("down", false, false, true) ? accept : reject; }
+            if (ev.modifiers.control && !ev.modifiers.alt) { return root.key(ev.text, true, ev.modifiers.shift, ev.modifiers.alt) ? accept : reject; }
+            return reject;
+        }
+        VerticalLayout {
+            if root.page.ret != "": Rectangle {
+                height: 36px;
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 10px;
+                    Text { text: "↩ " + root.page.ret; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; accessible-role: AccessibleRole.text; accessible-label: "Back to the button"; accessible-value: self.text; }
+                    LinkButton { text: "Cancel and go back"; vertical-alignment: center; clicked => { root.cancel-return(); } }
+                }
+            }
+            if root.page.broken != "": VerticalLayout {
+                padding: 18px;
+                BrokenBox { text: root.page.broken; path: root.page.broken-path; error: root.page.broken-error; reset(p) => { root.reset-file(p); } }
+                Rectangle { vertical-stretch: 1; }
+            }
+            if root.page.broken == "": VerticalLayout {
+                padding: 14px;
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 9px;
+                // name, Undo / Redo / Discard / Save, Duplicate / Delete
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field {
+                        width: 280px;
+                        height: 34px;
+                        font-size: 16px;
+                        label: "Macro name";
+                        text: root.page.name;
+                        committed(t) => { if (t != root.page.name) { root.rename(t); } }
+                    }
+                    if root.page.name-error != "": Text { text: root.page.name-error; font-size: 12px; color: Theme.err; vertical-alignment: center; overflow: elide; }
+                    if root.page.dirty: Text { text: "Unsaved changes"; font-size: 12px; color: Theme.warn; vertical-alignment: center; accessible-role: AccessibleRole.text; accessible-label: "Unsaved changes"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "↶ Undo"; accessible-label: "Undo in this draft"; enabled: root.page.can-undo; clicked => { root.undo(); } }
+                    Button { text: "↷ Redo"; accessible-label: "Redo in this draft"; enabled: root.page.can-redo; clicked => { root.redo(); } }
+                    Button { text: "Discard"; enabled: root.page.dirty && root.page.ret == ""; clicked => { root.discard(); } }
+                    Button { text: root.page.save-text; primary: true; enabled: root.page.can-save; clicked => { root.save(); } }
+                    Button { text: "⧉ Duplicate"; enabled: root.page.ret == ""; accessible-label: "Duplicate macro"; clicked => { root.duplicate(); } }
+                    Button { text: "↑ Export…"; enabled: root.page.ret == ""; accessible-label: "Export this macro…"; clicked => { root.export(); } }
+                    Button { text: "Delete…"; enabled: root.page.ret == ""; accessible-label: "Delete macro"; clicked => { root.delete(); } }
+                }
+                // used by, Allow unsafe macro
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Used by:"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                    if root.page.used-by.length == 0: Text { text: "no button yet"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+                    for u[i] in root.page.used-by: Rectangle {
+                        height: 22px;
+                        y: 1px;
+                        width: ut.preferred-width + 16px;
+                        border-radius: 11px;
+                        background: uta.has-hover ? Theme.panel3 : Theme.panel2;
+                        ut := Text { text: u; font-size: 12px; color: Theme.text; }
+                        accessible-role: button;
+                        accessible-label: "Go to " + u;
+                        accessible-action-default => { root.goto-user(i); }
+                        uta := TouchArea { mouse-cursor: pointer; clicked => { root.goto-user(i); } }
+                    }
+                    if root.page.used-more != "": Text { text: root.page.used-more; font-size: 12px; color: Theme.muted; vertical-alignment: center; accessible-description: root.page.used-tip; TipArea { tip: root.page.used-tip; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Check {
+                        on: root.page.unsafe-on;
+                        text: "Allow unsafe macro";
+                        tip: "Lets a key up come before its key down, or stay unpaired. A key can then stay held until the macro ends (the app always releases everything at the end).";
+                        toggled => { root.toggle-unsafe(); }
+                    }
+                }
+                // the recorder and the delays
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: rl.preferred-width + 22px;
+                        height: 30px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: root.page.recording ? Theme.rec : Theme.rec-line;
+                        background: root.page.recording ? Theme.rec : Theme.rec-soft;
+                        opacity: root.page.rec-enabled ? 1 : 0.45;
+                        rl := Text { text: root.page.recording ? "■ Stop" : "● Record"; font-weight: 600; color: root.page.recording ? #ffffff : Theme.rec-text; }
+                        accessible-role: button;
+                        accessible-label: root.page.recording ? "Stop" : "Record";
+                        accessible-enabled: root.page.rec-enabled;
+                        accessible-description: root.page.rec-tip;
+                        accessible-action-default => { if (root.page.rec-enabled) { root.record(); } }
+                        TipArea { tip: root.page.rec-tip; mouse-cursor: root.page.rec-enabled ? pointer : default; clicked => { if (root.page.rec-enabled) { root.record(); } } }
+                    }
+                    Check { y: 3px; on: root.page.ignore-focus; text: "Ignore input while this window has focus"; tip: "So you can press Record, switch to the game, come back and press Stop without recording that."; toggled => { root.toggle-option(0); } }
+                    Check { y: 3px; on: root.page.rec-move; text: "Mouse movement"; toggled => { root.toggle-option(1); } }
+                    Check {
+                        y: 3px;
+                        on: root.page.rec-pos && root.page.kde;
+                        enabled: root.page.kde;
+                        text: "Cursor position on clicks (KDE)";
+                        tip: root.page.kde ? "Each recorded click stores where the cursor was." : "Needs KDE Plasma: the app can’t read the cursor position on this desktop.";
+                        toggled => { root.toggle-option(2); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: "Delays"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                    Seg { items: ["Per step", "Same for all"]; current: root.page.per-step ? 0 : 1; select(i) => { root.delay-mode(i); } }
+                    if !root.page.per-step: DelayInput {
+                        label: "Delay after every step";
+                        range: root.page.same-range;
+                        a: root.page.same-a;
+                        b: root.page.same-b;
+                        set(a, b) => { root.set-delay("same", a, b); }
+                        toggle => { root.toggle-range("same"); }
+                    }
+                }
+                if root.page.rec-tip != "" && !root.page.rec-enabled: Text { text: root.page.rec-tip; font-size: 11.5px; color: Theme.faint; }
+                if root.page.recording: Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.rec-line;
+                    background: Theme.rec-soft;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Text { text: "● Recording"; font-weight: 700; color: Theme.rec-text; vertical-alignment: center; }
+                        Text { text: root.page.rec-note; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: AccessibleRole.text; accessible-label: "Recording"; accessible-value: self.text; }
+                    }
+                }
+                if root.page.layout != "": HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Marker { tone: root.page.layout-state == 2 ? 3 : root.page.layout-state == 1 ? 2 : 0; text: root.page.layout; tooltip: "Positions are in KDE’s logical pixels, across all screens. This is the screen layout the macro was recorded or created on."; }
+                    if root.page.layout-now != "": Marker { tone: 0; text: root.page.layout-now; }
+                    if root.page.layout-warn != "": Text { text: root.page.layout-warn; font-size: 12px; color: root.page.layout-state == 2 ? Theme.err : Theme.muted; vertical-alignment: center; accessible-role: AccessibleRole.text; accessible-label: "Screen layout"; accessible-value: self.text; }
+                }
+                if root.page.multi != "": Rectangle {
+                    height: 40px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.accent-line;
+                    background: Theme.sel-bg;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text { text: root.page.multi; font-weight: 700; color: Theme.text; vertical-alignment: center; accessible-role: AccessibleRole.text; accessible-label: "Steps selected"; accessible-value: self.text; }
+                        if root.page.multi-note != "": Text { text: root.page.multi-note; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                        if root.page.multi-wait: Text { text: "then wait"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+                        if root.page.multi-wait: DelayInput {
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            label: "Selected steps then wait";
+                            range: root.page.multi-range;
+                            a: root.page.multi-a;
+                            b: root.page.multi-b;
+                            set(a, b) => { root.set-delay("multi", a, b); }
+                            toggle => { root.toggle-range("multi"); }
+                        }
+                        if root.page.multi-hold != "": Text { text: "hold"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+                        if root.page.multi-hold != "": Field { width: 64px; height: 26px; y: 7px; align: right; label: "Selected steps hold (ms)"; text: root.page.multi-hold; committed(t) => { if (t != root.page.multi-hold) { root.set-field("multi-hold", t); } } }
+                        Rectangle { horizontal-stretch: 1; }
+                        for op in ["Duplicate", "Copy", "Cut", "Delete"]: VerticalLayout {
+                            alignment: center;
+                            Button { text: op; height: 26px; font-size: 12px; accessible-label: op + " the selected steps"; clicked => { root.multi(op); } }
+                        }
+                    }
+                }
+                // the timeline: click a block, or drag across to select several
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: Theme.bg;
+                    clip: true;
+                    for b in root.page.blocks: Rectangle {
+                        x: 6px + b.x * (parent.width - 70px);
+                        y: 7px;
+                        width: max(3px, b.w * (parent.width - 70px));
+                        height: 20px;
+                        border-radius: 3px;
+                        background: b.playing ? Theme.mapped : MacroColors.cat[b.cat].with-alpha(b.selected ? 0.95 : 0.45);
+                        border-width: b.selected ? 1px : 0px;
+                        border-color: Theme.text;
+                    }
+                    if root.box-x0 >= 0: Rectangle {
+                        x: min(root.box-x0, root.box-x1);
+                        width: abs(root.box-x1 - root.box-x0);
+                        y: 2px;
+                        height: parent.height - 4px;
+                        background: Theme.accent-soft;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                    }
+                    Text { x: parent.width - self.width - 8px; text: root.page.total; font-size: 11px; color: Theme.faint; vertical-alignment: center; }
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Timeline";
+                    accessible-value: root.page.total;
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                fs.focus();
+                                root.box-x0 = self.mouse-x;
+                                root.box-x1 = self.mouse-x;
+                            }
+                            if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left && root.box-x0 >= 0) {
+                                root.box-select((root.box-x0 - 6px) / (self.width - 70px), (root.box-x1 - 6px) / (self.width - 70px), ev.modifiers.control);
+                                root.box-x0 = -1px;
+                            }
+                        }
+                        moved => { if (root.box-x0 >= 0) { root.box-x1 = self.mouse-x; } }
+                    }
+                }
+                // the steps
+                Flickable {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        if root.page.steps.length == 0: Text { text: "No steps yet. Press Record, or add steps below."; color: Theme.faint; height: 40px; vertical-alignment: center; horizontal-alignment: center; }
+                        for s[i] in root.page.steps: VerticalLayout {
+                            spacing: 2px;
+                            StepLine {
+                                s: s;
+                                lanes: root.page.lanes;
+                                dragging: root.dragging >= 0 && (s.selected || i == root.dragging);
+                                clicked(c, sh) => { root.step-click(i, c, sh); fs.focus(); }
+                                duplicate => { root.step-duplicate(i); }
+                                delete => { root.step-delete(i); }
+                                set-wait(a, b) => { root.set-delay("s" + i, a, b); }
+                                toggle-wait => { root.toggle-range("s" + i); }
+                                grip-down => { root.dragging = i; root.drag-dy = 0; }
+                                grip-moved(dy) => { if (root.dragging == i) { root.drag-dy = dy; } }
+                                grip-up(dy) => {
+                                    if (root.dragging == i) {
+                                        root.drag(i, round(dy / root.row-h));
+                                        root.dragging = -1;
+                                        root.drag-dy = 0;
+                                    }
+                                }
+                            }
+                            if root.page.edit.shown && root.page.edit.index == i: StepEditor {
+                                e: root.page.edit;
+                                set-type(t) => { root.set-type(t); }
+                                set-field(f, v) => { root.set-field(f, v); }
+                                capture => { root.capture(); }
+                                key-search(q) => { root.key-search(q); }
+                                pick-key(c) => { root.pick-key(c); }
+                                read-cursor => { root.read-cursor(); }
+                            }
+                        }
+                    }
+                }
+                // the add bar
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: root.page.add-at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                    for a[i] in ["Key", "Mouse button", "Controller button", "Wheel", "Move by", "Move to position", "Wait"]: Button {
+                        text: a;
+                        height: 28px;
+                        font-size: 12px;
+                        accessible-label: "Add " + a;
+                        enabled: i != 5 || root.page.kde;
+                        clicked => { root.add(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.page.paste != "": Button { text: root.page.paste; height: 28px; font-size: 12px; clicked => { root.paste(); } }
+                    Button { text: "▶ Preview"; height: 28px; font-size: 12px; accessible-label: "Preview"; tip: "Walks through the steps on screen. It sends nothing: to test for real, assign the macro to a button."; clicked => { root.preview(); } }
+                }
+                if root.page.pad-note != "": Text { text: root.page.pad-note; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; }
+            }
+        }
+    }
+}

@@ -1599,3 +1599,234 @@ fn absolute_positions_need_the_layout_and_must_be_inside_it() {
         reason: Refusal::OutsideLayout
     }));
 }
+
+// --- M4: key capture (`SPEC.md` §5.2 Keys and keyboard layout) ------------------------------
+
+/// Node 20 of device 2: a keyboard no plan grabs.
+fn native_keyboard(t: &mut T) {
+    assert_eq!(
+        t.send(Input::Node {
+            node: 20,
+            device: 2,
+            plan: NodePlan::default(),
+        }),
+        vec![]
+    );
+}
+
+fn capture(nodes: &[NodeId]) -> Input {
+    Input::StartCapture(nodes.iter().copied().collect())
+}
+
+fn captured(node: NodeId, code: u16, value: i32) -> Output {
+    Output::Captured { node, code, value }
+}
+
+#[test]
+fn capture_grabs_a_native_keyboard_without_a_virtual_device_and_takes_its_keys() {
+    let mut t = T::new();
+    native_keyboard(&mut t);
+    assert_eq!(t.send(capture(&[20])), vec![Output::CaptureGrab(20)]);
+    // Keys go to capture only: no mapping, nothing to the desktop.
+    assert_eq!(
+        t.key_on(20, KEY_LEFTCTRL, 1),
+        vec![captured(20, KEY_LEFTCTRL, 1)]
+    );
+    assert_eq!(t.key_on(20, KEY_A, 1), vec![captured(20, KEY_A, 1)]);
+    assert_eq!(t.send(ev(20, EV_REL, REL_X, 3)), vec![]);
+    // The field stops listening on the press: the grab ends once the keys are up, and their
+    // releases are swallowed (they go to capture, which no longer listens).
+    assert_eq!(
+        t.send(Input::StopCapture { at_once: false }),
+        vec![Output::UngrabWhenUp(20)]
+    );
+    assert_eq!(t.key_on(20, KEY_A, 0), vec![]);
+    // A new press while the grab waits goes nowhere: the node has no virtual device.
+    assert_eq!(t.key_on(20, KEY_B, 1), vec![]);
+    assert_eq!(t.key_on(20, KEY_B, 0), vec![]);
+    assert_eq!(t.key_on(20, KEY_LEFTCTRL, 0), vec![]);
+    assert_eq!(t.send(Input::Ungrabbed(20)), vec![]);
+    assert_eq!(t.e.grabbed(), 0);
+    assert_eq!(t.e.next_deadline(), None, "capture is over");
+}
+
+#[test]
+fn capture_works_while_paused_and_its_grab_never_outlives_10_s() {
+    let mut t = T::new();
+    t.send(Input::Pause);
+    native_keyboard(&mut t);
+    assert_eq!(t.send(capture(&[20])), vec![Output::CaptureGrab(20)]);
+    assert_eq!(t.e.next_deadline(), Some(CAPTURE_LIMIT));
+    t.key_on(20, KEY_A, 1);
+    // Stopped with a key held: at the limit, the grab ends at once anyway.
+    assert_eq!(
+        t.send(Input::StopCapture { at_once: false }),
+        vec![Output::UngrabWhenUp(20)]
+    );
+    assert_eq!(t.run(10_000), vec![(10_000, Output::Ungrab(20))]);
+    assert_eq!(t.e.paused(), Some(PauseReason::User));
+    assert_eq!(t.e.next_deadline(), None);
+    // Its release, now native, does nothing here.
+    assert_eq!(t.key_on(20, KEY_A, 0), vec![]);
+}
+
+#[test]
+fn capture_times_out_with_an_event_for_the_gui() {
+    let mut t = T::new();
+    native_keyboard(&mut t);
+    t.send(capture(&[20]));
+    t.at(4000);
+    // Listening again restarts the limit.
+    assert_eq!(t.send(capture(&[20])), vec![]);
+    assert_eq!(t.run(13_999), vec![]);
+    assert_eq!(
+        t.run(14_000),
+        vec![
+            (14_000, Output::Ungrab(20)),
+            (14_000, Output::CaptureEnded { timed_out: true })
+        ]
+    );
+    assert!(!t.e.listening());
+}
+
+#[test]
+fn the_gui_going_away_ends_capture_at_once_without_an_event() {
+    let mut t = T::new();
+    native_keyboard(&mut t);
+    t.send(capture(&[20]));
+    t.key_on(20, KEY_A, 1);
+    assert_eq!(
+        t.send(Input::StopCapture { at_once: true }),
+        vec![Output::Ungrab(20)]
+    );
+    assert_eq!(t.e.grabbed(), 0);
+    // Again, or a stop with nothing running: nothing to do.
+    assert_eq!(t.send(Input::StopCapture { at_once: true }), vec![]);
+    assert_eq!(t.send(Input::StopCapture { at_once: false }), vec![]);
+}
+
+#[test]
+fn capture_takes_the_keys_of_a_remapped_keyboard_and_its_releases_after_it() {
+    let mut t = T::new();
+    t.plan(&[(k(KEY_A), to_keys(&[KEY_B]))]);
+    // Held before capture: its release ends its mapping (a release goes to what handled the
+    // press).
+    assert_eq!(keys(&t.key(KEY_C, 1)), vec![(KEY_C, 1)]);
+    // Already grabbed for its plan: capture keeps that grab.
+    assert_eq!(t.send(capture(&[10])), vec![]);
+    assert_eq!(t.key(KEY_A, 1), vec![captured(10, KEY_A, 1)]);
+    assert_eq!(keys(&t.key(KEY_C, 0)), vec![(KEY_C, 0)]);
+    assert_eq!(t.send(Input::StopCapture { at_once: false }), vec![]);
+    // Captured, released after capture: swallowed. The plan's grab stays.
+    assert_eq!(t.key(KEY_A, 0), vec![]);
+    assert_eq!(keys(&t.key(KEY_A, 1)), vec![(KEY_B, 1)]);
+    assert_eq!(t.e.grabbed(), 1);
+    assert_eq!(t.e.next_deadline(), None);
+}
+
+#[test]
+fn a_full_release_or_suspend_ends_capture() {
+    for input in [
+        Input::Pause,
+        Input::EmergencyStop,
+        Input::Suspend,
+        Input::Exit,
+    ] {
+        let mut t = T::new();
+        native_keyboard(&mut t);
+        t.send(capture(&[20]));
+        let o = t.send(input.clone());
+        assert!(o.contains(&Output::Ungrab(20)), "{input:?}");
+        assert!(
+            o.contains(&Output::CaptureEnded { timed_out: false }),
+            "{input:?}"
+        );
+        assert!(!t.e.listening());
+        assert_eq!(t.e.grabbed(), 0);
+    }
+}
+
+#[test]
+fn a_capture_grab_that_fails_destroys_nothing_and_is_not_retried() {
+    let mut t = T::new();
+    // Device 2's virtual device, made for another node of it.
+    t.send(Input::Node {
+        node: 21,
+        device: 2,
+        plan: NodePlan::pass_through(true, true),
+    });
+    native_keyboard(&mut t);
+    assert_eq!(t.send(capture(&[20])), vec![Output::CaptureGrab(20)]);
+    assert_eq!(t.send(Input::GrabFailed(20)), vec![]);
+    assert_eq!(t.e.grabbed(), 1);
+    // Not asked again during this capture (another plan change, say); the next one tries.
+    assert_eq!(
+        t.send(Input::Node {
+            node: 21,
+            device: 2,
+            plan: NodePlan::pass_through(false, false),
+        }),
+        vec![]
+    );
+    assert_eq!(t.send(capture(&[20])), vec![Output::CaptureGrab(20)]);
+}
+
+#[test]
+fn a_plan_that_wants_a_captured_node_grabs_it_once_capture_is_done_with_it() {
+    let mut t = T::new();
+    native_keyboard(&mut t);
+    t.send(capture(&[20]));
+    t.key_on(20, KEY_A, 1);
+    let remapped = NodePlan {
+        grab: true,
+        bindings: [(k(KEY_A), to_keys(&[KEY_B]))].into_iter().collect(),
+        ..NodePlan::default()
+    };
+    // While the field listens, the grab stays capture's.
+    assert_eq!(
+        t.send(Input::Node {
+            node: 20,
+            device: 2,
+            plan: remapped.clone(),
+        }),
+        vec![]
+    );
+    assert_eq!(t.key_on(20, KEY_B, 1), vec![captured(20, KEY_B, 1)]);
+    // Then it's released once the keys are up, and grabbed again for the plan, with its
+    // virtual device, the usual way.
+    assert_eq!(
+        t.send(Input::StopCapture { at_once: false }),
+        vec![Output::UngrabWhenUp(20)]
+    );
+    t.key_on(20, KEY_A, 0);
+    t.key_on(20, KEY_B, 0);
+    assert_eq!(
+        t.send(Input::Ungrabbed(20)),
+        vec![Output::CreateVirtual(2), Output::Grab(20)]
+    );
+    assert_eq!(keys(&t.key_on(20, KEY_A, 1)), vec![(KEY_B, 1)]);
+}
+
+#[test]
+fn a_new_capture_keeps_a_grab_that_waits_to_end() {
+    let mut t = T::new();
+    native_keyboard(&mut t);
+    t.send(capture(&[20]));
+    t.key_on(20, KEY_A, 1);
+    t.send(Input::StopCapture { at_once: false });
+    assert_eq!(t.send(capture(&[20])), vec![Output::CaptureGrab(20)]);
+    assert_eq!(t.key_on(20, KEY_B, 1), vec![captured(20, KEY_B, 1)]);
+    // A plan that lets go of its node during capture leaves it grabbed for capture.
+    let mut t = T::new();
+    t.plan(&[]);
+    t.send(capture(&[10]));
+    assert_eq!(
+        t.send(Input::Node {
+            node: 10,
+            device: 1,
+            plan: NodePlan::default(),
+        }),
+        vec![Output::CaptureGrab(10)]
+    );
+    assert_eq!(t.key(KEY_A, 1), vec![captured(10, KEY_A, 1)]);
+}

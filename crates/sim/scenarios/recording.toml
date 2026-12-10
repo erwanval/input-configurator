@@ -44,6 +44,12 @@ expect = ["Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
 within-ms = 3000
 
 # --- Quick record -------------------------------------------------------------------------------
+# Its start and end are notified ("Show a desktop notification when recording starts and stops",
+# on by default, SPEC §5.1 Macros).
+[[steps]]
+exec = ["sh", "-c", "timeout 20 dbus-monitor --session \"interface='org.freedesktop.Notifications',member='Notify'\" > ../rec-notes.log 2>&1 &"]
+[[steps]]
+wait-ms = 500
 [[steps]]
 exec = ["input-configurator-service-sim", "record"]
 [[steps]]
@@ -81,6 +87,10 @@ exec = ["input-configurator-service-sim", "record"]
 [[steps]]
 exec = ["sh", "../run/journal.sh"]
 expect = ["recording a macro (quick record)", "saved as Quick recording 1"]
+within-ms = 2000
+[[steps]]
+exec = ["cat", "../rec-notes.log"]
+expect = ["string \"Recording a macro\"", "Quick recording 1"]
 within-ms = 2000
 [[steps]]
 exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]

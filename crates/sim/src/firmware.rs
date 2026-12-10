@@ -72,6 +72,7 @@ pub struct G910 {
     mr: bool,
     /// Requests left unanswered on purpose (`drop-reply` input), as seen once on hardware.
     drop_replies: u32,
+    /// Lock and unlock requests and dropped replies, since the start or the last `clear-log`.
     log: Vec<String>,
 }
 
@@ -190,6 +191,11 @@ impl Firmware for G910 {
             self.drop_replies += value.max(0) as u32;
             return Ok(Vec::new());
         }
+        if name == "clear-log" {
+            // So that a later `state` step sees only what happened after this point.
+            self.log.clear();
+            return Ok(Vec::new());
+        }
         if let Some(n) = name.strip_prefix('G').and_then(|n| n.parse::<u16>().ok())
             && (1..=9).contains(&n)
         {
@@ -243,7 +249,7 @@ impl Firmware for G910 {
             });
         }
         Err(format!(
-            "the G910 has no vendor input `{name}` (G1-G9, M1-M3, MR, drop-reply)"
+            "the G910 has no vendor input `{name}` (G1-G9, M1-M3, MR, drop-reply, clear-log)"
         ))
     }
 
@@ -477,6 +483,16 @@ mod tests {
         assert!(g910_request(&mut fw, GKEY, 2, &[1]).is_empty());
         assert!(fw.state().contains("hardware mode"));
         assert!(!g910_request(&mut fw, GKEY, 2, &[1]).is_empty());
+    }
+
+    #[test]
+    fn clear_log_keeps_the_mode() {
+        let mut fw = G910::default();
+        g910_request(&mut fw, GKEY, 2, &[1]);
+        fw.input("clear-log", 1).unwrap();
+        assert_eq!(fw.state(), "g910: software mode\n");
+        g910_request(&mut fw, GKEY, 2, &[0]);
+        assert_eq!(fw.state(), "g910: hardware mode\ng910: G-keys locked\n");
     }
 
     fn razer(tid: u8, class: u8, command: u8, args: &[u8]) -> Vec<u8> {

@@ -293,6 +293,16 @@ fn reference_machine_groups_and_roles() {
             ("/dev/hidraw14".into(), Some(1), None),
         ]
     );
+    // Its generic definition (ADR 0018): the same id, name and kind, its roles' codes.
+    let def = mouse.generic_definition().unwrap();
+    assert_eq!(
+        (def.id.as_str(), def.name.as_str(), def.kind),
+        ("usb-046d-4091", "Logitech Wireless Mouse", Kind::Mouse)
+    );
+    // (The fixture's nodes carry no capability bitmaps, so no codes.)
+    assert!(def.nodes.iter().all(|n| n.role == "if1"));
+    assert!(ic_definitions::Definition::parse(&def.id, &def.to_toml(None)).is_ok());
+    assert!(g910.generic_definition().is_none(), "shipped");
     let kbd = find(&devices, "usb-046d-4023")[0];
     assert!(kbd.listed && kbd.kind == Kind::Keyboard);
 

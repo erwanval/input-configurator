@@ -63,6 +63,32 @@ impl Registry {
         self.slots.hold(held);
     }
 
+    /// *Forget this slot*: the slot memory moves with the slots, and the map is saved
+    /// (`SPEC.md` §4.2). Returns what filled the forgotten slot, for an undo.
+    pub fn forget(&mut self, forget: &ic_model::forget::Forget) -> Option<crate::slots::Filler> {
+        let gone = self.slots.forget(forget);
+        self.save();
+        gone
+    }
+
+    /// The undo of [`Registry::forget`].
+    pub fn unforget(
+        &mut self,
+        forget: &ic_model::forget::Forget,
+        filler: Option<crate::slots::Filler>,
+    ) {
+        self.slots.unforget(forget, filler);
+        self.save();
+    }
+
+    /// The slots connected devices fill.
+    pub fn filled(&self) -> Vec<ic_model::ids::SlotRef> {
+        self.devices
+            .values()
+            .map(|c| ic_model::ids::SlotRef::new(c.device.type_id.clone(), c.slot))
+            .collect()
+    }
+
     /// Loads the slot map of this session and scans the devices present at start.
     pub fn start(session: &str) -> Result<Registry, String> {
         let file = paths::runtime_dir()?.join("slots.toml");

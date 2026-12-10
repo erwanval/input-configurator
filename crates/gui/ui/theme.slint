@@ -1,0 +1,64 @@
+// The palette (mockup v4 tokens; final colours come with ROADMAP M6). System, light or dark, as
+// chosen in the title bar (SPEC §6.5 Settings, ADR 0011).
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // 0 = follow the system, 1 = light, 2 = dark
+    in-out property <int> choice: 0;
+    // Off in tests, so snapshots never catch an animation half-way.
+    in-out property <bool> motion: true;
+    out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
+    out property <bool> dark: choice == 0 ? system-dark : choice == 2;
+    out property <color> bg: dark ? #14161b : #f4f5f8;
+    out property <color> panel: dark ? #1a1d24 : #ffffff;
+    out property <color> panel2: dark ? #21252e : #eef0f4;
+    out property <color> panel3: dark ? #2a2f3a : #e2e5ec;
+    out property <color> line: dark ? #2e3340 : #dde0e7;
+    out property <color> line2: dark ? #3a4050 : #c8ccd6;
+    out property <color> text: dark ? #e7e9ef : #1d2230;
+    out property <color> muted: dark ? #99a0b0 : #5a6273;
+    out property <color> faint: dark ? #687082 : #8a91a0;
+    out property <color> accent: dark ? #5b9dff : #2f6fe0;
+    out property <color> accent-soft: dark ? #5b9dff26 : #2f6fe01a;
+    out property <color> accent-line: dark ? #5b9dff66 : #2f6fe066;
+    out property <color> on-accent: dark ? #08111f : #fff;
+    out property <color> sel-bg: dark ? #1d2a44 : #e3ecfc;
+    out property <color> mapped: dark ? #8fd46a : #3f8a1c;
+    out property <color> mapped-soft: dark ? #8fd46a21 : #3f8a1c1a;
+    out property <color> mapped-line: dark ? #8fd46a80 : #3f8a1c80;
+    out property <color> mapped-fill: dark ? #253321 : #e6f4dc;
+    out property <color> warn: dark ? #f2b04a : #b8740c;
+    out property <color> warn-soft: dark ? #f2b04a21 : #d68c141f;
+    out property <color> warn-line: dark ? #f2b04a80 : #c882148c;
+    out property <color> dis: dark ? #8a90a0 : #7d8494;
+    out property <color> dis-fill: dark ? #22252c : #eef0f3;
+    out property <color> dis-line: dark ? #5a6070 : #b0b6c2;
+    out property <color> hatch: dark ? #a0a6b429 : #5a627321;
+    out property <color> global: dark ? #b48cff : #7a4fd6;
+    out property <color> global-soft: dark ? #b48cff24 : #7a4fd61a;
+    out property <color> global-line: dark ? #b48cff8c : #7a4fd680;
+    out property <color> global-fill: dark ? #30284a : #efe7ff;
+    out property <color> rec: dark ? #ff5d5d : #e03a3a;
+    out property <color> rec-soft: dark ? #ff5d5d1a : #e03a3a14;
+    out property <color> rec-line: dark ? #ff5d5d80 : #e03a3a80;
+    out property <color> rec-text: dark ? #ffb3b3 : #b42323;
+    out property <color> ok: dark ? #4fd18b : #1f9d5c;
+    out property <color> ok-soft: dark ? #4fd18b24 : #1f9d5c1f;
+    out property <color> err: dark ? #ff6b6b : #d33a3a;
+    out property <color> err-soft: dark ? #ff6b6b1f : #d33a3a14;
+    out property <color> err-line: dark ? #ff6b6b73 : #d33a3a73;
+    out property <color> body: dark ? #1f232c : #e9ebf0;
+    out property <color> body-line: dark ? #3b4252 : #b9bfcc;
+    out property <color> shape: dark ? #262b35 : #f7f8fa;
+    out property <color> shape-line: dark ? #465065 : #a9b0be;
+    out property <color> shape-hover: dark ? #303848 : #e6ecf8;
+    out property <color> key: dark ? #232731 : #fbfbfc;
+    out property <color> key-line: dark ? #3c4354 : #c2c7d2;
+    out property <color> key-text: dark ? #c9ced8 : #3a4152;
+    out property <color> gkey: dark ? #2a2534 : #efe9fb;
+    out property <color> gkey-line: dark ? #56497a : #a993d8;
+    out property <color> toast: dark ? #2b3140 : #2b3140;
+    out property <color> shadow: dark ? #00000066 : #1e283c2e;
+    out property <color> scrim: dark ? #06080c99 : #1e243259;
+    out property <color> knob: dark ? #cfd3dc : #fff;
+}

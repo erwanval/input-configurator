@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ic_definitions::{
-    Bus, Capability, Kind, NodeFacts, generic_roles, generic_type_id, shipped_for,
+    Bus, Capability, Definition, Kind, NodeCodes, NodeFacts, generic_kind, generic_roles,
+    generic_type_id, shipped_for,
 };
 
 use super::{NodeKind, RawNode};
@@ -74,6 +75,37 @@ impl Device {
     /// The serial, for the in-memory slot map only. Never printed or stored in the configuration.
     pub fn usable_serial(&self) -> Option<&str> {
         (self.serial == Serial::Usable).then(|| self.first_event().map(|n| n.raw.uniq.as_str()))?
+    }
+
+    /// The generic definition built from its capabilities (ADR 0018), for a physical or
+    /// simulated device without a shipped definition; `None` otherwise. Its id is the device's
+    /// type id.
+    pub fn generic_definition(&self) -> Option<Definition> {
+        if self.shipped || !matches!(self.origin, Origin::Physical | Origin::Simulated) {
+            return None;
+        }
+        let nodes: Vec<NodeCodes> = self
+            .nodes
+            .iter()
+            .map(|n| NodeCodes {
+                facts: NodeFacts {
+                    hidraw: n.raw.kind == NodeKind::Hidraw,
+                    interface: n.interface,
+                    capabilities: n.raw.capabilities.clone(),
+                },
+                keys: n.raw.keys.codes().collect(),
+                rel: n.raw.rel.codes().collect(),
+                abs: n.raw.abs.codes().collect(),
+            })
+            .collect();
+        // The type id's name part comes from the first node, event or not (`build`).
+        let name = self
+            .first_event()
+            .or(self.nodes.first())
+            .map_or("", |n| n.raw.name.as_str());
+        let def = Definition::build_generic(self.bus, self.vid, self.pid, name, &nodes);
+        debug_assert_eq!(def.id, self.type_id);
+        Some(def)
     }
 
     fn first_event(&self) -> Option<&Node> {
@@ -237,21 +269,12 @@ fn build(
                 .map(|f| def.role_for(f).map(str::to_owned))
                 .collect(),
         ),
-        None => {
-            let kind = if all_caps.contains(&Capability::Joystick) {
-                Kind::Controller
-            } else if all_caps.contains(&Capability::Mouse) {
-                Kind::Mouse
-            } else {
-                Kind::Keyboard
-            };
-            (
-                generic_type_id(bus, vid, pid, &first.name),
-                first.name.clone(),
-                kind,
-                generic_roles(&facts),
-            )
-        }
+        None => (
+            generic_type_id(bus, vid, pid, &first.name),
+            first.name.clone(),
+            generic_kind(&facts),
+            generic_roles(&facts),
+        ),
     };
 
     let first_input = nodes.iter().filter_map(|(n, _)| n.input_number).min();

@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::VERSION;
+use crate::forget::Forget;
+use crate::ids::SlotRef;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -90,6 +92,49 @@ impl State {
         Ok(state)
     }
 
+    /// *Forget this slot* (`SPEC.md` §4.2): the slot's state goes and the slots above it move
+    /// with theirs. Returns the forgotten slot's state, for an undo.
+    pub fn forget_slot(&mut self, forget: &Forget) -> Option<SlotState> {
+        let (mut slots, other) = self.slot_refs();
+        let forgotten = forget.apply_to(&mut slots);
+        self.set_slot_refs(slots, other);
+        forgotten
+    }
+
+    /// The undo of [`State::forget_slot`].
+    pub fn unforget_slot(&mut self, forget: &Forget, forgotten: Option<SlotState>) {
+        let (mut slots, other) = self.slot_refs();
+        forget.undo_on(&mut slots, forgotten);
+        self.set_slot_refs(slots, other);
+    }
+
+    /// The slot states by slot, and the keys that aren't slots (left as they are).
+    fn slot_refs(&mut self) -> (BTreeMap<SlotRef, SlotState>, BTreeMap<String, SlotState>) {
+        let mut slots = BTreeMap::new();
+        let mut other = BTreeMap::new();
+        for (k, v) in std::mem::take(&mut self.slots) {
+            match SlotRef::parse(&k) {
+                Some(s) => {
+                    slots.insert(s, v);
+                }
+                None => {
+                    other.insert(k, v);
+                }
+            }
+        }
+        (slots, other)
+    }
+
+    fn set_slot_refs(
+        &mut self,
+        slots: BTreeMap<SlotRef, SlotState>,
+        other: BTreeMap<String, SlotState>,
+    ) {
+        self.slots = other;
+        self.slots
+            .extend(slots.into_iter().map(|(k, v)| (k.to_string(), v)));
+    }
+
     pub fn to_toml(&self) -> String {
         let mut s = State {
             version: VERSION,
@@ -135,6 +180,30 @@ mod tests {
             panic!()
         };
         assert!(error.contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn forgetting_a_slot_moves_the_state_above_it_and_its_undo_puts_it_back() {
+        let mut s = State::new();
+        let panel = |v: &str| SlotState {
+            variant: Some(v.into()),
+            pointer_hint_shown: false,
+        };
+        s.slots
+            .insert("razer-naga-trinity/1".into(), panel("side7"));
+        s.slots
+            .insert("razer-naga-trinity/3".into(), panel("side12"));
+        s.slots.insert("logitech-g910/2".into(), panel("x"));
+        let before = s.clone();
+        let f = Forget::new(SlotRef::new("razer-naga-trinity", 1), &[]);
+        let gone = s.forget_slot(&f);
+        assert_eq!(gone, Some(panel("side7")));
+        assert_eq!(
+            s.slots.keys().collect::<Vec<_>>(),
+            ["logitech-g910/2", "razer-naga-trinity/2"]
+        );
+        s.unforget_slot(&f, gone);
+        assert_eq!(s, before);
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod description;
 pub mod firmware;
 pub mod guard;
 pub mod gui_record;
+pub mod gui_request;
 pub mod gui_stream;
 pub mod live;
 pub mod record;

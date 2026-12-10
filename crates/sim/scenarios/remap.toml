@@ -42,7 +42,7 @@ press = "g910/if0/KEY_A"
 exec = ["systemctl", "--user", "start", "input-configurator"]
 [[steps]]
 exec = ["input-configurator-service-sim", "status"]
-expect = ["profile: Games", "Logitech G910 (logitech-g910, slot 1): Waiting for you to release a key", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
+expect = ["profile: Games", "Logitech G910 (logitech-g910, slot 1): Waiting for you to release KEY_A", "Razer Naga Trinity (razer-naga-trinity, slot 1): Remapped"]
 within-ms = 3000
 [[steps]]
 release = "g910/if0/KEY_A"

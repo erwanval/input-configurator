@@ -1,0 +1,6 @@
+version = 1
+name = "Copy"
+
+steps = [
+  { type = "key-tap", key = "KEY_C", hold-ms = 20 },
+]

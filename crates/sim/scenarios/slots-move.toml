@@ -1,0 +1,96 @@
+# M4 step 1: Forget this slot when the slots above it move down (SPEC §4.2), and Release this
+# controller. Both pads go away, their virtual pads kept. Forgetting slot 1 destroys its virtual
+# pad; slot 2 becomes slot 1 with its name, profile entry, kept virtual pad and slot memory, so
+# its pad comes back as slot 1 and drives the same virtual pad. The undo is then refused, since
+# it would renumber a connected pad. Releasing it once it's away again destroys that virtual pad.
+version = 1
+
+[devices]
+pad1 = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+pad2 = { description = "../devices/xbox-one-controller.toml", port = "1-8" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-slots"]
+[[steps]]
+create = "pad1"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+create = "pad2"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["slot 2): Remapped"]
+within-ms = 4000
+[[steps]]
+remove = "pad1"
+[[steps]]
+remove = "pad2"
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"kept-pads":["xbox-one-controller/1","xbox-one-controller/2"]']
+within-ms = 3000
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"forget-slot":{"slot":"xbox-one-controller/1"}}']
+expect = ['{"applied"']
+[[steps]]
+exec = ["sh", "../run/pads.sh"]
+expect = ["input-configurator/pad/2"]
+expect-absent = ["input-configurator/pad/1"]
+within-ms = 3000
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"kept-pads":["xbox-one-controller/1"]']
+[[steps]]
+exec = ["sh", "-c", "cat ../../.config/input-configurator/profiles/pads.toml; ls ../../.config/input-configurator/device-settings/xbox-one-controller/; cat ../../.config/input-configurator/device-settings/xbox-one-controller/1.toml"]
+expect = ['"xbox-one-controller/1" = "p"', "1.toml", 'name = "Guest pad"']
+expect-absent = ['"xbox-one-controller/2"', "2.toml"]
+# Pad 2 comes back on its port: slot 1 now, driving the kept virtual pad.
+[[steps]]
+create = "pad2"
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["slot 1): Remapped"]
+expect-absent = ["slot 2"]
+within-ms = 4000
+[[steps]]
+exec = ["sh", "-c", "ic-sim watch input-configurator/pad/ --for-ms 1500 > ../moved.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 300
+[[steps]]
+tap = "pad2/#0/BTN_NORTH"
+[[steps]]
+exec = ["cat", "../moved.log"]
+expect = ["pad/2 BTN_SOUTH 1", "pad/2 BTN_SOUTH 0"]
+expect-absent = ["pad/3"]
+within-ms = 3000
+# Undoing would renumber the connected pad: refused.
+[[steps]]
+exec = ["ic-sim", "gui-request", '"undo"']
+expect = ["error:", "not-allowed"]
+# Away again, then released: its virtual pad goes, the slot stays.
+[[steps]]
+remove = "pad2"
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"kept-pads":["xbox-one-controller/1"]']
+within-ms = 3000
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"release-controller":{"slot":"xbox-one-controller/1"}}']
+expect = ['"kept-pads":[]']
+[[steps]]
+exec = ["sh", "../run/pads.sh"]
+expect-absent = ["input-configurator/pad/"]
+within-ms = 3000
+[[steps]]
+exec = ["cat", "../../.config/input-configurator/device-settings/xbox-one-controller/1.toml"]
+expect = ['name = "Guest pad"']
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

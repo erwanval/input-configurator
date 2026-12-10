@@ -1,0 +1,26 @@
+# Written by hand (ROADMAP M4, SPEC §5.2 Controllers): a made-up USB pad with the standard
+# gamepad buttons on pid.codes' test id (1209:0002). No shipped definition matches, so it gets a
+# generic definition, which isn't Xbox-type: a virtual pad shows it as an Xbox pad. Not a
+# recording of a real device. Its sticks rest at 0, the centre of their range, as a real pad's do.
+version = 1
+name = "Generic Test Pad"
+
+[[nodes]]
+interface = 0
+name = "Generic Test Pad"
+bus = "usb"
+vid = 0x1209
+pid = 0x0002
+version = 0x0100
+keys = [
+  "BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST", "BTN_TL", "BTN_TR", "BTN_SELECT", "BTN_START",
+  "BTN_MODE", "BTN_THUMBL", "BTN_THUMBR",
+]
+abs = [
+  { code = "ABS_X", min = -32768, max = 32767, fuzz = 16, flat = 128, resolution = 0 },
+  { code = "ABS_Y", min = -32768, max = 32767, fuzz = 16, flat = 128, resolution = 0 },
+  { code = "ABS_RX", min = -32768, max = 32767, fuzz = 16, flat = 128, resolution = 0 },
+  { code = "ABS_RY", min = -32768, max = 32767, fuzz = 16, flat = 128, resolution = 0 },
+  { code = "ABS_HAT0X", min = -1, max = 1, fuzz = 0, flat = 0, resolution = 0 },
+  { code = "ABS_HAT0Y", min = -1, max = 1, fuzz = 0, flat = 0, resolution = 0 },
+]

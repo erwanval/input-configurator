@@ -1,0 +1,138 @@
+# M4 "Done when": a hand-broken preset, profile, macro, device-settings file and settings.toml
+# (SPEC §5.2 Emergency stop and failures, §6.5 Hand edits), driven as the GUI
+# (`ic-sim gui-request`). Broken during a session, each keeps its last good version; broken at
+# start, it has none. The service lists each as broken, which is what makes the GUI mark it and
+# keep it read-only. *Reset* keeps each as .broken and writes a fresh one (no file at all for
+# device settings); each *Reset* is one undo step that puts the broken text back; a redo keeps the
+# broken file again, as .broken.2. A generic type file broken by hand stays as it is, and its
+# *Reset* is refused until a device of that type connects, then rebuilds it from the device.
+version = 1
+
+[devices]
+mouse = { description = "../devices/generic-mouse.toml", port = "1-9" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-broken"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-request '\"config\"' | python3 -I ../run/problems.py"]
+expect = ["device-settings/razer-naga-trinity/1.toml ok", "macros/copy.toml ok", "presets/razer-naga-trinity/action.toml ok", "profiles/games.toml ok", "settings.toml ok"]
+expect-absent = ["broken"]
+within-ms = 4000
+
+# --- Broken by hand during the session: the last good version stays in use ---------------------
+[[steps]]
+exec = ["sh", "-c", "cd ~/.config/input-configurator && for f in presets/razer-naga-trinity/action.toml profiles/games.toml macros/copy.toml device-settings/razer-naga-trinity/1.toml settings.toml; do echo 'name = [' >> $f; done"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-request '\"config\"' | python3 -I ../run/problems.py"]
+expect = ["device-settings/razer-naga-trinity/1.toml broken last-good", "macros/copy.toml broken last-good", "presets/razer-naga-trinity/action.toml broken last-good", "profiles/desktop.toml ok", "profiles/games.toml broken last-good", "settings.toml broken last-good"]
+within-ms = 3000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["can't use device-settings/razer-naga-trinity/1.toml", "can't use macros/copy.toml", "can't use presets/razer-naga-trinity/action.toml", "can't use profiles/games.toml", "can't use settings.toml", "(using its last good version)"]
+
+# --- Broken at start: no last good version; settings.toml broken starts paused ----------------
+[[steps]]
+exec = ["systemctl", "--user", "restart", "input-configurator"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-request '\"config\"' | python3 -I ../run/problems.py"]
+expect = ["device-settings/razer-naga-trinity/1.toml broken", "macros/copy.toml broken", "presets/razer-naga-trinity/action.toml broken", "profiles/desktop.toml ok", "profiles/games.toml broken", "settings.toml broken"]
+expect-absent = ["last-good"]
+within-ms = 4000
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["remapping: paused: the settings file couldn't be read"]
+
+# --- Reset, one file at a time: each one undo step ------------------------------------------
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"reset":{"path":"presets/razer-naga-trinity/action.toml"}}', '{"reset":{"path":"profiles/games.toml"}}', '{"reset":{"path":"macros/copy.toml"}}', '{"reset":{"path":"device-settings/razer-naga-trinity/1.toml"}}', '{"reset":{"path":"settings.toml"}}']
+expect-absent = ["error"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-request '\"config\"' | python3 -I ../run/problems.py"]
+expect = ["macros/copy.toml ok", "presets/razer-naga-trinity/action.toml ok", "profiles/games.toml ok", "settings.toml ok"]
+expect-absent = ["broken", "device-settings/"]
+# Fresh files with the same ids; device settings back to their defaults (no file); each broken
+# file kept as .broken.
+[[steps]]
+exec = ["sh", "-c", "cd ~/.config/input-configurator && cat presets/razer-naga-trinity/action.toml profiles/games.toml macros/copy.toml settings.toml && find . -name '*.broken*' | sort && test ! -e device-settings/razer-naga-trinity/1.toml && echo 'no device-settings file'"]
+expect = ['name = "Recovered preset"', 'name = "Recovered profile"', 'name = "Recovered macro"', "./device-settings/razer-naga-trinity/1.toml.broken", "./macros/copy.toml.broken", "./presets/razer-naga-trinity/action.toml.broken", "./profiles/games.toml.broken", "./settings.toml.broken", "no device-settings file"]
+expect-absent = ["name = [", "KEY_LEFTCTRL", "Main mouse", ".broken.2"]
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["1.toml reset; the broken file is kept as 1.toml.broken", "settings.toml reset; the broken file is kept as settings.toml.broken"]
+# The status tells the GUI what Undo would undo, newest first (the title bar's Undo).
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"undo":["Reset settings.toml","Reset device-settings/razer-naga-trinity/1.toml","Reset macros/copy.toml"', '"redo":[]']
+
+# --- Undo: the broken texts come back, newest Reset first; the .broken copies stay ---------
+[[steps]]
+exec = ["ic-sim", "gui-request", '"undo"', '"undo"', '"undo"', '"undo"', '"undo"']
+expect = ['"label":"Reset settings.toml"', '"label":"Reset device-settings/razer-naga-trinity/1.toml"', '"label":"Reset macros/copy.toml"', '"label":"Reset profiles/games.toml"', '"label":"Reset presets/razer-naga-trinity/action.toml"']
+expect-absent = ["error"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-request '\"config\"' | python3 -I ../run/problems.py"]
+expect = ["device-settings/razer-naga-trinity/1.toml broken", "macros/copy.toml broken", "presets/razer-naga-trinity/action.toml broken", "profiles/games.toml broken", "settings.toml broken"]
+[[steps]]
+exec = ["ic-sim", "gui-request", '"status"']
+expect = ['"undo":[]', '"redo":["Reset presets/razer-naga-trinity/action.toml","Reset profiles/games.toml"']
+[[steps]]
+exec = ["sh", "-c", "cd ~/.config/input-configurator && for f in presets/razer-naga-trinity/action.toml profiles/games.toml macros/copy.toml device-settings/razer-naga-trinity/1.toml settings.toml; do cmp $f $f.broken && echo \"$f back\"; done; find . -name '*.broken.2'"]
+expect = ["action.toml back", "games.toml back", "copy.toml back", "1.toml back", "settings.toml back"]
+expect-absent = [".broken.2", "differ"]
+
+# --- Redo: Reset again, and the broken file is kept again, never overwritten -------------------
+[[steps]]
+exec = ["ic-sim", "gui-request", '"redo"']
+expect = ['"label":"Reset presets/razer-naga-trinity/action.toml"']
+[[steps]]
+exec = ["sh", "-c", "cd ~/.config/input-configurator/presets/razer-naga-trinity && ls && cat action.toml"]
+expect = ["action.toml.broken", "action.toml.broken.2", 'name = "Recovered preset"']
+
+# --- A generic type file: Reset rebuilds it from a connected device of its type -----------------
+[[steps]]
+create = "mouse"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"apply":{"label":"New preset","changes":[{"path":"presets/usb-1209-0001/p.toml","base":null,"text":"version = 1\nname = \"P\"\n"}]}}']
+expect = ['"applied"']
+[[steps]]
+exec = ["test", "-e", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+[[steps]]
+remove = "mouse"
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["sh", "-c", "echo 'generic = [' >> ~/.config/input-configurator/types/usb-1209-0001.toml"]
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-request '\"config\"' | python3 -I ../run/problems.py"]
+expect = ["types/usb-1209-0001.toml broken"]
+within-ms = 3000
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"reset":{"path":"types/usb-1209-0001.toml"}}']
+expect = ["error", "connect a device of this type to reset its file"]
+# The device connects: the broken file is still never rewritten on its own.
+[[steps]]
+create = "mouse"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["tail", "-1", "../../.config/input-configurator/types/usb-1209-0001.toml"]
+expect = ["generic = ["]
+[[steps]]
+exec = ["ic-sim", "gui-request", '{"reset":{"path":"types/usb-1209-0001.toml"}}']
+expect-absent = ["error"]
+[[steps]]
+exec = ["sh", "-c", "cd ~/.config/input-configurator/types && ls && cat usb-1209-0001.toml"]
+expect = ["usb-1209-0001.toml.broken", "generic = true", '"BTN_SIDE"']
+expect-absent = ["generic = ["]
+[[steps]]
+exec = ["ic-sim", "gui-request", '"undo"']
+expect = ['"label":"Reset types/usb-1209-0001.toml"']
+[[steps]]
+exec = ["sh", "-c", "cd ~/.config/input-configurator/types && cmp usb-1209-0001.toml usb-1209-0001.toml.broken && echo back"]
+expect = ["back"]

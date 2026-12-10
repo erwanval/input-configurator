@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Input Configurator mockup v4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+  <div class="page-note"><b>Mockup v4. Clickable, nothing is real.</b> SPEC.md wins where they disagree; colours and icons aren’t final (M6). The review panel below the window reaches states you can’t click to (service down, broken files, scenarios). Your G910 sends F1–F9 for G1–G9 until the app unlocks them, so <b>click</b> G/M keys instead of pressing them.</div>
+  <div class="app" id="app"></div>
+  <div class="extras">
+    <div><div style="font-weight:600;margin-bottom:8px">Tray icon (drawn by the service)</div><div id="tray"></div>
+      <div style="font-size:12px;opacity:.8;margin-top:10px;line-height:1.5">Left click opens the menu. <b>Pause</b> and the emergency stop do the same full release; the emergency stop also notifies. <i>More profiles…</i> opens the Profiles tab.</div></div>
+    <div id="review"></div>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script src="devices.js"></script>
+<script src="macros.js"></script>
+<script src="presets.js"></script>
+<script src="settings.js"></script>
+<script src="dialogs.js"></script>
+<script src="events.js"></script>
+<script src="demo.js"></script>
+</body>
+</html>

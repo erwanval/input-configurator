@@ -1,6 +1,7 @@
 //! `input-configurator-service`: the user service (SPEC §6.1, ADR 0016).
 
 mod awake;
+mod backups;
 mod cli;
 mod config_files;
 mod control;
@@ -11,6 +12,7 @@ mod engine_thread;
 mod evdev;
 mod guard;
 mod helper;
+mod history;
 mod kwin;
 mod latency;
 mod list;
@@ -28,6 +30,9 @@ mod slots;
 mod test_grab;
 #[cfg(feature = "test-hooks")]
 mod test_hooks;
+mod tray;
+mod tray_icon;
+mod types;
 
 use std::process::ExitCode;
 
@@ -53,6 +58,9 @@ input-configurator-service [command]
                   rumble a controller twice, to tell identical pads apart
   record          start a quick recording, or stop the one running and save it as a macro
   cursor          print the cursor position in logical pixels (KDE Plasma: the KWin bridge)
+  definitions     print the generic device definitions the service knows (type files and
+                  connected devices without a shipped definition)
+  backups         list the backups (~/.config/input-configurator/backups/), newest first
   reset <path>    reset a broken configuration file (its path in ~/.config/input-configurator/):
                   it's kept as <name>.broken and replaced by a fresh one with the same id
   --test-grab <VID:PID> <interface> [--seconds <1-60>]
@@ -98,6 +106,8 @@ fn main() -> ExitCode {
         ["identify", slot] => cli::run("identify", &[slot]),
         ["cursor"] => cli::run("cursor", &[]),
         ["record"] => cli::run("record", &[]),
+        ["definitions"] => cli::run("definitions", &[]),
+        ["backups"] => cli::run("backups", &[]),
         ["--test-grab", rest @ ..] => test_grab::run(rest),
         ["--restore-devices"] => restore::run(),
         ["--version"] => {

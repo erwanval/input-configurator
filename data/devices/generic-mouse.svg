@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generic mouse, inputs named by standard code. Placeholder from mockup v4 until ROADMAP M6 (ADR 0018). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440">
+    <path class="body" d="M320 40 C 392 40 412 110 414 180 C 418 280 402 402 320 412 C 238 402 222 280 226 180 C 228 110 248 40 320 40 Z"/>
+    <rect class="well" x="306" y="66" width="28" height="84" rx="12"/>
+    <path data-code="BTN_LEFT" data-anchor="262 128" data-label="196 110" data-side="left" d="M316 44 C 262 48 238 108 234 196 L 302 196 L 302 44 Z"/>
+    <path data-code="BTN_RIGHT" data-anchor="380 150" data-label="448 206" data-side="right" d="M324 44 C 378 48 402 108 406 196 L 338 196 L 338 44 Z"/>
+    <rect data-code="REL_WHEEL+" data-anchor="334 78" data-label="448 64" data-side="right" x="306" y="66" width="28" height="24" rx="5"/>
+    <rect data-code="BTN_MIDDLE" data-anchor="334 108" data-label="448 110" data-side="right" x="306" y="92" width="28" height="32" rx="5"/>
+    <rect data-code="REL_WHEEL-" data-anchor="334 138" data-label="448 156" data-side="right" x="306" y="126" width="28" height="24" rx="5"/>
+    <rect data-code="BTN_SIDE" data-anchor="229 231" data-label="196 232" data-side="left" x="229" y="214" width="10" height="34" rx="4"/>
+    <rect data-code="BTN_EXTRA" data-anchor="231 271" data-label="196 278" data-side="left" x="231" y="254" width="10" height="34" rx="4"/>
+</svg>

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ic_model::config::Config;
+use ic_model::forget::Forget;
 use ic_model::ids::SlotRef;
 use ic_model::mapping::PresetTarget;
 
@@ -30,8 +31,18 @@ const REL_X: u16 = 0x00;
 const REL_Y: u16 = 0x01;
 const ABS_Z: u16 = 0x02;
 const ABS_RZ: u16 = 0x05;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
 use crate::recorder::{self, Captured, Recorder};
 use crate::resolve::{self, DeviceInfo};
+
+/// A keyboard key rather than a mouse, joystick, pad or tablet button (`BTN_*`).
+fn is_keyboard_key(code: u16) -> bool {
+    code != 0
+        && !(0x100..=0x15f).contains(&code)
+        && !(0x220..=0x223).contains(&code)
+        && !(0x2c0..=0x2e7).contains(&code)
+}
 
 #[derive(Debug)]
 pub enum Request {
@@ -79,6 +90,34 @@ pub enum Request {
     },
     /// Stop recording: [`Output::RecordingEnded`] carries the steps.
     RecordStop { trim: recorder::Trim },
+    /// A key field starts listening (`SPEC.md` §5.2 Keys and keyboard layout): every keyboard
+    /// node without pointer axes is grabbed for capture, those with pointer axes only read.
+    StartCapture,
+    /// The field stops listening; `at_once` when the GUI went away (see
+    /// [`Input::StopCapture`]).
+    StopCapture { at_once: bool },
+    /// *Forget this slot* (`SPEC.md` §4.2), or its undo, with the configuration that goes with
+    /// it, applied together so no virtual pad is planned against half-moved slots. Forgetting
+    /// destroys the slot's kept virtual pad and moves the kept virtual pads, panels in use and
+    /// temporary presets of the slots above it; the undo moves them back and puts the slot's
+    /// panel in use (`variant`) back. A destroyed virtual pad isn't made again.
+    Forget {
+        forget: Forget,
+        undo: bool,
+        variant: Option<String>,
+        config: Arc<Config>,
+    },
+    /// *Release this controller* (`SPEC.md` §4.2): the slot's kept virtual pad is destroyed.
+    ReleasePad(SlotRef),
+    /// The GUI puts a mouse on one of its DPI stages, as a *Set DPI stage* button would
+    /// (`SPEC.md` §5.1 DPI).
+    DpiStage { slot: SlotRef, stage: u32 },
+    /// The GUI makes a preset the slot's temporary preset, as a *this device's preset → X*
+    /// button would (`SPEC.md` §5.1 Profiles: a copy of a shared temporary preset).
+    TemporaryPreset {
+        slot: SlotRef,
+        target: ic_model::mapping::PresetTarget,
+    },
 }
 
 /// A recording under way.
@@ -137,6 +176,9 @@ pub struct Session {
     swallowed: BTreeSet<(NodeId, u16)>,
     /// The keys each node must pass on even when it isn't grabbed, as last reported.
     quick_keys: BTreeMap<NodeId, BTreeSet<u16>>,
+    /// Keyboard nodes with pointer axes: key capture only reads them, so their keys reach
+    /// the desktop too (`SPEC.md` §5.2 Keys and keyboard layout).
+    capture_read: BTreeSet<NodeId>,
 }
 
 impl Session {
@@ -168,6 +210,7 @@ impl Session {
             physical: BTreeMap::new(),
             swallowed: BTreeSet::new(),
             quick_keys: BTreeMap::new(),
+            capture_read: BTreeSet::new(),
             devices: BTreeMap::new(),
             stream_inputs: false,
             stream_outputs: false,
@@ -198,8 +241,10 @@ impl Session {
     pub fn handle(&mut self, request: Request, now: Duration) -> Vec<Output> {
         let mut streamed = Vec::new();
         // The quick-record shortcut, on the physical keys: its last key goes no further on a
-        // grabbed keyboard (`SPEC.md` §5.1 Macros).
+        // grabbed keyboard (`SPEC.md` §5.1 Macros). A key press that goes to key capture is
+        // nothing else.
         if let Request::Engine(input) = &request
+            && !self.to_capture(input)
             && self.quick_record(input, &mut streamed)
         {
             self.sync_quick_keys(&mut streamed);
@@ -221,6 +266,22 @@ impl Session {
                         value,
                     } = input
                     && let Some(s) = self.input_stream(node, ty, code, value)
+                {
+                    streamed.push(Output::Stream(s));
+                }
+                // Key capture on a node it only reads: its keys go to the GUI, and reach the
+                // desktop too. Mouse buttons aren't keys.
+                if !self.stream_inputs
+                    && let Input::Observed {
+                        node,
+                        ty: EV_KEY,
+                        code,
+                        value: value @ (0 | 1),
+                    } = input
+                    && self.engine.listening()
+                    && self.capture_read.contains(&node)
+                    && is_keyboard_key(code)
+                    && let Some(s) = self.input_stream(node, EV_KEY, code, value)
                 {
                     streamed.push(Output::Stream(s));
                 }
@@ -385,6 +446,14 @@ impl Session {
                 }],
                 None => Vec::new(),
             },
+            Request::StartCapture => {
+                let (grab, read) = self.capture_nodes();
+                self.capture_read = read;
+                self.engine.handle(Input::StartCapture(grab), now)
+            }
+            Request::StopCapture { at_once } => {
+                self.engine.handle(Input::StopCapture { at_once }, now)
+            }
             Request::AddDevice { id, info } => {
                 if info.definition.as_ref().is_some_and(|d| d.dpi.is_some()) {
                     self.dpi.insert(id, (Dpi::default(), None));
@@ -393,17 +462,59 @@ impl Session {
                 self.apply(|d| d == id, now)
             }
             Request::Config(config) => {
-                self.config = config;
-                self.engine.set_macros(self.config.macros.clone());
-                // A temporary preset that no longer exists ends (`SPEC.md` §5.2).
-                let c = &self.config;
-                self.temporary.retain(|slot, t| match t {
-                    PresetTarget::Preset(id) => c.preset(&slot.type_id, id).is_some(),
-                    _ => true,
-                });
+                self.set_config(config);
                 self.apply(|_| true, now)
             }
+            Request::Forget {
+                forget,
+                undo,
+                variant,
+                config,
+            } => {
+                let mut out = Vec::new();
+                if undo {
+                    for p in &mut self.pads {
+                        if let Some(s) = &p.slot {
+                            p.slot = Some(forget.back(s));
+                        }
+                    }
+                    forget.undo_on(&mut self.variants, variant);
+                    forget.undo_on(&mut self.temporary, None);
+                } else {
+                    out.extend(self.drop_kept_pad(&forget.slot, now));
+                    for p in &mut self.pads {
+                        if let Some(s) = &p.slot {
+                            p.slot = forget.forward(s).or(p.slot.take());
+                        }
+                    }
+                    forget.apply_to(&mut self.variants);
+                    forget.apply_to(&mut self.temporary);
+                }
+                self.set_config(config);
+                out.extend(self.apply(|_| true, now));
+                out
+            }
+            Request::ReleasePad(slot) => {
+                let mut out = self.drop_kept_pad(&slot, now);
+                out.extend(self.apply(|_| false, now));
+                out
+            }
             Request::SelectProfile(id) => self.select(id, false, now),
+            Request::TemporaryPreset { slot, target } => {
+                let ids = self.slot_devices(&slot);
+                let action = ic_model::mapping::PresetAction::Fixed(target);
+                match ids.first() {
+                    Some(&d) => self.switch(d, Switch::Preset { slot, action }, now),
+                    None => Vec::new(),
+                }
+            }
+            Request::DpiStage { slot, stage } => {
+                let action = ic_model::mapping::DpiAction::Set(stage);
+                let ids = self.slot_devices(&slot);
+                ids.into_iter()
+                    .flat_map(|d| self.switch(d, Switch::Dpi(action.clone()), now))
+                    .collect()
+            }
             Request::SetVariant { slot, variant } => {
                 self.variants.insert(slot.clone(), variant);
                 let ids = self.slot_devices(&slot);
@@ -415,6 +526,15 @@ impl Session {
         for o in out {
             match o {
                 Output::Switch { device, switch } => done.extend(self.switch(device, switch, now)),
+                // Captured keys reach the GUI whether it subscribed or not (when it did, the
+                // event was streamed already).
+                Output::Captured { node, code, value } => {
+                    if !self.stream_inputs
+                        && let Some(s) = self.input_stream(node, EV_KEY, code, value)
+                    {
+                        done.push(Output::Stream(s));
+                    }
+                }
                 Output::DpiHold {
                     device,
                     node,
@@ -495,6 +615,52 @@ impl Session {
             input,
             value: if ty == EV_REL { value.abs() } else { value },
         })
+    }
+
+    /// Key capture's nodes (`SPEC.md` §5.2 Keys and keyboard layout): every keyboard node,
+    /// i.e. one with keys rather than only buttons, that isn't a pad's or a vendor protocol's
+    /// and has a role (a node without one is never grabbed, ADR 0018). Those without pointer
+    /// axes are grabbed (the first set); those with them (the main node of some gaming mice)
+    /// only read, so the pointer keeps working (the second).
+    fn capture_nodes(&self) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        let (mut grab, mut read) = (BTreeSet::new(), BTreeSet::new());
+        let nodes = self.devices.values().flat_map(|d| &d.nodes);
+        for n in nodes.filter(|n| {
+            !n.vendor
+                && n.role.is_some()
+                && !resolve::is_pad(n)
+                && n.keys.iter().any(|&k| is_keyboard_key(k))
+        }) {
+            let pointer = n.rel.contains(&REL_X)
+                || n.rel.contains(&REL_Y)
+                || n.axes.contains_key(&ABS_X)
+                || n.axes.contains_key(&ABS_Y);
+            if pointer {
+                read.insert(n.id);
+            } else {
+                grab.insert(n.id);
+            }
+        }
+        (grab, read)
+    }
+
+    /// Whether this event is a key press that goes to key capture.
+    fn to_capture(&self, input: &Input) -> bool {
+        match *input {
+            Input::Event {
+                node,
+                ty: EV_KEY,
+                value,
+                ..
+            } => value != 0 && self.engine.captures(node),
+            Input::Observed {
+                node,
+                ty: EV_KEY,
+                value,
+                ..
+            } => value != 0 && self.engine.listening() && self.capture_read.contains(&node),
+            _ => false,
+        }
     }
 
     /// What a virtual device sent: keys, buttons and wheel notches.
@@ -585,22 +751,24 @@ impl Session {
     /// keys of one keyboard, modifiers first (either Ctrl, Shift, Alt or Meta; no other
     /// modifier held), or one device button on any slot of its type. Not while paused. Reports
     /// [`Output::QuickRecord`]; returns whether the event goes no further: the combination's
-    /// last key on a grabbed keyboard, press, repeat and release. A device button is swallowed
-    /// by its plan instead, where its node is grabbed anyway.
+    /// last key, press, repeat and release, so neither the engine nor the recorder gets it (the
+    /// shortcut isn't recorded). On a keyboard that isn't grabbed, the desktop still sees it
+    /// from the device itself. A device button is swallowed by its plan instead, where its node
+    /// is grabbed anyway.
     fn quick_record(&mut self, input: &Input, out: &mut Vec<Output>) -> bool {
-        let (node, code, value, grabbed) = match *input {
+        let (node, code, value) = match *input {
             Input::Event {
                 node,
                 ty: EV_KEY,
                 code,
                 value,
-            } => (node, code, value, true),
-            Input::Observed {
+            }
+            | Input::Observed {
                 node,
                 ty: EV_KEY,
                 code,
                 value,
-            } => (node, code, value, false),
+            } => (node, code, value),
             _ => return false,
         };
         if value == 0 && self.swallowed.remove(&(node, code)) {
@@ -646,10 +814,8 @@ impl Session {
                     .filter(|k| modifier(*k).is_some())
                     .collect();
                 out.push(Output::QuickRecord { trim });
-                if grabbed {
-                    self.swallowed.insert((node, code));
-                }
-                grabbed
+                self.swallowed.insert((node, code));
+                true
             }
             Some(QuickRecord::Button { .. }) => {
                 if self.quick_button(device, node) != Some(code) {
@@ -955,6 +1121,38 @@ impl Session {
             .filter(|(_, d)| d.slot == *slot)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// A new configuration: what it means for the macros and temporary presets.
+    fn set_config(&mut self, config: Arc<Config>) {
+        self.config = config;
+        self.engine.set_macros(self.config.macros.clone());
+        // A temporary preset that no longer exists ends (`SPEC.md` §5.2).
+        let c = &self.config;
+        self.temporary.retain(|slot, t| match t {
+            PresetTarget::Preset(id) => c.preset(&slot.type_id, id).is_some(),
+            _ => true,
+        });
+    }
+
+    /// Destroys a slot's virtual pad if it's kept while no real pad drives it (*Forget this
+    /// slot*, *Release this controller*, `SPEC.md` §4.2). Games lose that controller.
+    fn drop_kept_pad(&mut self, slot: &SlotRef, now: Duration) -> Vec<Output> {
+        let Some(i) = self
+            .pads
+            .iter()
+            .position(|p| p.slot.as_ref() == Some(slot) && p.device.is_none())
+        else {
+            return Vec::new();
+        };
+        let id = self.pads.remove(i).id;
+        self.engine.handle(Input::DropPad(id), now)
+    }
+
+    /// The virtual pads in player order, with the slot each belongs to (`None`: made for
+    /// keyboard and mouse output alone), for *Show all devices*.
+    pub fn pad_slots(&self) -> Vec<(DeviceId, Option<SlotRef>)> {
+        self.pads.iter().map(|p| (p.id, p.slot.clone())).collect()
     }
 
     /// What the slot is on now: its temporary preset, else the active profile's entry.

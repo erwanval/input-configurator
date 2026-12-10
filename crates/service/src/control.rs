@@ -28,24 +28,28 @@ use ic_ipc::{
     Request, Role, ServiceMessage, Status, StreamEvent,
 };
 use ic_model::config::{Config, StartProfile};
+use ic_model::forget::Forget;
+use ic_model::icx::{Icx, Kind as IcxKind};
 use ic_model::ids::SlotRef;
 use ic_model::ids::{NO_PRESET, NO_PRESET_EXCEPT_GLOBAL};
 use ic_model::mapping::PresetTarget;
 use ic_model::names::{self, NameKind};
 use ic_model::profile::Entry;
-use ic_model::state::{Loaded, State};
+use ic_model::state::{Loaded, SlotState, State};
 
 use crate::config_files::Store;
 use crate::desktop::{Logind, Note, Notifier};
 use crate::devices::{NodeKind, RawNode};
 use crate::engine_thread::{self, Command, Report};
 use crate::helper;
+use crate::history::{SlotStep, Step};
 use crate::kwin;
 use crate::latency::Latency;
 use crate::notify::notify;
 use crate::own_dpi::OwnDpi;
 use crate::registry::{Key, Registry};
 use crate::safety::{Clock, Heartbeat, Safety};
+use crate::tray;
 use crate::{
     awake, config_files, device_thread, evdev, guard, nodes, paths, razer_thread, reader, slots,
 };
@@ -61,6 +65,11 @@ const G_KEYS_MODULE: &str = "logitech-g-keys";
 /// The device module of the Naga Trinity: panel swaps (and DPI, ROADMAP M2 step 4b).
 const NAGA_MODULE: &str = "razer-naga-trinity";
 const REL_MAX: u16 = 0x0f;
+const ABS_MAX: u16 = 0x3f;
+/// A mouse's pointer node moves the cursor with it.
+const REL_X: u16 = 0x00;
+/// The gamepad's A: a controller without it has no standard roles (`SPEC.md` §5.2 Controllers).
+const BTN_SOUTH: u16 = 0x130;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The unit's `WatchdogSec=` (`SPEC.md` §5.2 Emergency stop and failures).
@@ -73,6 +82,9 @@ const SLEEP_WATCHDOG: Duration = Duration::from_secs(24 * 3600);
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the service tries to reach a missing controller helper while a pad needs it.
 const HELPER_RETRY: Duration = Duration::from_secs(2);
+/// How many undo and redo labels the status carries: the title bar's Undo, Redo and list of
+/// recent changes, which shows the whole history (`SPEC.md` §5.2 Undo and redo: the last 100).
+const HISTORY_SHOWN: usize = 100;
 
 /// Runs the service until SIGTERM or SIGINT.
 pub fn run() -> ExitCode {
@@ -135,6 +147,10 @@ struct Service {
     helper_kicked: async_channel::Receiver<()>,
     /// The Naga panel nodes: their device and slot.
     panels: RefCell<BTreeMap<NodeId, (DeviceId, SlotRef)>>,
+    /// Mice's pointer nodes, and the slots whose pointer speed hint is waiting for the GUI
+    /// (`SPEC.md` §5.2 Virtual devices).
+    pointer_nodes: RefCell<BTreeMap<NodeId, SlotRef>>,
+    pointer_hints: RefCell<BTreeSet<SlotRef>>,
     /// The Razer worker (DPI), each mouse's own DPI across restarts, and the key of each mouse
     /// in that file.
     razer: razer_thread::Handle,
@@ -153,6 +169,19 @@ struct Service {
     nodes: RefCell<BTreeMap<NodeId, (DeviceId, NodeState)>>,
     /// The configuration files and what the session was last given from them.
     store: Option<RefCell<Store>>,
+    /// The GUI's undo history (ADR 0022).
+    history: RefCell<crate::history::History>,
+    /// The history's labels as the GUI was last told them (`Status::undo`, `Status::redo`).
+    history_shown: RefCell<(Vec<String>, Vec<String>)>,
+    /// The generic definitions known this session and their type files (`types.rs`).
+    types: RefCell<crate::types::Types>,
+    /// Slots whose virtual pad is kept while their real pad is away (`SPEC.md` §5.2
+    /// Controllers), as the session last reported them.
+    kept: RefCell<Vec<SlotRef>>,
+    /// Each virtual pad's number and slot, for *Show all devices* and player numbers.
+    pads: RefCell<BTreeMap<u32, Option<SlotRef>>>,
+    /// The DPI each mouse is on, as last written or read, for the status.
+    dpi_now: RefCell<BTreeMap<DeviceId, u32>>,
     config: RefCell<Arc<Config>>,
     /// The active profile, for the status.
     active: RefCell<Option<String>>,
@@ -194,6 +223,19 @@ struct Service {
     quick_pressed: async_channel::Receiver<Vec<u16>>,
     /// The GUI's stream of physical inputs is on.
     stream_inputs: Cell<bool>,
+    /// A key field of the GUI listens (`SPEC.md` §5.2 Keys and keyboard layout).
+    capturing: Cell<bool>,
+    /// Wakes [`tray_loop`]: the state the tray shows may have changed.
+    tray_kick: async_channel::Sender<()>,
+    tray_kicked: async_channel::Receiver<()>,
+    /// What the user picked in the tray menu ([`tray_action_loop`]).
+    tray_picks: async_channel::Sender<tray::Picked>,
+    tray_picked: async_channel::Receiver<tray::Picked>,
+    /// Whether a desktop tray has the icon; `None` while the icon is hidden or couldn't start.
+    tray_online: RefCell<Option<Arc<AtomicBool>>>,
+    /// The tray's *Quit*: [`serve`] stops the service.
+    quit: async_channel::Sender<()>,
+    quit_rx: async_channel::Receiver<()>,
 }
 
 /// Startup order (ADR 0016): the state file, the crash-loop guard, the threads, then the
@@ -323,6 +365,9 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
     let socket = runtime.join(ic_ipc::SOCKET);
     let (cursor_asks, cursor_asked) = async_channel::unbounded();
     let (quick_presses, quick_pressed) = async_channel::unbounded();
+    let (tray_kick, tray_kicked) = async_channel::bounded(1);
+    let (tray_picks, tray_picked) = async_channel::unbounded();
+    let (quit, quit_rx) = async_channel::bounded(1);
     let listener = bind(&socket)?;
     let svc = Rc::new(Service {
         engine: cmd_tx,
@@ -339,6 +384,8 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
         helper_kick: kick_tx,
         helper_kicked: kick_rx,
         panels: RefCell::new(BTreeMap::new()),
+        pointer_nodes: RefCell::new(BTreeMap::new()),
+        pointer_hints: RefCell::new(BTreeSet::new()),
         razer,
         own_dpi: RefCell::new(own_dpi),
         dpi_keys: RefCell::new(BTreeMap::new()),
@@ -350,6 +397,12 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
         joysticks: RefCell::new(BTreeMap::new()),
         nodes: RefCell::new(BTreeMap::new()),
         store: store.map(RefCell::new),
+        history: RefCell::new(crate::history::History::default()),
+        history_shown: RefCell::default(),
+        types: RefCell::default(),
+        kept: RefCell::new(Vec::new()),
+        pads: RefCell::new(BTreeMap::new()),
+        dpi_now: RefCell::new(BTreeMap::new()),
         logind,
         session_active: Cell::new(true),
         sleeping: Cell::new(false),
@@ -376,16 +429,29 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
         quick_presses,
         quick_pressed,
         stream_inputs: Cell::new(false),
+        capturing: Cell::new(false),
+        tray_kick,
+        tray_kicked,
+        tray_picks,
+        tray_picked,
+        tray_online: RefCell::new(None),
+        quit,
+        quit_rx,
     });
     if let Some(l) = &svc.logind {
         svc.session_active.set(async_io::block_on(l.active()));
     }
+    // Type files at start (`SPEC.md` §6.5): written, grown or deleted before the devices open
+    // with their definitions.
+    svc.sync_types(true);
     let keys: Vec<Key> = svc.registry.borrow().keys();
     if svc.session_active.get() {
         svc.open_devices(&keys);
     }
     tracing::info!("{} devices connected", keys.len());
-    if let Some(reason) = paused {
+    // Starting paused because it was paused: the tray shows it, or a notification when the
+    // tray icon can't be seen ([`starting_paused`]).
+    if let Some(reason) = paused.filter(|r| *r != PauseReason::Saved) {
         svc.note_paused(reason);
     }
     svc.note_files();
@@ -396,9 +462,12 @@ fn start() -> Result<(Rc<Service>, Async<UnixListener>), String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum NodeState {
     Open,
-    Waiting,
+    /// The codes held when the grab started waiting.
+    Waiting(Vec<u16>),
     Grabbed,
     Failed(String),
+    /// It couldn't be opened for lack of access (`SPEC.md` §6.3 *Fix device access*).
+    NoAccess(String),
 }
 
 /// A profile's displayed name.
@@ -558,6 +627,10 @@ fn serve(svc: Rc<Service>, listener: Async<UnixListener>) -> Result<(), String> 
         ex.spawn(sleep_loop(svc.clone())).detach();
         ex.spawn(bridge_loop(svc.clone())).detach();
         ex.spawn(recording_loop(svc.clone())).detach();
+        ex.spawn(tray_loop(svc.clone())).detach();
+        ex.spawn(tray_action_loop(svc.clone())).detach();
+        ex.spawn(starting_paused(svc.clone())).detach();
+        svc.finish_restore().await;
         notify("READY=1");
         tracing::info!("ready");
 
@@ -576,7 +649,11 @@ fn serve(svc: Rc<Service>, listener: Async<UnixListener>) -> Result<(), String> 
             };
             tracing::info!("{name}: stopping");
         };
-        future::or(accept, signal).await;
+        let quit = async {
+            let _ = svc.quit_rx.recv().await;
+            notify("STOPPING=1");
+        };
+        future::or(accept, future::or(signal, quit)).await;
         svc.clean_exit().await;
     }));
     Ok(())
@@ -636,12 +713,16 @@ impl Service {
                     tracing::error!("couldn't save the paused state: {e}");
                 }
             }
-            Report::Waiting(n) => {
+            Report::Waiting(n, keys) => {
                 tracing::info!("node {n}: waiting for its keys to be released");
-                self.node_state(n, NodeState::Waiting);
+                self.node_state(n, NodeState::Waiting(keys));
             }
             Report::Grabbed(n) => {
                 tracing::info!("node {n} grabbed");
+                let pointer = self.pointer_nodes.borrow().get(&n).cloned();
+                if let Some(slot) = pointer {
+                    self.pointer_grabbed(&slot);
+                }
                 self.node_state(n, NodeState::Grabbed);
             }
             Report::Ungrabbed(n) => {
@@ -685,7 +766,38 @@ impl Service {
             Report::PadsHeld(slots) => {
                 self.registry
                     .borrow_mut()
-                    .hold_slots(slots.into_iter().map(|s| (s.type_id, s.slot)).collect());
+                    .hold_slots(slots.iter().map(|s| (s.type_id.clone(), s.slot)).collect());
+                *self.kept.borrow_mut() = slots;
+                self.broadcast();
+            }
+            Report::Pads(pads) => {
+                let new: BTreeMap<u32, Option<SlotRef>> = pads.into_iter().collect();
+                // A pad that isn't Xbox-type now drives a virtual pad: it loses its own features
+                // (`SPEC.md` §5.2 Controllers). The GUI warns before a change it makes; this covers
+                // the rest (a hotplug, a button's profile switch).
+                let fresh: Vec<SlotRef> = {
+                    let old = self.pads.borrow();
+                    new.values()
+                        .flatten()
+                        .filter(|s| !old.values().any(|o| o.as_ref() == Some(*s)))
+                        .filter(|s| !shipped_for_type(&s.type_id).is_some_and(|d| d.xbox_type))
+                        .cloned()
+                        .collect()
+                };
+                *self.pads.borrow_mut() = new;
+                for slot in fresh {
+                    tracing::info!("{slot}: seen as an Xbox pad while remapped");
+                    self.note(
+                        Note::Pad,
+                        format!("{} is seen as an Xbox pad", self.slot_label(&slot)),
+                        "While remapped it has no gyro, touchpad or PlayStation features.".into(),
+                    );
+                }
+                self.broadcast();
+            }
+            Report::DpiApplied { device, dpi } => {
+                self.dpi_now.borrow_mut().insert(device, dpi);
+                self.broadcast();
             }
             Report::MacroRefused { id, reason } => self.macro_refused(&id, reason),
             Report::RecordCursor { id, index } => {
@@ -695,6 +807,21 @@ impl Service {
                 let _ = self.quick_presses.try_send(trim);
             }
             Report::RecordingEnded { id, steps } => self.recording_ended(id, steps),
+            Report::CaptureEnded { timed_out } => {
+                tracing::info!(
+                    "key capture ended ({})",
+                    if timed_out {
+                        "10 s without a key"
+                    } else {
+                        "a full release or suspend"
+                    }
+                );
+                self.capturing.set(false);
+                self.observe();
+                if let Some(gui) = self.gui.borrow().as_ref() {
+                    let _ = gui.try_send(Event::CaptureEnded { timed_out });
+                }
+            }
             Report::DpiChanged { slot, dpi, stage } => {
                 tracing::info!("{}: DPI {dpi}, stage {stage}", self.slot_name(&slot));
                 if self.config.borrow().settings.notify_dpi_change {
@@ -746,12 +873,32 @@ impl Service {
             let id = self.next_id.get();
             self.next_id.set(id + 1);
             self.ids.borrow_mut().insert(key.clone(), id);
-            let definition = c
-                .device
-                .shipped
-                .then(|| shipped_for(c.device.bus, c.device.vid, c.device.pid))
-                .flatten()
-                .map(|d| Arc::new(d.clone()));
+            // Shipped, else the generic type's: its type file's with the device's codes merged
+            // in (`SPEC.md` §6.5 lookup order). The core treats a generic definition like none
+            // (no roles table, listed inputs, DPI or virtual pad identity); the GUI uses it.
+            let definition = if c.device.shipped {
+                shipped_for(c.device.bus, c.device.vid, c.device.pid).map(|d| Arc::new(d.clone()))
+            } else {
+                self.types
+                    .borrow()
+                    .definition(&c.device.type_id)
+                    .map(|d| Arc::new(d.clone()))
+            };
+            // A broken type file with no last good version: the type's devices stay native
+            // (`SPEC.md` §5.2). Checked when the device opens: a file fixed later takes
+            // effect at its next connection or the next start.
+            let native = !c.device.shipped
+                && self.store.as_ref().is_some_and(|s| {
+                    s.borrow()
+                        .type_file(&c.device.type_id)
+                        .is_some_and(|f| f.good.is_none())
+                });
+            if native {
+                tracing::warn!(
+                    "{}: its type file can't be read, so it stays native",
+                    c.device.name
+                );
+            }
             // A controller's virtual device is its virtual pad (its identity from data, Xbox
             // 360 by default); its keyboard and mouse outputs go to a companion (`SPEC.md`
             // §5.2 Controllers, Virtual devices).
@@ -838,12 +985,15 @@ impl Service {
                     continue;
                 }
                 let keyboard = nodes::is_keyboard(&node.raw);
-                if node.raw.kind != NodeKind::Event || (!keyboard && node.role.is_none()) {
+                if node.raw.kind != NodeKind::Event
+                    || (!keyboard && (node.role.is_none() || native))
+                {
                     continue;
                 }
                 let node_id = self.next_id.get();
                 self.next_id.set(node_id + 1);
-                let joystick = controller && node.raw.capabilities.contains(&Capability::Joystick);
+                let joystick =
+                    controller && !native && node.raw.capabilities.contains(&Capability::Joystick);
                 let hidden = joystick.then(|| self.helper_open(&node.raw)).flatten();
                 match nodes::attach(&node.raw, hidden, node_id, id, &self.reader, &self.engine) {
                     Ok(file) => {
@@ -859,19 +1009,32 @@ impl Service {
                             }
                         }
                         opened += usize::from(keyboard);
+                        if c.device.kind == ic_definitions::Kind::Mouse && node.raw.rel.has(REL_X) {
+                            self.pointer_nodes
+                                .borrow_mut()
+                                .insert(node_id, SlotRef::new(c.device.type_id.clone(), c.slot));
+                        }
                         self.nodes
                             .borrow_mut()
                             .insert(node_id, (id, NodeState::Open));
                         infos.push(NodeInfo {
                             id: node_id,
-                            role: node.role.clone(),
+                            role: node.role.clone().filter(|_| !native),
                             vendor: false,
                             axes: axis_ranges(&node.raw, &file),
                             keys: (0..=KEY_MAX).filter(|c| node.raw.keys.has(*c)).collect(),
                             rel: (0..=REL_MAX).filter(|c| node.raw.rel.has(*c)).collect(),
                         });
                     }
-                    Err(e) => tracing::warn!("{}: {e}", node.raw.devnode),
+                    Err(e) => {
+                        tracing::warn!("{}: {e}", node.raw.devnode);
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            self.nodes.borrow_mut().insert(
+                                node_id,
+                                (id, NodeState::NoAccess(node.raw.devnode.clone())),
+                            );
+                        }
+                    }
                 }
             }
             if opened > 0 {
@@ -1173,14 +1336,56 @@ impl Service {
             .store
             .as_ref()
             .ok_or("there's no configuration folder")?;
-        let message = store.borrow_mut().reset(path)?;
+        let before = store.borrow().text(path);
+        let fresh_type = match ic_model::ids::classify(path) {
+            ic_model::ids::PathKind::Item(ic_model::ids::ItemPath::Type { type_id }) => {
+                self.rebuilt_type(&type_id)
+            }
+            _ => None,
+        };
+        let message = store.borrow_mut().reset(path, fresh_type)?;
         tracing::info!("{message}");
-        self.apply_config();
+        let after = store.borrow().text(path);
+        let written = vec![(path.to_owned(), before, after)];
+        self.history.borrow_mut().push(Step {
+            label: format!("Reset {path}"),
+            focus: None,
+            files: written.clone(),
+            slots: None,
+        });
+        self.after_batch(&written);
         Ok(())
     }
 
+    /// A broken type file's *Reset* text (`SPEC.md` §5.2 Emergency stop and failures): rebuilt
+    /// from the connected devices of its type, keeping the inputs its presets and Global buttons
+    /// map that the devices lack. `None` while no device of the type is connected.
+    fn rebuilt_type(&self, type_id: &str) -> Option<String> {
+        let mut def = self.connected_generic().remove(type_id)?;
+        let config = self.config.borrow();
+        let mapped: Vec<String> = config
+            .presets
+            .get(type_id)
+            .into_iter()
+            .flat_map(|ps| ps.values())
+            .flat_map(|p| p.mappings.keys())
+            .chain(
+                config
+                    .device_settings
+                    .iter()
+                    .filter(|(s, _)| s.type_id == type_id)
+                    .flat_map(|(_, d)| d.global_buttons.keys()),
+            )
+            .map(ToString::to_string)
+            .collect();
+        def.add_input_ids(mapped.iter().map(String::as_str));
+        Some(def.to_toml(None))
+    }
+
     /// Rescans the configuration folder and gives the session what changed (`SPEC.md` §6.5
-    /// Hand edits and live reload).
+    /// Hand edits and live reload). Type files are written or grown as the hand edit needs,
+    /// never deleted: `SPEC.md` §6.5 deletes them only after a change made in the app and at
+    /// start.
     fn reload(&self) {
         let Some(store) = &self.store else { return };
         let scan = store.borrow_mut().scan();
@@ -1190,9 +1395,659 @@ impl Service {
         if scan.messages.iter().any(|m| m.starts_with("can't use")) {
             self.note_files();
         }
+        for p in &scan.paths {
+            if let ic_model::ids::PathKind::Item(ic_model::ids::ItemPath::Type { type_id }) =
+                ic_model::ids::classify(p)
+                && store.borrow().type_file(&type_id).is_none()
+            {
+                self.types.borrow_mut().deleted_by_hand(&type_id);
+            }
+        }
+        if !scan.paths.is_empty() {
+            self.history.borrow_mut().changed_outside(&scan.paths);
+            self.config_changed(&scan.paths);
+            self.history_kick();
+        }
         if scan.changed {
             self.apply_config();
         }
+        let types = self.sync_types(false);
+        if !types.is_empty() {
+            self.config_changed(&types);
+        }
+    }
+
+    /// Tells the GUI which item files changed, with their new texts (ADR 0022).
+    fn config_changed(&self, paths: &[String]) {
+        let (Some(gui), Some(store)) = (self.gui.borrow().clone(), &self.store) else {
+            return;
+        };
+        let store = store.borrow();
+        let (mut items, mut removed) = (Vec::new(), Vec::new());
+        for p in paths {
+            match store.item(p) {
+                Some(i) => items.push(i),
+                None => removed.push(p.clone()),
+            }
+        }
+        let _ = gui.try_send(Event::ConfigChanged { items, removed });
+    }
+
+    /// One user action from the GUI, written as a batch and kept as an undo step (ADR 0022).
+    fn apply_batch(
+        &self,
+        label: String,
+        focus: Option<String>,
+        changes: &[ic_ipc::Change],
+    ) -> Result<Reply, ErrorReply> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        // A hand edit not scanned yet is taken first, so it is seen as a conflict.
+        self.reload();
+        let written = store
+            .borrow_mut()
+            .apply(changes, true)
+            .map_err(apply_error)?;
+        self.history.borrow_mut().push(Step {
+            label,
+            focus,
+            files: written.clone(),
+            slots: None,
+        });
+        Ok(self.after_batch(&written))
+    }
+
+    /// Undo or redo the newest step (`SPEC.md` §5.2 Undo and redo). A *Forget this slot* step
+    /// also moves the slots back (or again); it is refused when that would renumber a connected
+    /// device's slot, and then it and every step behind it are dropped (`SPEC.md` §4.2).
+    async fn undo_redo(&self, undo: bool) -> Result<Reply, ErrorReply> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        self.reload();
+        let step = {
+            let mut h = self.history.borrow_mut();
+            if undo { h.take_undo() } else { h.take_redo() }
+        }
+        .ok_or_else(|| {
+            ErrorReply::new(
+                ErrorCode::Empty,
+                if undo {
+                    "Nothing to undo"
+                } else {
+                    "Nothing to redo"
+                },
+            )
+        })?;
+        if let Some(slots) = &step.slots {
+            let connected = self.registry.borrow().filled();
+            let refused = if undo {
+                slots.forget.undo_refused(&connected)
+            } else {
+                slots.forget.redo_refused(&connected)
+            };
+            if refused {
+                let mut h = self.history.borrow_mut();
+                if undo {
+                    h.drop_older();
+                } else {
+                    h.drop_redo();
+                }
+                tracing::info!(
+                    "{} {}: a device is connected in a slot it would move",
+                    if undo { "can't undo" } else { "can't redo" },
+                    step.label
+                );
+                return Err(ErrorReply::new(
+                    ErrorCode::NotAllowed,
+                    format!(
+                        "Can't {} “{}”: a device is connected in a slot it would move, and slots \
+                         never change while devices are connected. It can't be {} any more.",
+                        if undo { "undo" } else { "redo" },
+                        step.label,
+                        if undo {
+                            "undone, nor can older changes"
+                        } else {
+                            "redone"
+                        }
+                    ),
+                ));
+            }
+        }
+        let result = store.borrow_mut().apply(&step.changes(undo), false);
+        match result {
+            Ok(written) => {
+                let mut step = step;
+                match &mut step.slots {
+                    Some(slots) if undo => {
+                        self.move_slots(
+                            &slots.forget,
+                            true,
+                            slots.state.clone(),
+                            slots.memory.clone(),
+                        )
+                        .await;
+                        self.slot_batch(&written);
+                    }
+                    Some(slots) => {
+                        // Done again: the slot's state now goes, and a pad kept for it since.
+                        (slots.state, slots.memory) =
+                            self.move_slots(&slots.forget, false, None, None).await;
+                        self.slot_batch(&written);
+                    }
+                    None => {
+                        self.after_batch(&written);
+                    }
+                }
+                let (label, focus) = (step.label.clone(), step.focus.clone());
+                let mut h = self.history.borrow_mut();
+                if undo {
+                    h.undone(step)
+                } else {
+                    h.redone(step)
+                }
+                Ok(Reply::Undone { label, focus })
+            }
+            Err(e) => {
+                // The step's files changed outside the GUI: it and everything older go.
+                let paths: Vec<String> = step.files.iter().map(|(p, _, _)| p.clone()).collect();
+                self.history.borrow_mut().changed_outside(&paths);
+                Err(apply_error(e))
+            }
+        }
+    }
+
+    /// *Forget this slot* (`SPEC.md` §4.2), on a slot no device fills: its device settings,
+    /// state and profile entries go; the slots above it move down one place with theirs and
+    /// with the slot memory, unless one of them is connected; its kept virtual pad is destroyed
+    /// (the real pad's type is shown again once its last virtual pad is gone, ADR 0001); a
+    /// generic type left with no slot and no preset loses its type file (§6.5). One undo step
+    /// (ADR 0022).
+    /// The backups folder, `backups/` in the configuration folder.
+    fn backups_dir(&self) -> Result<PathBuf, ErrorReply> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        Ok(crate::backups::dir(store.borrow().dir()))
+    }
+
+    /// Settings → Backups (`SPEC.md` §5.1 Backups).
+    fn backup_list(&self) -> Result<Reply, ErrorReply> {
+        Ok(Reply::Backups {
+            backups: crate::backups::list(&self.backups_dir()?),
+        })
+    }
+
+    /// Saves a full backup of the configuration as it is now; returns its file name.
+    fn save_backup(&self, kind: IcxKind, created_by: Option<&str>) -> Result<String, ErrorReply> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        let stamp = crate::backups::now();
+        let active = self.active.borrow().clone();
+        let x = crate::backups::full(
+            &store.borrow(),
+            kind,
+            created_by,
+            active.as_deref(),
+            false,
+            &stamp,
+        );
+        let name = crate::backups::save(&self.backups_dir()?, &x, None, &stamp)
+            .map_err(|e| ErrorReply::new(ErrorCode::Internal, format!("the backup failed: {e}")))?;
+        tracing::info!("backup saved: {name}");
+        Ok(name)
+    }
+
+    /// An import from the GUI (`SPEC.md` §5.1 Import): checked like a batch, a backup first if
+    /// asked, then written. Not an undo step: steps touching its files are dropped, as after a
+    /// hand edit, and the backup is the way back.
+    fn import(
+        &self,
+        source: &str,
+        backup: bool,
+        changes: &[ic_ipc::Change],
+    ) -> Result<Reply, ErrorReply> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        self.reload();
+        store
+            .borrow()
+            .check_batch(changes, true)
+            .map_err(apply_error)?;
+        // Only the file's name: the full path of the user's file isn't kept.
+        let source = Path::new(source)
+            .file_name()
+            .map_or_else(|| source.to_owned(), |n| n.to_string_lossy().into_owned());
+        let backup = if backup {
+            Some(self.save_backup(IcxKind::BeforeImport, Some(&source))?)
+        } else {
+            None
+        };
+        let written = store
+            .borrow_mut()
+            .apply(changes, true)
+            .map_err(apply_error)?;
+        let paths: Vec<String> = written.iter().map(|(p, _, _)| p.clone()).collect();
+        self.history.borrow_mut().changed_outside(&paths);
+        tracing::info!("imported {source}: {} files", written.len());
+        let versions = match self.after_batch(&written) {
+            Reply::Applied { versions } => versions,
+            _ => Vec::new(),
+        };
+        Ok(Reply::Imported { backup, versions })
+    }
+
+    /// *Restore* (`SPEC.md` §5.1 Backups): a backup of the configuration now, then the whole
+    /// configuration replaced with the backup's, under the restore marker.
+    async fn restore(&self, file: &str) -> Result<Reply, ErrorReply> {
+        if file.contains('/') || file.starts_with('.') || !file.ends_with(".icx") {
+            return Err(ErrorReply::new(
+                ErrorCode::Invalid,
+                format!("“{file}” isn't a backup"),
+            ));
+        }
+        let path = self.backups_dir()?.join(file);
+        let text = fs::read_to_string(&path)
+            .map_err(|e| ErrorReply::new(ErrorCode::Invalid, format!("{}: {e}", path.display())))?;
+        let x = Icx::parse(&text).map_err(|e| match e {
+            ic_model::LoadError::Newer(_) => ErrorReply::new(
+                ErrorCode::NotAllowed,
+                "This file was made with a newer version of Input Configurator. Update the app first.",
+            ),
+            e => ErrorReply::new(ErrorCode::Invalid, format!("{file} can't be read: {e}")),
+        })?;
+        if !x.is_full() {
+            return Err(ErrorReply::new(
+                ErrorCode::NotAllowed,
+                format!("{file} isn't a full backup: use Import instead"),
+            ));
+        }
+        self.reload();
+        let before = self.save_backup(
+            IcxKind::BeforeRestore,
+            Some(&ic_model::icx::display_date(&x.created)),
+        )?;
+        let marker = paths::state_dir()
+            .map(|d| crate::backups::marker(&d))
+            .map_err(|e| ErrorReply::new(ErrorCode::Internal, e))?;
+        paths::write_atomic(&marker, file).map_err(|e| ErrorReply::new(ErrorCode::Internal, e))?;
+        let done = self.restore_from(&x).await;
+        if done.is_ok() {
+            let _ = fs::remove_file(&marker);
+        }
+        done?;
+        tracing::info!("restored {file}; the configuration before it is in {before}");
+        Ok(Reply::Restored { backup: before })
+    }
+
+    /// Writes a backup's configuration over the current one, then switches to its active
+    /// profile.
+    async fn restore_from(&self, x: &Icx) -> Result<(), ErrorReply> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        let plan = crate::backups::restore_plan(&store.borrow(), x);
+        let written = store
+            .borrow_mut()
+            .apply(&plan.changes, false)
+            .map_err(apply_error)?;
+        let dir = store.borrow().dir().to_path_buf();
+        for (rel, bytes) in &plan.raw {
+            if let Err(e) = crate::backups::write_raw(&dir, rel, bytes) {
+                tracing::warn!("restore: {e}");
+            }
+        }
+        let paths: Vec<String> = written.iter().map(|(p, _, _)| p.clone()).collect();
+        self.history.borrow_mut().changed_outside(&paths);
+        self.after_batch(&written);
+        if !plan.raw.is_empty() {
+            // The files written as bytes are read like hand edits.
+            self.reload();
+        }
+        if let Some(a) = x.full.as_ref().and_then(|f| f.active_profile.clone())
+            && self.config.borrow().profiles.contains_key(&a)
+            && self.active.borrow().as_deref() != Some(&a)
+            && let Err(e) = self.select_profile(&a).await
+        {
+            tracing::warn!("restore: couldn't select the restored active profile: {e}");
+        }
+        Ok(())
+    }
+
+    /// A restore that didn't finish (its marker is still there at start) runs again, without a
+    /// second backup (`SPEC.md` §6.5 Safe writes).
+    async fn finish_restore(&self) {
+        let Ok(state) = paths::state_dir() else {
+            return;
+        };
+        let marker = crate::backups::marker(&state);
+        let Ok(Some(file)) = paths::read_optional(&marker) else {
+            return;
+        };
+        let file = file.trim().to_owned();
+        let x = self
+            .backups_dir()
+            .ok()
+            .and_then(|d| fs::read_to_string(d.join(&file)).ok())
+            .and_then(|t| Icx::parse(&t).ok());
+        match x {
+            Some(x) if x.is_full() => {
+                tracing::warn!("a restore of {file} didn't finish: running it again");
+                self.reload();
+                if self.restore_from(&x).await.is_ok() {
+                    let _ = fs::remove_file(&marker);
+                }
+            }
+            _ => {
+                tracing::warn!("a restore of {file} didn't finish, and the backup can't be read");
+                let _ = fs::remove_file(&marker);
+            }
+        }
+    }
+
+    async fn forget_slot(&self, slot: &str) -> Result<Reply, ErrorReply> {
+        let slot = SlotRef::parse(slot).ok_or_else(|| {
+            ErrorReply::new(
+                ErrorCode::Internal,
+                format!("`{slot}` isn't <type-id>/<slot>"),
+            )
+        })?;
+        let store = self.store.as_ref().ok_or_else(|| {
+            ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
+        })?;
+        // A hand edit not scanned yet is taken first, so the step's texts are current.
+        self.reload();
+        let label = self.slot_label(&slot);
+        let connected = self.registry.borrow().filled();
+        if connected.contains(&slot) {
+            return Err(ErrorReply::new(
+                ErrorCode::NotAllowed,
+                format!("{label} is connected: only a slot that isn't connected can be forgotten"),
+            ));
+        }
+        let forget = Forget::new(slot.clone(), &connected);
+        // The type file isn't part of the step: like every type file, it is deleted after the
+        // step when the type has nothing left, and written again from memory if an undo brings
+        // something back (`types.rs`). In the step, its undo would conflict as soon as a device
+        // grew the file meanwhile, and drop the step (ADR 0022).
+        let changes = store
+            .borrow()
+            .forget_batch(&forget, true)
+            .map_err(|paths| ErrorReply {
+                code: ErrorCode::Invalid,
+                message: format!(
+                    "{label} can't be forgotten while these files can't be read: {}",
+                    paths.join(", ")
+                ),
+                paths,
+            })?;
+        let written = store
+            .borrow_mut()
+            .apply(&changes, false)
+            .map_err(apply_error)?;
+        let (state, memory) = self.move_slots(&forget, false, None, None).await;
+        tracing::info!(
+            "{label} forgotten{}",
+            if forget.moved {
+                ": the slots above it moved down"
+            } else {
+                ""
+            }
+        );
+        self.history.borrow_mut().push(Step {
+            label: format!("Forget {label}"),
+            focus: Some(slot.to_string()),
+            files: written.clone(),
+            slots: Some(SlotStep {
+                forget,
+                state,
+                memory,
+            }),
+        });
+        Ok(self.slot_batch(&written))
+    }
+
+    /// What *Forget this slot* or its undo does outside the configuration files (`SPEC.md`
+    /// §4.2): the state file and the slot memory move, with the temporary presets; the session
+    /// gets the moved slots and the new configuration at once. Forgetting returns the slot's
+    /// state and memory; an undo puts back the ones given.
+    async fn move_slots(
+        &self,
+        forget: &Forget,
+        undo: bool,
+        state: Option<SlotState>,
+        memory: Option<crate::slots::Filler>,
+    ) -> (Option<SlotState>, Option<crate::slots::Filler>) {
+        let variant = state.as_ref().and_then(|s| s.variant.clone());
+        let (text, state) = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let gone = if undo {
+                s.unforget_slot(forget, state);
+                None
+            } else {
+                s.forget_slot(forget)
+            };
+            (s.to_toml(), gone)
+        };
+        if let Err(e) = paths::write_atomic(&self.state_file, &text) {
+            tracing::error!("couldn't save the state: {e}");
+        }
+        let memory = if undo {
+            self.registry.borrow_mut().unforget(forget, memory);
+            None
+        } else {
+            self.registry.borrow_mut().forget(forget)
+        };
+        {
+            let mut t = self.temporary.borrow_mut();
+            if undo {
+                forget.undo_on(&mut t, None);
+            } else {
+                forget.apply_to(&mut t);
+            }
+        }
+        if let Some((old, new)) = self.swap_config() {
+            let request = SessionRequest::Forget {
+                forget: forget.clone(),
+                undo,
+                variant,
+                config: new.clone(),
+            };
+            if let Err(e) = self.session_do(request).await {
+                tracing::error!("moving the slots: {e}");
+            }
+            self.config_applied(&old, &new);
+        }
+        (state, memory)
+    }
+
+    /// *Release this controller* (`SPEC.md` §4.2): the kept virtual pad of a slot that isn't
+    /// connected is destroyed; the slot keeps its settings and profile entries. Not an undo step:
+    /// it's state, not configuration.
+    async fn release_controller(&self, slot: &str) -> Result<Reply, ErrorReply> {
+        let slot = SlotRef::parse(slot).ok_or_else(|| {
+            ErrorReply::new(
+                ErrorCode::Internal,
+                format!("`{slot}` isn't <type-id>/<slot>"),
+            )
+        })?;
+        let label = self.slot_label(&slot);
+        if self.registry.borrow().filled().contains(&slot) {
+            return Err(ErrorReply::new(
+                ErrorCode::NotAllowed,
+                format!("{label} is connected: its controller is in use"),
+            ));
+        }
+        if !self.kept.borrow().contains(&slot) {
+            return Err(ErrorReply::new(
+                ErrorCode::NotAllowed,
+                format!("No virtual pad is kept for {label}"),
+            ));
+        }
+        self.session_do(SessionRequest::ReleasePad(slot))
+            .await
+            .map_err(|e| ErrorReply::new(ErrorCode::Internal, e))?;
+        tracing::info!("{label}: its virtual pad was released");
+        Ok(Reply::Status(self.status()))
+    }
+
+    /// A mouse's pointer node is grabbed: the first time for its slot, the GUI gets the pointer
+    /// speed hint, and the state file says it was given (`SPEC.md` §5.2 Virtual devices).
+    fn pointer_grabbed(&self, slot: &SlotRef) {
+        let text = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let st = s.slots.entry(slot.to_string()).or_default();
+            if st.pointer_hint_shown {
+                return;
+            }
+            st.pointer_hint_shown = true;
+            s.to_toml()
+        };
+        tracing::info!("{slot}: pointer speed hint");
+        self.pointer_hints.borrow_mut().insert(slot.clone());
+        if let Err(e) = paths::write_atomic(&self.state_file, &text) {
+            tracing::error!("couldn't save the pointer speed hint: {e}");
+        }
+    }
+
+    /// *Show all devices* (`SPEC.md` §4.2): the devices the list hides, read-only.
+    fn all_devices(&self) -> Result<Reply, ErrorReply> {
+        let nodes = crate::devices::scan()
+            .map_err(|e| ErrorReply::new(ErrorCode::Internal, format!("can't read udev: {e}")))?;
+        let devices = crate::devices::group(nodes, cfg!(feature = "simulated-devices"));
+        let pads = self.pads.borrow();
+        let pad = |n: u32| match pads.get(&n) {
+            Some(Some(slot)) => format!(
+                "Virtual pad of {} (Input Configurator)",
+                self.slot_label(slot)
+            ),
+            Some(None) => "Virtual pad for keyboard and mouse output (Input Configurator)".into(),
+            None => "Virtual pad (Input Configurator)".into(),
+        };
+        Ok(Reply::AllDevices {
+            devices: crate::list::hidden(&devices, &pad),
+        })
+    }
+
+    /// A slot's name as the GUI shows it (`SPEC.md` §4.2 Slot names): the user's name for it,
+    /// else its type's name, with the slot number when the type has two or more known slots
+    /// (a device fills it, a virtual pad is kept for it, or it has device settings or a profile
+    /// entry).
+    fn slot_label(&self, slot: &SlotRef) -> String {
+        let config = self.config.borrow();
+        if let Some(name) = config
+            .device_settings
+            .get(slot)
+            .and_then(|d| d.name.clone())
+            .filter(|n| !n.trim().is_empty())
+        {
+            return name;
+        }
+        let registry = self.registry.borrow();
+        let type_name = shipped_for_type(&slot.type_id)
+            .map(|d| d.name.clone())
+            .or_else(|| {
+                registry
+                    .connected()
+                    .into_iter()
+                    .find(|(_, c)| c.device.type_id == slot.type_id)
+                    .map(|(_, c)| c.device.name.clone())
+            })
+            .unwrap_or_else(|| slot.type_id.clone());
+        let mut known: BTreeSet<u32> = registry
+            .filled()
+            .into_iter()
+            .chain(self.kept.borrow().iter().cloned())
+            .chain(config.device_settings.keys().cloned())
+            .chain(
+                config
+                    .profiles
+                    .values()
+                    .flat_map(|p| p.entries.keys().cloned()),
+            )
+            .filter(|s| s.type_id == slot.type_id)
+            .map(|s| s.slot)
+            .collect();
+        known.insert(slot.slot);
+        if known.len() >= 2 {
+            format!("{type_name} {}", slot.slot)
+        } else {
+            type_name
+        }
+    }
+
+    /// After *Forget this slot* or its undo or redo, whose configuration the session already
+    /// has: the GUI gets the new files.
+    fn slot_batch(&self, written: &[crate::config_files::Written]) -> Reply {
+        let mut paths: Vec<String> = written.iter().map(|(p, _, _)| p.clone()).collect();
+        paths.extend(self.sync_types(true));
+        self.config_changed(&paths);
+        self.broadcast();
+        applied(written)
+    }
+
+    /// After a batch: the session gets the new configuration and the GUI the new files.
+    fn after_batch(&self, written: &[crate::config_files::Written]) -> Reply {
+        let mut paths: Vec<String> = written.iter().map(|(p, _, _)| p.clone()).collect();
+        self.apply_config();
+        paths.extend(self.sync_types(true));
+        self.config_changed(&paths);
+        applied(written)
+    }
+
+    /// Each connected generic type's definition built from its devices (several devices of one
+    /// type: merged).
+    fn connected_generic(&self) -> BTreeMap<String, Definition> {
+        let mut out: BTreeMap<String, Definition> = BTreeMap::new();
+        for (_, c) in self.registry.borrow().connected() {
+            if let Some(def) = c.device.generic_definition() {
+                match out.get_mut(&def.id) {
+                    Some(d) => {
+                        d.merge(&def);
+                    }
+                    None => {
+                        out.insert(def.id.clone(), def);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The generic definitions for the GUI (`definitions`, ADR 0014).
+    fn definitions(&self) -> Vec<ic_ipc::TypeDefinition> {
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        self.types
+            .borrow()
+            .list(&store.borrow(), &self.connected_generic())
+    }
+
+    /// Writes, grows or deletes type files as the configuration and the connected devices now
+    /// need (`types.rs`; `prune` after a change made in the app and at start). Never a history
+    /// step. The GUI gets `definitions-changed` when the list changed; the caller sends the
+    /// returned paths in `config-changed`.
+    fn sync_types(&self, prune: bool) -> Vec<String> {
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        let connected = self.connected_generic();
+        let before = self.types.borrow().list(&store.borrow(), &connected);
+        let paths = self
+            .types
+            .borrow_mut()
+            .sync(&mut store.borrow_mut(), &connected, prune);
+        let after = self.types.borrow().list(&store.borrow(), &connected);
+        if before != after
+            && let Some(gui) = self.gui.borrow().as_ref()
+        {
+            let _ = gui.try_send(Event::DefinitionsChanged { types: after });
+        }
+        paths
     }
 
     /// Sends the store's configuration to the session. If the active profile is gone, the next
@@ -1200,12 +2055,32 @@ impl Service {
     /// (`SPEC.md` §5.2 Profiles and state, Deleting); with none left, every device is on No
     /// preset until "Default profile" is created at the next start.
     fn apply_config(&self) {
-        let Some(store) = &self.store else { return };
-        let new = Arc::new(store.borrow().config());
-        let old = self.config.replace(new.clone());
+        let Some((old, new)) = self.swap_config() else {
+            return;
+        };
         let _ = self
             .engine
             .try_send(Command::request(SessionRequest::Config(new.clone())));
+        self.config_applied(&old, &new);
+    }
+
+    /// Takes the store's configuration as the current one: (old, new).
+    fn swap_config(&self) -> Option<(Arc<Config>, Arc<Config>)> {
+        let store = self.store.as_ref()?;
+        let new = Arc::new(store.borrow().config());
+        let old = self.config.replace(new.clone());
+        Some((old, new))
+    }
+
+    /// The session has the new configuration: a deleted active profile is replaced, and the GUI
+    /// gets the new status.
+    fn config_applied(&self, old: &Config, new: &Config) {
+        // A temporary preset that no longer exists ends, as in the session (`SPEC.md` §5.2
+        // Profiles and state): the status shows the profile's preset again.
+        self.temporary.borrow_mut().retain(|slot, t| match t {
+            PresetTarget::Preset(id) => new.preset(&slot.type_id, id).is_some(),
+            _ => true,
+        });
         let active = self.active.borrow().clone();
         if let Some(active) = active
             && !new.profiles.contains_key(&active)
@@ -1223,8 +2098,8 @@ impl Service {
                 Some(next) => {
                     tracing::info!(
                         "the active profile {} was deleted: switching to {}",
-                        profile_name(&old, &active),
-                        profile_name(&new, next)
+                        profile_name(old, &active),
+                        profile_name(new, next)
                     );
                     let _ = self
                         .engine
@@ -1235,7 +2110,7 @@ impl Service {
                 None => tracing::warn!(
                     "the active profile {} was deleted and no profile is left: every device \
                      is on No preset",
-                    profile_name(&old, &active)
+                    profile_name(old, &active)
                 ),
             }
         }
@@ -1287,12 +2162,36 @@ impl Service {
                 Some(Entry::Preset(id))
             }
         };
+        let preset_name = match &entry {
+            None => "No preset".to_owned(),
+            Some(Entry::NoPresetExceptGlobal) => "No preset (except Global buttons)".to_owned(),
+            Some(Entry::Preset(id)) => config
+                .preset(&slot.type_id, id)
+                .map_or_else(|| id.clone(), |p| p.name.clone()),
+        };
         match entry {
             Some(e) => profile.entries.insert(slot.clone(), e),
             None => profile.entries.remove(&slot),
         };
-        store.borrow_mut().save_profile(&active, &profile)?;
-        self.apply_config();
+        // Profile contents are configuration: one undo step (`SPEC.md` §5.2 Undo and redo).
+        let path = ic_model::ids::ItemPath::Profile { id: active.clone() }.path();
+        let old_text = store.borrow().item(&path).and_then(|i| i.text);
+        let change = ic_ipc::Change {
+            base: old_text.as_deref().map(ic_ipc::version),
+            text: Some(profile.to_toml(old_text.as_deref())),
+            path,
+        };
+        let written = store
+            .borrow_mut()
+            .apply(&[change], true)
+            .map_err(|e| apply_error(e).message)?;
+        self.history.borrow_mut().push(Step {
+            label: format!("{} → {preset_name}", self.slot_label(&slot)),
+            focus: Some(slot.to_string()),
+            files: written.clone(),
+            slots: None,
+        });
+        self.after_batch(&written);
         self.temporary.borrow_mut().remove(&slot);
         self.session_do(SessionRequest::EndTemporary(slot)).await
     }
@@ -1304,6 +2203,28 @@ impl Service {
         let _ = self
             .session_do(SessionRequest::Streams { inputs, outputs })
             .await;
+    }
+
+    /// The id of the preset a slot is on (the GUI reads it from the configuration, ADR 0022),
+    /// and whether it is temporary.
+    fn preset_id(&self, slot: &SlotRef) -> (String, bool) {
+        let config = self.config.borrow();
+        let temporary = self.temporary.borrow().get(slot).cloned();
+        let chosen = temporary.clone().unwrap_or_else(|| {
+            resolve::chosen(
+                self.active
+                    .borrow()
+                    .as_ref()
+                    .and_then(|a| config.profiles.get(a))
+                    .and_then(|p| p.entries.get(slot)),
+            )
+        });
+        let id = match resolve::effective(&config, slot, chosen) {
+            PresetTarget::NoPreset => ic_model::ids::NO_PRESET.to_owned(),
+            PresetTarget::NoPresetExceptGlobal => ic_model::ids::NO_PRESET_EXCEPT_GLOBAL.to_owned(),
+            PresetTarget::Preset(id) => id,
+        };
+        (id, temporary.is_some())
     }
 
     /// What the status shows as a slot's preset.
@@ -1334,11 +2255,29 @@ impl Service {
         }
     }
 
-    /// The reader reads every node while the GUI streams inputs or a recording runs: a recording
-    /// needs the nodes that aren't grabbed too, since they reach the desktop as they are.
+    /// The reader reads every node while the GUI streams inputs, a recording runs or a key
+    /// field listens: a recording needs the nodes that aren't grabbed too, since they reach the
+    /// desktop as they are, and key capture the keyboard nodes it only reads.
     fn observe(&self) {
-        let on = self.stream_inputs.get() || self.recording.borrow().is_some();
+        let on =
+            self.stream_inputs.get() || self.recording.borrow().is_some() || self.capturing.get();
         self.reader.send(reader::Command::Observe(on));
+    }
+
+    /// A key field starts or stops listening (`SPEC.md` §5.2 Keys and keyboard layout).
+    /// `at_once`: the GUI went away, so capture's grabs end now, keys held or not.
+    async fn capture(&self, on: bool, at_once: bool) -> Result<(), String> {
+        let was = self.capturing.replace(on);
+        if on != was {
+            tracing::info!("key capture {}", if on { "started" } else { "stopped" });
+        }
+        self.observe();
+        let request = if on {
+            SessionRequest::StartCapture
+        } else {
+            SessionRequest::StopCapture { at_once }
+        };
+        self.session_do(request).await
     }
 
     /// Starts a recording (`SPEC.md` §5.1 Macros, recording limits): not while paused, and only
@@ -1474,9 +2413,13 @@ impl Service {
                 .ok_or_else(|| "there's no configuration folder".to_owned())
                 .and_then(|s| s.borrow_mut().create_quick_recording(m));
             match saved {
-                Ok(name) => {
+                Ok((name, path)) => {
                     tracing::info!("saved as {name}");
+                    // The store wrote it, so a rescan doesn't see it as new: the GUI's macro
+                    // list and the session are told here.
+                    self.config_changed(std::slice::from_ref(&path));
                     self.apply_config();
+                    self.reload();
                     (
                         format!("Saved as {name}"),
                         "Assign it to a button in the app.".to_owned(),
@@ -1545,8 +2488,8 @@ impl Service {
     }
 
     /// Why remapping is paused, when it happens without the user asking (`SPEC.md` §5.1 Safety,
-    /// §5.2 Emergency stop and failures, Profiles and state). Starting paused is shown here
-    /// until the tray exists (ROADMAP M4), which then shows it instead when visible.
+    /// §5.2 Emergency stop and failures, Profiles and state). Starting paused because it was
+    /// paused is shown only when the tray icon can't be seen ([`starting_paused`]).
     fn note_paused(&self, reason: PauseReason) {
         let why = match reason {
             PauseReason::User => return,
@@ -1649,6 +2592,72 @@ impl Service {
         self.broadcast();
     }
 
+    /// The player number of a slot's virtual pad: games number the existing virtual pads in
+    /// the order they were created (`SPEC.md` §5.2 Controllers, player order).
+    fn player(&self, slot: &SlotRef) -> Option<u32> {
+        let pads = self.pads.borrow();
+        let i = pads.values().position(|s| s.as_ref() == Some(slot))?;
+        u32::try_from(i + 1).ok()
+    }
+
+    /// The panel in use of a slot whose definition has panels: the one saved in the state
+    /// file, else the default (`SPEC.md` §5.2 Naga side panels).
+    fn panel(&self, slot: &SlotRef) -> Option<String> {
+        let def = shipped_for_type(&slot.type_id)?;
+        let default = def.roles.keys().find_map(|r| def.default_variant(r))?;
+        let saved = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slots
+            .get(&slot.to_string())
+            .and_then(|s| s.variant.clone());
+        Some(saved.unwrap_or_else(|| default.to_owned()))
+    }
+
+    /// The GUI picks the panel in use (`SPEC.md` §5.2 Naga side panels).
+    fn set_panel(&self, slot: &str, variant: &str) -> Result<(), String> {
+        let slot =
+            SlotRef::parse(slot).ok_or_else(|| format!("`{slot}` isn't <type-id>/<slot>"))?;
+        let v = shipped_for_type(&slot.type_id)
+            .and_then(|d| d.variants.get(variant))
+            .ok_or_else(|| format!("{} has no panel `{variant}`", slot.type_id))?;
+        if !v.supported {
+            return Err(format!("The {} isn't supported yet", v.name));
+        }
+        self.panel_in_use(&slot, variant, "chosen in the window", true);
+        Ok(())
+    }
+
+    /// The GUI puts a mouse on one of its DPI stages now (`SPEC.md` §5.1 DPI).
+    async fn set_dpi_stage(&self, slot: &str, stage: u32) -> Result<(), String> {
+        let slot =
+            SlotRef::parse(slot).ok_or_else(|| format!("`{slot}` isn't <type-id>/<slot>"))?;
+        if !self.registry.borrow().filled().contains(&slot) {
+            return Err(format!("{} isn't connected", self.slot_label(&slot)));
+        }
+        self.session_do(SessionRequest::DpiStage { slot, stage })
+            .await
+    }
+
+    /// The GUI makes a preset of a connected slot its temporary preset (`SPEC.md` §5.1
+    /// Profiles: the copy of a shared temporary preset).
+    async fn set_temporary_preset(&self, slot: &str, preset: &str) -> Result<(), String> {
+        let slot =
+            SlotRef::parse(slot).ok_or_else(|| format!("`{slot}` isn't <type-id>/<slot>"))?;
+        if !self.registry.borrow().filled().contains(&slot) {
+            return Err(format!("{} isn't connected", self.slot_label(&slot)));
+        }
+        // A copy made in the same breath is written before this request is read.
+        self.reload();
+        if self.config.borrow().preset(&slot.type_id, preset).is_none() {
+            return Err(format!("{} has no preset `{preset}`", slot.type_id));
+        }
+        let target = ic_model::mapping::PresetTarget::Preset(preset.to_owned());
+        self.session_do(SessionRequest::TemporaryPreset { slot, target })
+            .await
+    }
+
     /// A device's status, the first that applies (`SPEC.md` §5.2 Virtual devices).
     fn device_status(&self, device: Option<DeviceId>) -> String {
         if self.paused.get().is_some() {
@@ -1660,12 +2669,25 @@ impl Service {
             .filter(|(d, _)| Some(*d) == device)
             .map(|(_, s)| s)
             .collect();
-        if let Some(NodeState::Failed(why)) =
+        if let Some(NodeState::NoAccess(node)) =
+            states.iter().find(|s| matches!(s, NodeState::NoAccess(_)))
+        {
+            format!("Error: no access to {node}")
+        } else if let Some(NodeState::Failed(why)) =
             states.iter().find(|s| matches!(s, NodeState::Failed(_)))
         {
             format!("Error: {why}")
-        } else if states.iter().any(|s| **s == NodeState::Waiting) {
-            "Waiting for you to release a key".into()
+        } else if let Some(NodeState::Waiting(keys)) =
+            states.iter().find(|s| matches!(s, NodeState::Waiting(_)))
+        {
+            // The evdev name: the GUI shows it in the user's layout (`SPEC.md` §5.2).
+            match keys
+                .first()
+                .and_then(|c| ic_codes::Code::new(ic_codes::EventType::Key, *c).name())
+            {
+                Some(name) => format!("Waiting for you to release {name}"),
+                None => "Waiting for you to release a key".into(),
+            }
         } else if states.iter().any(|s| **s == NodeState::Grabbed) {
             "Remapped".into()
         } else {
@@ -1680,20 +2702,54 @@ impl Service {
         let devices = registry
             .connected()
             .into_iter()
-            .map(|(k, c)| DeviceStatus {
-                name: c.device.name.clone(),
-                type_id: c.device.type_id.clone(),
-                slot: c.slot,
-                status: self.device_status(ids.get(k).copied()),
-                preset: self.preset_label(&SlotRef::new(c.device.type_id.clone(), c.slot)),
+            .map(|(k, c)| {
+                let slot = SlotRef::new(c.device.type_id.clone(), c.slot);
+                let (preset_id, temporary) = self.preset_id(&slot);
+                DeviceStatus {
+                    name: c.device.name.clone(),
+                    type_id: c.device.type_id.clone(),
+                    slot: c.slot,
+                    status: self.device_status(ids.get(k).copied()),
+                    preset: self.preset_label(&slot),
+                    preset_id: Some(preset_id),
+                    temporary,
+                    kind: match c.device.kind {
+                        ic_definitions::Kind::Mouse => "mouse",
+                        ic_definitions::Kind::Keyboard => "keyboard",
+                        ic_definitions::Kind::Controller => "controller",
+                    }
+                    .to_owned(),
+                    shipped: c.device.shipped,
+                    ids: format!("{} {:04x}:{:04x}", c.device.bus, c.device.vid, c.device.pid),
+                    player: self.player(&slot),
+                    panel: self.panel(&slot),
+                    dpi: ids
+                        .get(k)
+                        .and_then(|d| self.dpi_now.borrow().get(d).copied()),
+                    no_access: ids.get(k).is_some_and(|d| {
+                        self.nodes
+                            .borrow()
+                            .values()
+                            .any(|(n, s)| n == d && matches!(s, NodeState::NoAccess(_)))
+                    }),
+                    pointer_hint: self.pointer_hints.borrow().contains(&slot),
+                    unsupported: c.device.kind == ic_definitions::Kind::Controller
+                        && !c.device.nodes.iter().any(|n| {
+                            n.raw.kind == NodeKind::Event
+                                && n.raw.keys.has(BTN_SOUTH)
+                                && (0..=ABS_MAX).any(|a| n.raw.abs.has(a))
+                        }),
+                }
             })
             .collect();
         let active = self.active.borrow();
+        let (undo, redo) = self.history.borrow().recent(HISTORY_SHOWN);
         Status {
             paused: paused.map(|r| r.describe().to_owned()),
             profile: active
                 .as_ref()
                 .map(|a| profile_name(&self.config.borrow(), a)),
+            profile_id: active.clone(),
             latency: self
                 .latency
                 .lock()
@@ -1728,6 +2784,19 @@ impl Service {
                 link.missing.clone().filter(|_| needed)
             },
             devices,
+            kept_pads: self.kept.borrow().iter().map(SlotRef::to_string).collect(),
+            undo,
+            redo,
+        }
+    }
+
+    /// Tells the GUI when what Undo and Redo would do changed: after each request, and after
+    /// a hand edit dropped steps.
+    fn history_kick(&self) {
+        let now = self.history.borrow().recent(HISTORY_SHOWN);
+        if *self.history_shown.borrow() != now {
+            *self.history_shown.borrow_mut() = now;
+            self.broadcast();
         }
     }
 
@@ -1735,14 +2804,124 @@ impl Service {
         if let Some(gui) = self.gui.borrow().as_ref() {
             let _ = gui.try_send(Event::State(self.status()));
         }
+        let _ = self.tray_kick.try_send(());
+    }
+
+    /// What the tray shows now (`SPEC.md` §7.10).
+    fn tray_view(&self) -> tray::View {
+        let recording = self.recording.borrow().as_ref().map(|r| {
+            if r.gui {
+                tray::Recording::Gui
+            } else {
+                tray::Recording::Quick
+            }
+        });
+        let unreadable = self
+            .store
+            .as_ref()
+            .is_some_and(|s| !s.borrow().problems().is_empty());
+        let no_access = self
+            .nodes
+            .borrow()
+            .values()
+            .any(|(_, s)| matches!(s, NodeState::NoAccess(_)));
+        let error = if unreadable {
+            Some("A file can’t be read")
+        } else if no_access {
+            Some("Device access is missing")
+        } else {
+            None
+        };
+        tray::View::new(
+            &self.config.borrow(),
+            self.active.borrow().as_deref(),
+            self.paused.get().is_some(),
+            recording,
+            error,
+        )
+    }
+
+    /// The tray's *Open* and *More profiles…* (`SPEC.md` §7.10): a GUI that is connected comes
+    /// to the front; otherwise the GUI starts in a systemd unit of its own, never as a child of
+    /// the service (ADR 0003), so a service restart or crash never takes it along. A GUI
+    /// already open but not connected gets the second launch's request (single instance).
+    fn open_gui(&self, tab: Option<&str>, token: Option<String>) -> Result<(), String> {
+        if let Some(gui) = self.gui.borrow().as_ref() {
+            let event = match tab {
+                Some(tab) => Event::ShowTab {
+                    tab: tab.to_owned(),
+                    token,
+                },
+                None => Event::RaiseWindow { token },
+            };
+            let _ = gui.try_send(event);
+            return Ok(());
+        }
+        // Installed next to the service (`SPEC.md` §6.3: both in the same version folder).
+        let exe = std::env::current_exe().map_err(|e| format!("the service's own path: {e}"))?;
+        let gui = exe.with_file_name("input-configurator");
+        if !gui.is_file() {
+            return Err(format!(
+                "the app isn't installed: {} is missing",
+                gui.display()
+            ));
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let mut cmd = std::process::Command::new("systemd-run");
+        cmd.args(["--user", "--collect", "--quiet"])
+            .arg(format!("--unit=input-configurator-gui-{stamp}"))
+            .arg("--description=Input Configurator");
+        // On Wayland, the click's activation token lets the new window take the focus.
+        if let Some(token) = token {
+            cmd.arg(format!("--setenv=XDG_ACTIVATION_TOKEN={token}"));
+        }
+        cmd.arg("--").arg(&gui);
+        if let Some(tab) = tab {
+            cmd.args(["--tab", tab]);
+        }
+        let notes = self.notes.clone();
+        std::thread::Builder::new()
+            .name("open-gui".into())
+            .spawn(move || {
+                let why = match cmd.output() {
+                    Ok(out) if out.status.success() => return,
+                    Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                    Err(e) => format!("systemd-run: {e}"),
+                };
+                tracing::error!("couldn't open the app: {why}");
+                let _ =
+                    notes.try_send((Note::Files, "Input Configurator couldn't open".into(), why));
+            })
+            .map_err(|e| format!("a thread to open the app: {e}"))?;
+        Ok(())
+    }
+
+    /// The tray's *Quit* (`SPEC.md` §7.10): the GUI closes first, without asking, then the
+    /// service stops as on SIGTERM, a clean exit.
+    async fn quit(&self) {
+        tracing::info!("Quit from the tray: stopping");
+        let gui = self.gui.borrow().clone();
+        if let Some(gui) = gui {
+            let _ = gui.try_send(Event::Quit);
+            // Its connection closes as it goes; it doesn't take longer than this.
+            for _ in 0..40 {
+                if self.gui.borrow().is_none() {
+                    break;
+                }
+                Timer::after(Duration::from_millis(50)).await;
+            }
+        }
+        let _ = self.quit.try_send(());
     }
 
     async fn handle(&self, role: Role, msg: ClientMessage) -> ServiceMessage {
         let result = if role == Role::Cli && !msg.body.allowed_for_cli() {
-            Err(ErrorReply {
-                code: ErrorCode::NotAllowed,
-                message: "not allowed from the command line".into(),
-            })
+            Err(ErrorReply::new(
+                ErrorCode::NotAllowed,
+                "not allowed from the command line",
+            ))
         } else {
             let done = match msg.body {
                 Request::Status => Ok(()),
@@ -1764,7 +2943,7 @@ impl Service {
                             // The click that pressed Stop isn't recorded (`SPEC.md` §5.2 Macros).
                             let trim = ic_core::recorder::Trim {
                                 keys: Vec::new(),
-                                stop_click: true,
+                                stop_clicks: 1,
                             };
                             match self.stop_recording(Why::User, trim).await {
                                 Ok(()) => self
@@ -1786,10 +2965,8 @@ impl Service {
                     };
                     return ServiceMessage::Response {
                         id: msg.id,
-                        result: result.map_err(|message| ErrorReply {
-                            code: ErrorCode::Internal,
-                            message,
-                        }),
+                        result: result
+                            .map_err(|message| ErrorReply::new(ErrorCode::Internal, message)),
                     };
                 }
                 Request::Cursor => {
@@ -1805,23 +2982,110 @@ impl Service {
                                 x: x.round() as i32,
                                 y: y.round() as i32,
                             })
-                            .ok_or(ErrorReply {
-                                code: ErrorCode::Internal,
-                                message: "the cursor position can't be read (KDE Plasma only)"
-                                    .into(),
-                            }),
+                            .ok_or(ErrorReply::new(
+                                ErrorCode::Internal,
+                                "the cursor position can't be read (KDE Plasma only)",
+                            )),
                     };
                 }
                 Request::Subscribe { inputs, outputs } => {
                     self.set_streams(inputs, outputs).await;
                     Ok(())
                 }
+                Request::Capture { on } => self.capture(on, false).await,
+                Request::Config => {
+                    let items = self
+                        .store
+                        .as_ref()
+                        .map(|s| s.borrow().snapshot())
+                        .unwrap_or_default();
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: Ok(Reply::Config { items }),
+                    };
+                }
+                Request::Apply {
+                    label,
+                    focus,
+                    changes,
+                } => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.apply_batch(label, focus, &changes),
+                    };
+                }
+                Request::Undo | Request::Redo => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.undo_redo(msg.body == Request::Undo).await,
+                    };
+                }
+                Request::ForgetSlot { slot } => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.forget_slot(&slot).await,
+                    };
+                }
+                Request::ReleaseController { slot } => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.release_controller(&slot).await,
+                    };
+                }
+                Request::PointerHintSeen { slot } => {
+                    if let Some(s) = SlotRef::parse(&slot) {
+                        self.pointer_hints.borrow_mut().remove(&s);
+                    }
+                    self.broadcast();
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: Ok(Reply::Status(self.status())),
+                    };
+                }
+                Request::AllDevices => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.all_devices(),
+                    };
+                }
+                Request::Definitions => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: Ok(Reply::Definitions {
+                            types: self.definitions(),
+                        }),
+                    };
+                }
+                Request::SetPanel { slot, variant } => self.set_panel(&slot, &variant),
+                Request::SetDpiStage { slot, stage } => self.set_dpi_stage(&slot, stage).await,
+                Request::SetTemporaryPreset { slot, preset } => {
+                    self.set_temporary_preset(&slot, &preset).await
+                }
+                Request::Backups => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.backup_list(),
+                    };
+                }
+                Request::Import {
+                    source,
+                    backup,
+                    changes,
+                } => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.import(&source, backup, &changes),
+                    };
+                }
+                Request::Restore { file } => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.restore(&file).await,
+                    };
+                }
             };
             done.map(|()| Reply::Status(self.status()))
-                .map_err(|message| ErrorReply {
-                    code: ErrorCode::Internal,
-                    message,
-                })
+                .map_err(|message| ErrorReply::new(ErrorCode::Internal, message))
         };
         ServiceMessage::Response { id: msg.id, result }
     }
@@ -1937,6 +3201,9 @@ async fn device_report_loop(svc: Rc<Service>) {
                     continue;
                 };
                 svc.own_dpi.borrow_mut().set(&key, own);
+                svc.dpi_now
+                    .borrow_mut()
+                    .insert(device, current.unwrap_or(own));
                 let _ = svc
                     .engine
                     .try_send(Command::request(SessionRequest::DpiOwn {
@@ -1994,6 +3261,12 @@ async fn hotplug_loop(svc: Rc<Service>) {
                     c.added.len(),
                     c.removed.len()
                 );
+                // A generic type's file is written or grown before its device opens with the
+                // merged definition (`SPEC.md` §6.5); never deleted here.
+                let types = svc.sync_types(false);
+                if !types.is_empty() {
+                    svc.config_changed(&types);
+                }
                 svc.close_devices(&c.removed);
                 if svc.session_active.get() {
                     svc.open_devices(&c.added);
@@ -2107,9 +3380,32 @@ fn find_profile(config: &Config, wanted: &str) -> Option<String> {
 
 /// Shows notifications one after the other.
 async fn notify_loop(svc: Rc<Service>) {
+    enum Next {
+        Note(Option<(Note, String, String)>),
+        Closed(Option<u32>),
+    }
     let mut notifier = Notifier::connect().await;
-    while let Ok((kind, summary, body)) = svc.notes_rx.recv().await {
-        notifier.send(kind, &summary, &body).await;
+    let mut closed = notifier.closed_stream().await;
+    loop {
+        let note = async { Next::Note(svc.notes_rx.recv().await.ok()) };
+        let gone = async {
+            match closed.as_mut() {
+                Some(s) => Next::Closed(s.next().await.map(|m| {
+                    m.body()
+                        .deserialize::<(u32, u32)>()
+                        .map_or(0, |(id, _reason)| id)
+                })),
+                None => future::pending().await,
+            }
+        };
+        match future::or(note, gone).await {
+            Next::Note(Some((kind, summary, body))) => {
+                notifier.send(kind, &summary, &body).await;
+            }
+            Next::Note(None) => return,
+            Next::Closed(Some(id)) => notifier.closed(id),
+            Next::Closed(None) => closed = None,
+        }
     }
 }
 
@@ -2254,18 +3550,25 @@ async fn client_inner(svc: &Service, stream: &Async<UnixStream>) -> io::Result<(
     if theirs.role == Role::Gui {
         let connected = svc.gui.borrow().clone();
         if let Some(gui) = connected {
-            let _ = gui.try_send(Event::RaiseWindow);
+            let _ = gui.try_send(Event::RaiseWindow { token: None });
             s.write_all(&ic_ipc::encode(&ServiceMessage::Event(Event::Busy)))
                 .await?;
             return Ok(());
         }
         *svc.gui.borrow_mut() = Some(tx);
+        tracing::info!("the GUI connected");
     } else {
         drop(tx); // a CLI gets responses only
     }
     let result = frames(svc, theirs.role, stream, &events).await;
     if theirs.role == Role::Gui {
         *svc.gui.borrow_mut() = None;
+        tracing::info!("the GUI disconnected");
+        // Key capture's grabs end at once with the GUI, even after its field stopped
+        // listening, while keys are still held (`SPEC.md` §5.2 Keys and keyboard layout).
+        if let Err(e) = svc.capture(false, true).await {
+            tracing::error!("ending key capture: {e}");
+        }
         // A GUI recording ends with its GUI; its steps go with its draft (`SPEC.md` §5.1 Macros).
         let gui_recording = svc.recording.borrow().as_ref().is_some_and(|r| r.gui);
         if gui_recording {
@@ -2287,7 +3590,7 @@ async fn frames(
 ) -> io::Result<()> {
     enum Next {
         Read(io::Result<usize>),
-        Event(Event),
+        Event(Box<Event>),
     }
     let mut s = stream;
     let mut decoder = Decoder::new();
@@ -2296,7 +3599,7 @@ async fn frames(
         let mut r = stream;
         let next = future::or(async { Next::Read(r.read(&mut buf).await) }, async {
             match events.recv().await {
-                Ok(e) => Next::Event(e),
+                Ok(e) => Next::Event(Box::new(e)),
                 Err(_) => future::pending().await,
             }
         })
@@ -2311,11 +3614,12 @@ async fn frames(
                     .map_err(io::Error::other)?
                 {
                     let reply = svc.handle(role, msg).await;
+                    svc.history_kick();
                     s.write_all(&ic_ipc::encode(&reply)).await?;
                 }
             }
             Next::Event(e) => {
-                s.write_all(&ic_ipc::encode(&ServiceMessage::Event(e)))
+                s.write_all(&ic_ipc::encode(&ServiceMessage::Event(*e)))
                     .await?
             }
         }
@@ -2428,7 +3732,7 @@ async fn recording_loop(svc: Rc<Service>) {
         if let Next::Quick(keys) = &next {
             let trim = ic_core::recorder::Trim {
                 keys: keys.clone(),
-                stop_click: false,
+                stop_clicks: 0,
             };
             if let Err(e) = svc.quick_record(trim).await {
                 tracing::info!("quick-record shortcut: {e}");
@@ -2464,5 +3768,139 @@ async fn recording_loop(svc: Rc<Service>) {
                 .stop_recording(Why::TimeLimit, ic_core::recorder::Trim::default())
                 .await;
         }
+    }
+}
+
+/// The tray icon (`SPEC.md` §7.10): shown or hidden as the setting says, and kept up to date
+/// with what it shows. The icon registers with the desktop's tray whenever one appears: a
+/// service started before the desktop's panel gets its icon once the panel is up.
+async fn tray_loop(svc: Rc<Service>) {
+    use ksni::TrayMethods as _;
+    let mut handle: Option<ksni::Handle<tray::Tray>> = None;
+    let mut shown: Option<tray::View> = None;
+    loop {
+        let wanted = svc.config.borrow().settings.tray_icon;
+        if wanted && handle.is_none() {
+            let view = svc.tray_view();
+            let (t, online) = tray::Tray::new(view.clone(), svc.tray_picks.clone());
+            match t.assume_sni_available(true).spawn().await {
+                Ok(h) => {
+                    tracing::info!("tray icon shown");
+                    handle = Some(h);
+                    shown = Some(view);
+                    *svc.tray_online.borrow_mut() = Some(online);
+                }
+                Err(e) => tracing::warn!("no tray icon: {e}"),
+            }
+        } else if !wanted && let Some(h) = handle.take() {
+            h.shutdown().await;
+            shown = None;
+            *svc.tray_online.borrow_mut() = None;
+            tracing::info!("tray icon hidden (Settings)");
+        }
+        if let Some(h) = &handle {
+            let view = svc.tray_view();
+            if shown.as_ref() != Some(&view) {
+                let new = view.clone();
+                if h.update(move |t| t.view = new).await.is_none() {
+                    tracing::warn!("the tray icon stopped; starting it again");
+                    handle = None;
+                    *svc.tray_online.borrow_mut() = None;
+                    continue;
+                }
+                shown = Some(view);
+            }
+        }
+        if svc.tray_kicked.recv().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// What the user picked in the tray menu.
+async fn tray_action_loop(svc: Rc<Service>) {
+    use tray::Action;
+    while let Ok((action, token)) = svc.tray_picked.recv().await {
+        tracing::info!("tray: {action:?}");
+        let done = match action {
+            Action::Profile(id) => svc.select_profile(&id).await,
+            Action::MoreProfiles => svc.open_gui(Some("profiles"), token),
+            Action::Pause => svc.engine_do(Input::Pause).await,
+            Action::Resume => svc.engine_do(Input::Resume).await,
+            // Stopping: the click that opened the menu and the one that chose *Stop
+            // recording* aren't recorded (`SPEC.md` §5.2 Macros).
+            Action::Record => {
+                let trim = ic_core::recorder::Trim {
+                    keys: Vec::new(),
+                    stop_clicks: 2,
+                };
+                svc.quick_record(trim).await
+            }
+            Action::Open => svc.open_gui(None, token),
+            Action::Quit => {
+                svc.quit().await;
+                Ok(())
+            }
+        };
+        if let Err(e) = done {
+            tracing::warn!("tray: {e}");
+        }
+        // The menu shows the state again, e.g. a profile choice that didn't happen.
+        svc.broadcast();
+    }
+}
+
+/// Starting paused because it was paused (`SPEC.md` §5.2 Profiles and state): the tray icon
+/// shows it; when the icon is hidden, or no desktop tray took it within a few seconds (e.g.
+/// GNOME without the AppIndicator extension), a notification says so instead.
+async fn starting_paused(svc: Rc<Service>) {
+    if svc.paused.get() != Some(PauseReason::Saved) {
+        return;
+    }
+    let visible = || {
+        svc.tray_online
+            .borrow()
+            .as_ref()
+            .is_some_and(|o| o.load(Ordering::Relaxed))
+    };
+    if svc.config.borrow().settings.tray_icon {
+        for _ in 0..40 {
+            if visible() {
+                tracing::info!("starting paused: the tray icon shows it");
+                return;
+            }
+            Timer::after(Duration::from_millis(250)).await;
+        }
+    }
+    if svc.paused.get() == Some(PauseReason::Saved) {
+        tracing::info!("starting paused, and the tray icon can't be seen: notified");
+        svc.note_paused(PauseReason::Saved);
+    }
+}
+
+/// The reply to a written batch: each path's new version (`None`: deleted).
+fn applied(written: &[crate::config_files::Written]) -> Reply {
+    Reply::Applied {
+        versions: written
+            .iter()
+            .map(|(p, _, after)| (p.clone(), after.as_deref().map(ic_ipc::version)))
+            .collect(),
+    }
+}
+
+fn apply_error(e: crate::config_files::ApplyError) -> ErrorReply {
+    use crate::config_files::ApplyError;
+    match e {
+        ApplyError::Conflict(paths) => ErrorReply {
+            code: ErrorCode::Conflict,
+            message: "Changed outside the app meanwhile: reloaded, nothing was written".into(),
+            paths,
+        },
+        ApplyError::Invalid(path, why) => ErrorReply {
+            code: ErrorCode::Invalid,
+            message: format!("{path}: {why}"),
+            paths: vec![path],
+        },
+        ApplyError::Io(why) => ErrorReply::new(ErrorCode::Internal, why),
     }
 }

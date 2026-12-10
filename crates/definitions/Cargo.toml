@@ -8,8 +8,16 @@ description = "Device definitions and drawings (ADR 0013, 0018)"
 
 [dependencies]
 ic-codes = { path = "../codes" }
+# Presets, for *Convert to…* (ADR 0013 allows it).
+ic-model = { path = "../model" }
 serde = { version = "1", features = ["derive"] }
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display", "serde"] }
+# Drawings (ADR 0018): only the GUI enables them, so the service doesn't link an SVG parser.
+kurbo = { version = "0.13", optional = true }
+roxmltree = { version = "0.21", optional = true }
+
+[features]
+drawings = ["dep:kurbo", "dep:roxmltree"]
 
 [lints]
 workspace = true

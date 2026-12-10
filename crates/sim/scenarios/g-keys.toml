@@ -95,21 +95,26 @@ expect = ["g910: software mode"]
 within-ms = 3000
 
 # A killed service: the unit's ExecStopPost puts the keyboard back in hardware mode, and the
-# restarted service unlocks it again.
+# restarted service unlocks it again. The keyboard's own log comes first: two locks (the
+# restore's, then the restarted service's when the keyboard is added) before the unlock. A
+# single lock means the restore didn't run; a failure of only the journal check after it means
+# its line was lost.
+[[steps]]
+emit = "g910/hid/clear-log"
+value = 1
 [[steps]]
 exec = ["systemctl", "--user", "kill", "-s", "KILL", "input-configurator"]
-[[steps]]
-exec = ["sh", "../run/journal.sh"]
-expect = ["Logitech G910: G-keys back in hardware mode"]
-within-ms = 3000
 [[steps]]
 exec = ["input-configurator-service-sim", "status"]
 expect = ["profile: G-keys", "Logitech G910 (logitech-g910, slot 1): Remapped"]
 within-ms = 5000
 [[steps]]
 state = "g910"
-expect = ["g910: software mode"]
+expect = ["g910: software mode", "G-keys locked", "G-keys locked", "G-keys unlocked"]
 within-ms = 3000
+[[steps]]
+exec = ["sh", "../run/journal.sh"]
+expect = ["Logitech G910: G-keys back in hardware mode"]
 
 # The emergency stop locks them within its 200 ms.
 [[steps]]

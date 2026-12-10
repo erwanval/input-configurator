@@ -8,7 +8,10 @@
 //! warnings). Writing goes through [`rewrite::merge`], which keeps a hand-edited file's comments.
 
 pub mod config;
+pub mod delete;
 pub mod device_settings;
+pub mod forget;
+pub mod icx;
 pub mod ids;
 pub mod macros;
 pub mod mapping;
@@ -19,6 +22,7 @@ pub mod preset;
 pub mod profile;
 pub mod rewrite;
 pub mod settings;
+pub mod share;
 pub mod state;
 
 use std::fmt;

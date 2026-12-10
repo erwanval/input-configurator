@@ -1,5 +1,6 @@
 //! `ic-sim gui-stream`: connects to the service as the GUI, subscribes to the keystroke streams
-//! and prints them, so a scenario can check press to find and live feedback (ADR 0012, 0014).
+//! and prints them, so a scenario can check press to find and live feedback (ADR 0012, 0014),
+//! and the configuration changes the GUI is told about.
 //! Test VMs only: the streams carry keystrokes.
 
 use std::io::{Read, Write};
@@ -10,7 +11,8 @@ use ic_ipc::{
     ClientMessage, Decoder, Event, HELLO_MAX, Hello, Request, Role, ServiceMessage, StreamEvent,
 };
 
-pub fn gui_stream(for_ms: u64) -> Result<(), String> {
+/// Connects to the service as the GUI: the hello both ways.
+pub fn connect_gui() -> Result<UnixStream, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR isn't set")?;
     let socket = std::path::Path::new(&dir)
         .join("input-configurator")
@@ -27,19 +29,26 @@ pub fn gui_stream(for_ms: u64) -> Result<(), String> {
     if !ours.matches(&theirs) {
         return Err(format!("the service is version {}", theirs.app_version));
     }
-    let send = |s: &mut UnixStream, body: Request| {
-        s.write_all(&ic_ipc::encode(&ClientMessage { id: 1, body }))
-            .map_err(|e| e.to_string())
-    };
     s.write_all(ours.to_line().as_bytes())
         .map_err(|e| e.to_string())?;
-    send(
-        &mut s,
-        Request::Subscribe {
+    Ok(s)
+}
+
+pub fn gui_stream(for_ms: u64) -> Result<(), String> {
+    let mut s = connect_gui()?;
+    // A service that refuses this GUI (another one is connected) says so and closes: the
+    // request may then meet a closed socket, and the refusal is still there to read.
+    let sent = s.write_all(&ic_ipc::encode(&ClientMessage {
+        id: 1,
+        body: Request::Subscribe {
             inputs: true,
             outputs: true,
         },
-    )?;
+    }));
+    match sent {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        other => other.map_err(|e| e.to_string())?,
+    }
     let end = Instant::now() + Duration::from_millis(for_ms);
     let mut decoder = Decoder::new();
     let mut buf = [0u8; 4096];
@@ -72,6 +81,13 @@ pub fn gui_stream(for_ms: u64) -> Result<(), String> {
                     format!("out {slot} {code} {value}")
                 }
                 ServiceMessage::Event(Event::StreamOverflow) => "overflow".to_owned(),
+                // What the GUI is told about configuration files (its lists follow these).
+                ServiceMessage::Event(Event::ConfigChanged { items, removed }) => items
+                    .iter()
+                    .map(|i| format!("config-changed {}", i.path))
+                    .chain(removed.iter().map(|p| format!("config-removed {p}")))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 ServiceMessage::Event(Event::Busy) => return Err("another GUI is connected".into()),
                 ServiceMessage::Event(_) => continue,
             };

@@ -1,0 +1,747 @@
+// Our own widgets, drawn in the app's palette (ADR 0011): each takes keyboard focus (ring only
+// when the focus came from the keyboard), works with Enter or Space, and has an accessible role and
+// label, which is also its test handle (ADR 0012). Ported from spike T0.
+import { Theme } from "theme.slint";
+
+// Keyboard access for a self-drawn control (T0 keyboard check). Tab / Shift+Tab reach it (Slint's
+// window does the traversal), Enter or Space activate it, arrows are reported to the parent. The
+// ring shows only when the focus came from the keyboard, like a browser's :focus-visible. Zero size,
+// so the control's own TouchArea keeps the mouse; clicking doesn't take the focus.
+export component KeyFocus inherits FocusScope {
+    in property <bool> active: true;
+    in property <string> label;
+    callback activate;
+    // 0 left, 1 right, 2 up, 3 down; returns true if handled. `alt` is set for Alt+arrow (reorder).
+    callback arrow(int, bool) -> bool;
+    out property <bool> ring: self.has-focus && by-keyboard;
+    property <bool> by-keyboard;
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+    enabled: active;
+    focus-on-click: false;
+    focus-gained(reason) => {
+        by-keyboard = reason != FocusReason.pointer-click;
+    }
+    key-pressed(ev) => {
+        if (ev.text == Key.Space || ev.text == Key.Return) { root.activate(); return accept; }
+        if (ev.text == Key.LeftArrow) { return root.arrow(0, ev.modifiers.alt) ? accept : reject; }
+        if (ev.text == Key.RightArrow) { return root.arrow(1, ev.modifiers.alt) ? accept : reject; }
+        if (ev.text == Key.UpArrow) { return root.arrow(2, ev.modifiers.alt) ? accept : reject; }
+        if (ev.text == Key.DownArrow) { return root.arrow(3, ev.modifiers.alt) ? accept : reject; }
+        return reject;
+    }
+}
+
+// The visible focus ring: put it last inside the focused control, `show: kf.ring`.
+export component FocusRing inherits Rectangle {
+    in property <bool> show;
+    in property <length> radius: 8px;
+    x: -3px;
+    y: -3px;
+    // width and height are set where it's used: the parent's size + 6px.
+    border-radius: radius + 3px;
+    border-width: show ? 2px : 0px;
+    border-color: Theme.accent;
+}
+
+// Hover tooltips. Slint has none, so the hovered element puts its text here, and the window's
+// TipLayer, drawn above everything, shows it after a short delay. Its accessible description
+// carries the same text for screen readers.
+export global Tips {
+    in-out property <string> text;
+    // The hovered element, in window coordinates.
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w;
+    in-out property <length> h;
+    // set once the delay has passed
+    in-out property <bool> shown;
+    public function hide() {
+        Tips.text = "";
+        Tips.shown = false;
+    }
+}
+
+// A TouchArea whose hover shows `tip`. Use it in place of the control's own TouchArea: a second
+// TouchArea on top would take the control's clicks.
+export component TipArea inherits TouchArea {
+    in property <string> tip;
+    function mine() -> bool {
+        return Tips.x == self.absolute-position.x && Tips.y == self.absolute-position.y && Tips.w == self.width;
+    }
+    function show() {
+        Tips.x = self.absolute-position.x;
+        Tips.y = self.absolute-position.y;
+        Tips.w = self.width;
+        Tips.h = self.height;
+        Tips.text = root.tip;
+    }
+    changed has-hover => {
+        if (self.has-hover && root.tip != "") {
+            Tips.shown = false;
+            show();
+        } else if (!self.has-hover && mine()) {
+            Tips.hide();
+        }
+    }
+    // A tip that changes under the pointer ("Undo: …" after an undo) follows.
+    changed tip => {
+        if (self.has-hover) {
+            if (root.tip == "") { Tips.hide(); } else { show(); }
+        }
+    }
+    changed pressed => {
+        if (self.pressed && mine()) { Tips.hide(); }
+    }
+}
+
+// Where the tooltips show: the window's last child, its full size. It never takes the pointer.
+export component TipLayer inherits Rectangle {
+    Timer {
+        interval: 450ms;
+        running: Tips.text != "" && !Tips.shown;
+        triggered => { Tips.shown = true; }
+    }
+    // An element that went away while hovered never says so: its tip goes after a while.
+    Timer {
+        interval: 15s;
+        running: Tips.shown;
+        triggered => { Tips.hide(); }
+    }
+    if Tips.shown && Tips.text != "": Rectangle {
+        property <length> below: Tips.y + Tips.h + 6px;
+        width: min(t.preferred-width + 20px, 340px);
+        height: tl.preferred-height;
+        x: max(8px, min(Tips.x + Tips.w / 2 - self.width / 2, root.width - self.width - 8px));
+        y: self.below + self.height + 8px > root.height ? max(8px, Tips.y - self.height - 6px) : self.below;
+        border-radius: 6px;
+        background: Theme.toast;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Theme.shadow;
+        tl := VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            t := Text {
+                text: Tips.text;
+                wrap: word-wrap;
+                font-size: 12px;
+                color: #e7e9ef;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Tooltip";
+                accessible-value: Tips.text;
+            }
+        }
+    }
+}
+
+// A stroked 24×24 icon from an SVG path string.
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> color: Theme.muted;
+    in property <length> size: 18px;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: d;
+    stroke: color;
+    stroke-width: 1.7px;
+    fill: transparent;
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+// Section title: small caps-like uppercase.
+export component Caption inherits Text {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.9px;
+    color: Theme.faint;
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> ghost;
+    // a destructive action (mockup v4 `.btn.danger`)
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <length> font-size: 13px;
+    in property <string> tip;
+    callback clicked;
+    height: 32px;
+    min-width: l.preferred-width;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: !enabled ? Theme.line2 : danger ? Theme.err-line : ta.has-hover ? Theme.accent : primary ? Theme.accent : Theme.line2;
+    background: primary ? Theme.accent : danger ? Theme.err-soft : ghost ? transparent : Theme.panel3;
+    opacity: enabled ? 1 : 0.4;
+    l := HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            color: primary ? Theme.on-accent : danger ? Theme.err : Theme.text;
+            font-weight: primary || danger ? 600 : 400;
+        }
+    }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    ta := TipArea {
+        tip: root.tip;
+        mouse-cursor: enabled ? pointer : default;
+        clicked => { if (enabled) { root.clicked(); } }
+    }
+    kf := KeyFocus { label: "button " + root.text; active: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: kf.ring; radius: root.border-radius; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+export component LinkButton inherits Text {
+    callback clicked;
+    color: Theme.accent;
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    lkf := KeyFocus { label: "link " + root.text; activate => { root.clicked(); } }
+    FocusRing { show: lkf.ring; radius: 4px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+export component Keycap inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    background: Theme.panel3;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Theme.line2;
+    height: t.preferred-height + 4px;
+    width: t.preferred-width + 14px;
+    // Thicker bottom edge, as on the mockup's keycaps.
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        width: parent.width - 4px;
+        background: Theme.line2;
+        border-radius: 1px;
+    }
+    t := Text {
+        text: root.text;
+        font-size: root.font-size;
+        color: Theme.text;
+    }
+}
+
+// A key field (SPEC §7.6): the key or shortcut as keycaps; while listening, red with a blinking
+// red dot and the modifiers held ("Ctrl + Shift + …"), and *Cancel*.
+export component KeyField inherits Rectangle {
+    in property <bool> capturing;
+    in property <string> mods;
+    in property <[string]> keys;
+    // Its accessible label, also its test handle, and its value when not listening.
+    in property <string> label;
+    in property <string> value-label;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 40px;
+    border-radius: 8px;
+    border-width: capturing ? 2px : 1px;
+    border-color: capturing ? Theme.rec : kta.has-hover ? Theme.accent : Theme.line2;
+    background: capturing ? Theme.rec-soft : Theme.bg;
+    opacity: enabled ? 1 : 0.45;
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 10px;
+        spacing: 4px;
+        if capturing: Rectangle {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - 12px) / 2;
+            border-radius: 6px;
+            background: Theme.rec;
+            opacity: Theme.motion ? (mod(animation-tick() / 1ms, 1000) < 500 ? 1 : 0.25) : 1;
+        }
+        if capturing: Text { text: mods == "" ? "Press a key…" : mods + " + …"; color: Theme.rec-text; vertical-alignment: center; }
+        if !capturing: HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            for k in keys: VerticalLayout { alignment: center; Keycap { text: k; } }
+            if keys.length == 0: Text { text: "Not set"; color: Theme.faint; vertical-alignment: center; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: capturing ? "✕ Cancel" : "Change"; color: capturing ? Theme.rec-text : Theme.text; font-size: 11.5px; vertical-alignment: center; }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-value: capturing ? "listening" : value-label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    kta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    kfk := KeyFocus { label: "key field " + root.label; active: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: kfk.ring; radius: root.border-radius; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+// Segmented control.
+export component Seg inherits Rectangle {
+    in property <[string]> items;
+    in property <int> current;
+    in property <bool> small;
+    callback select(int);
+    background: Theme.panel2;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 8px;
+    height: l.preferred-height;
+    width: l.preferred-width;
+    l := HorizontalLayout {
+        padding: 2px;
+        spacing: 0px;
+        for item[i] in items: Rectangle {
+            border-radius: 6px;
+            background: i == current ? Theme.panel3 : transparent;
+            height: small ? 22px : 28px;
+            width: t.preferred-width + (small ? 16px : 22px);
+            t := Text {
+                text: item;
+                font-size: small ? 11.5px : 13px;
+                color: i == current ? Theme.text : Theme.muted;
+            }
+            accessible-role: tab;
+            accessible-label: item;
+            accessible-item-selected: i == current;
+            accessible-action-default => { root.select(i); }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select(i); }
+            }
+            skf := KeyFocus { label: "seg " + item; activate => { root.select(i); } }
+            FocusRing { show: skf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
+        }
+    }
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> on-text;
+    in property <string> off-text;
+    callback toggled;
+    width: l.preferred-width;
+    l := HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            y: (parent.height - 20px) / 2;
+            width: 34px;
+            height: 20px;
+            border-radius: 10px;
+            background: on ? Theme.accent : Theme.panel3;
+            animate background { duration: 150ms; }
+            Rectangle {
+                x: on ? 17px : 3px;
+                y: 3px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: on ? #ffffff : Theme.knob;
+                animate x { duration: 150ms; }
+            }
+        }
+        Text {
+            text: on ? on-text : off-text;
+            vertical-alignment: center;
+            color: on ? Theme.text : Theme.muted;
+        }
+    }
+    accessible-role: switch;
+    accessible-label: on ? on-text : off-text;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { root.toggled(); }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    swkf := KeyFocus { label: "switch"; activate => { root.toggled(); } }
+    FocusRing { show: swkf.ring; radius: 10px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+// Single-line text field with placeholder.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <string> placeholder;
+    in property <InputType> input-type: InputType.text;
+    in property <TextHorizontalAlignment> align: left;
+    in property <length> font-size: 12.5px;
+    in property <color> bg: Theme.bg;
+    // Its accessible label, also its test handle.
+    in property <string> label;
+    // false: read-only and greyed (a broken file, SPEC §5.2 Emergency stop and failures).
+    in property <bool> enabled: true;
+    callback edited(string);
+    // Enter, or the focus leaving: a typed value is one change (SPEC §5.2 Undo and redo).
+    callback committed(string);
+    // Enter only (a dialog's field confirms the dialog).
+    callback accepted(string);
+    public function focus-input() { ti.focus(); }
+    forward-focus: ti;
+    background: bg;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.line2;
+    height: 30px;
+    opacity: enabled ? 1 : 0.5;
+    ti := TextInput {
+        read-only: !root.enabled;
+        x: 9px;
+        width: parent.width - 18px;
+        vertical-alignment: center;
+        horizontal-alignment: align;
+        font-size: root.font-size;
+        color: Theme.text;
+        selection-background-color: Theme.accent-soft;
+        input-type: root.input-type;
+        single-line: true;
+        edited => { root.edited(self.text); }
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        accepted => { if (root.enabled) { root.committed(self.text); root.accepted(self.text); } }
+        changed has-focus => { if (!self.has-focus && root.enabled) { root.committed(self.text); } }
+    }
+    if ti.text == "": Text {
+        x: 9px;
+        width: parent.width - 18px;
+        text: placeholder;
+        font-size: root.font-size;
+        color: Theme.faint;
+        horizontal-alignment: align;
+        vertical-alignment: center;
+    }
+}
+
+// Drop-down list (self-drawn, so it follows our palette).
+export component Combo inherits Rectangle {
+    in property <[string]> options;
+    in property <string> current;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback selected(string);
+    opacity: enabled ? 1 : 0.5;
+    height: 34px;
+    background: Theme.bg;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent : Theme.line2;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text { text: current; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Text { text: "▾"; color: Theme.faint; vertical-alignment: center; }
+    }
+    accessible-role: combobox;
+    accessible-label: label;
+    accessible-value: current;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { popup.show(); } }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+    ckf := KeyFocus {
+        label: "combo " + current;
+        active: root.enabled;
+        activate => { popup.show(); }
+        arrow(dir, alt) => {
+            if (dir == 2 || dir == 3) { popup.show(); return true; }
+            return false;
+        }
+    }
+    FocusRing { show: ckf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        // At most 12 rows; a longer list scrolls (the quick-record list has every input of a
+        // type), opened on the current choice.
+        height: min(root.options.length * 28px + 8px, 12 * 28px + 8px);
+        Rectangle {
+            background: Theme.panel2;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.line2;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000060;
+            flick := Flickable {
+                content-height: root.options.length * 28px + 8px;
+                VerticalLayout {
+                padding: 4px;
+                for o[i] in options: Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: ita.has-hover ? Theme.panel3 : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 6px;
+                        Text { width: 12px; text: o == current ? "✓" : ""; color: Theme.accent; vertical-alignment: center; }
+                        Text { text: o; color: Theme.text; vertical-alignment: center; }
+                    }
+                    accessible-role: list-item;
+                    accessible-label: o;
+                    accessible-item-selected: o == current;
+                    accessible-action-default => { root.selected(o); popup.close(); ckf.focus(); }
+                    ita := TouchArea { clicked => { root.selected(o); } }
+                    okf := KeyFocus {
+                        label: "option " + o;
+                        init => {
+                            if (o == current) {
+                                flick.content-y = -max(0px, min(i * 28px - 5 * 28px, flick.content-height - flick.height));
+                                self.focus();
+                            }
+                        }
+                        activate => { root.selected(o); popup.close(); ckf.focus(); }
+                    }
+                    FocusRing { show: okf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
+                }
+                }
+            }
+        }
+    }
+}
+
+// Green (or red) dot with an expanding ring, like the mockup's pulse animation.
+export component PulseDot inherits Rectangle {
+    in property <color> dot-color: Theme.ok;
+    in property <duration> period: 1800ms;
+    width: 8px;
+    height: 8px;
+    property <float> phase: Theme.motion ? mod(animation-tick() / 1ms, period / 1ms) / (period / 1ms) : 0.99;
+    Rectangle {
+        // ring grows to 7px around the dot during the first 70 % of the period, then disappears
+        property <float> p: min(1, phase / 0.7);
+        width: 8px + 14px * p;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.dot-color.with-alpha(0.55 * (1 - p));
+    }
+    Rectangle {
+        border-radius: 4px;
+        background: root.dot-color;
+    }
+}
+
+// A device's status, as SPEC §5.2 Virtual devices lists them: 0 native, 1 remapped, 2 paused,
+// 3 error, 4 waiting, 5 not connected, 6 not supported yet.
+export component StatusPill inherits Rectangle {
+    in property <int> kind;
+    in property <string> text;
+    // why (an error's reason)
+    in property <string> tip;
+    property <color> fg: kind == 1 ? Theme.mapped : kind == 2 ? Theme.accent : kind == 3 ? Theme.err
+        : kind == 4 ? Theme.warn : kind >= 5 ? Theme.faint : Theme.muted;
+    background: kind == 1 ? Theme.mapped-soft : kind == 2 ? Theme.accent-soft : kind == 3 ? Theme.err-soft
+        : kind == 4 ? Theme.warn-soft : kind >= 5 ? transparent : Theme.panel3;
+    border-width: kind >= 5 ? 1px : 0px;
+    border-color: Theme.line2;
+    border-radius: 5px;
+    height: 18px;
+    width: l.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: "Status";
+    accessible-value: text;
+    accessible-description: tip;
+    if root.tip != "": TipArea { tip: root.tip; }
+    l := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 5px;
+        alignment: start;
+        Rectangle {
+            y: (parent.height - 6px) / 2;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: fg;
+            opacity: kind == 4 && Theme.motion ? (mod(animation-tick() / 1ms, 1000) < 500 ? 1 : 0.25) : 1;
+        }
+        Text { text: root.text; font-size: 11px; font-weight: 600; color: fg; vertical-alignment: center; }
+    }
+}
+
+// A marker next to a status (SPEC §5.2 Virtual devices): 0 neutral, 1 blue, 2 amber, 3 red,
+// 4 purple.
+export component Marker inherits Rectangle {
+    in property <int> tone;
+    in property <string> text;
+    in property <string> tooltip;
+    property <color> fg: tone == 1 ? Theme.accent : tone == 2 ? Theme.warn : tone == 3 ? Theme.err
+        : tone == 4 ? Theme.global : Theme.muted;
+    background: tone == 1 ? Theme.accent-soft : tone == 2 ? Theme.warn-soft : tone == 3 ? Theme.err-soft
+        : tone == 4 ? Theme.global-soft : transparent;
+    border-width: 1px;
+    border-color: tone == 0 ? Theme.line2 : fg.with-alpha(0.5);
+    border-radius: 5px;
+    height: 18px;
+    // Its text's width when there's room; short of room it shrinks, cut with "…", and its
+    // tooltip then starts with the whole text.
+    preferred-width: t.preferred-width + 14px;
+    max-width: t.preferred-width + 14px;
+    min-width: min(t.preferred-width + 14px, 64px);
+    horizontal-stretch: 1;
+    property <bool> cut: t.preferred-width > t.width + 0.5px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: text;
+    accessible-description: tooltip;
+    t := Text { x: 7px; width: parent.width - 14px; text: root.text; font-size: 11px; color: fg; vertical-alignment: center; overflow: elide; }
+    if root.tooltip != "" || root.cut: TipArea {
+        tip: root.cut ? (root.tooltip != "" ? root.text + "\n" + root.tooltip : root.text) : root.tooltip;
+    }
+}
+
+// One line of text that, cut short with "…", shows the whole text as a tooltip. Not for text
+// inside a clickable row: the row's own TouchArea takes the pointer; give the row the tip.
+export component CutText inherits Text {
+    overflow: elide;
+    min-width: 0px;
+    out property <bool> cut: self.preferred-width > self.width + 0.5px;
+    TipArea { tip: root.cut ? root.text : ""; }
+}
+
+// A slider over whole numbers. Dragging shows the value; releasing, or a keyboard step, commits
+// it as one change (SPEC §5.2 Undo and redo).
+export component Slider inherits Rectangle {
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <int> step: 1;
+    in property <int> value;
+    in property <string> label;
+    in property <bool> enabled: true;
+    // after the value in the bubble shown while dragging (" DPI")
+    in property <string> unit;
+    callback committed(int);
+    // After the release, the dropped value stays shown until the new value comes back from the
+    // service, so the knob doesn't jump back first; if nothing comes back (refused), the timer
+    // shows the value again.
+    property <bool> waiting;
+    property <int> shown: ta.pressed || waiting ? dragged : value;
+    changed value => { waiting = false; }
+    wait-timer := Timer { interval: 2s; running: root.waiting; triggered => { root.waiting = false; } }
+    opacity: enabled ? 1 : 0.5;
+    property <int> dragged: value;
+    height: 24px;
+    function at(x: length) -> int {
+        return clamp(minimum + round((maximum - minimum) * x / max(1px, self.width - 16px) / step) * step, minimum, maximum);
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.panel3;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - 4px) / 2;
+        width: (parent.width - 16px) * (shown - minimum) / max(1, maximum - minimum) + 8px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: (parent.width - 16px) * (shown - minimum) / max(1, maximum - minimum);
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.knob;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    // While dragging, the value under the pointer, above the knob.
+    if ta.pressed: Rectangle {
+        x: (root.width - 16px) * (root.shown - root.minimum) / max(1, root.maximum - root.minimum) + 8px - self.width / 2;
+        y: -self.height - 6px;
+        width: bl.preferred-width;
+        height: bl.preferred-height;
+        border-radius: 6px;
+        background: Theme.toast;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow;
+        bl := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 3px;
+            padding-bottom: 3px;
+            Text { text: root.shown + root.unit; font-size: 12px; font-weight: 600; color: #e7e9ef; }
+        }
+    }
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: shown;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-value-step: step;
+    accessible-enabled: enabled;
+    accessible-action-increment => { if (enabled) { root.committed(min(maximum, value + step)); } }
+    accessible-action-decrement => { if (enabled) { root.committed(max(minimum, value - step)); } }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { dragged = at(self.mouse-x - 8px); }
+            if (e.kind == PointerEventKind.up) { waiting = dragged != value; root.committed(dragged); }
+        }
+        moved => { dragged = at(self.mouse-x - 8px); }
+    }
+    kf := KeyFocus {
+        label: root.label;
+        active: root.enabled;
+        arrow(dir, alt) => {
+            if (dir == 0 || dir == 3) { root.committed(max(minimum, value - step)); return true; }
+            if (dir == 1 || dir == 2) { root.committed(min(maximum, value + step)); return true; }
+            return false;
+        }
+    }
+    FocusRing { show: kf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+// A configuration file that can't be read (mockup v4 `brokenBox`, SPEC §5.2 Emergency stop and
+// failures): what it means, where the file is and why, and *Reset*, which keeps the broken file
+// as `<name>.broken` and can be undone.
+export component BrokenBox inherits Rectangle {
+    in property <string> text;
+    in property <string> path;
+    in property <string> error;
+    callback reset(string);
+    height: bl.preferred-height;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.err-line;
+    background: Theme.err-soft;
+    bl := VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        Text { text: root.text; wrap: word-wrap; color: Theme.text; }
+        Text { text: "~/.config/input-configurator/" + root.path + " · " + root.error; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Button { text: "Reset"; danger: true; height: 28px; font-size: 12px; accessible-label: "Reset " + root.path; clicked => { root.reset(root.path); } }
+            Text { text: "Writes a fresh file with the same id and keeps the broken one. You can undo it. Or fix it in a text editor: the app reloads it about 200 ms after you save."; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+    }
+}

@@ -13,7 +13,9 @@ const APP: &str = "Input Configurator";
 const LOGIN1: &str = "org.freedesktop.login1";
 
 /// What a notification is about. A new notification of a kind replaces the previous one
-/// instead of stacking (`SPEC.md` §5.2 Profiles and state).
+/// instead of stacking (`SPEC.md` §5.2 Profiles and state), while that one is still open: Plasma
+/// shows nothing for a notification that replaces one already closed (checked in the Nobara
+/// VM, 2026-12-09), so a closed one is forgotten ([`Notifier::closed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Note {
     /// The emergency stop, starting paused, the crash-loop guard.
@@ -28,6 +30,8 @@ pub enum Note {
     Macro,
     /// A recording started or stopped (`SPEC.md` §5.1 Macros).
     Recording,
+    /// A pad that isn't Xbox-type got a virtual pad (`SPEC.md` §5.2 Controllers).
+    Pad,
 }
 
 /// Desktop notifications (`org.freedesktop.Notifications`).
@@ -50,6 +54,26 @@ impl Notifier {
             conn,
             ids: HashMap::new(),
         }
+    }
+
+    /// The server's `NotificationClosed` signal (expired, dismissed or replaced): the ids it
+    /// closes.
+    pub async fn closed_stream(&self) -> Option<SignalStream<'static>> {
+        let conn = self.conn.as_ref()?;
+        let proxy = Proxy::new(
+            conn,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        )
+        .await
+        .ok()?;
+        proxy.receive_signal("NotificationClosed").await.ok()
+    }
+
+    /// A notification was closed: the next one of its kind is a new one.
+    pub fn closed(&mut self, id: u32) {
+        self.ids.retain(|_, v| *v != id);
     }
 
     pub async fn send(&mut self, kind: Note, summary: &str, body: &str) {

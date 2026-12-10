@@ -6,6 +6,8 @@
 use std::fmt::Write as _;
 
 use ic_codes::{Code, EventType};
+use ic_definitions::OWN_PHYS;
+use ic_ipc::{ListedDevice, ListedKind};
 
 use crate::devices::{Device, NodeKind, Origin, Serial};
 use crate::slots::Slots;
@@ -57,6 +59,59 @@ pub fn render(devices: &[Device], all: bool, can_open: &dyn Fn(&str) -> bool) ->
         out.insert_str(0, "No keyboard, mouse or controller found.\n");
     }
     out
+}
+
+/// What *Show all devices* adds to the device list (`SPEC.md` §4.2): every device the list hides
+/// that has an event node, read-only. The app's own virtual devices are told by their `phys`
+/// (`ic_definitions::OWN_PHYS`) under `/devices/virtual/`, never by VID:PID: virtual pads reuse
+/// a real pad's ids. `pad` names virtual pad `<n>` (`input-configurator/pad/<n>`).
+pub fn hidden(devices: &[Device], pad: &dyn Fn(u32) -> String) -> Vec<ListedDevice> {
+    let mut out: Vec<ListedDevice> = devices
+        .iter()
+        .filter(|d| !d.listed)
+        .filter_map(|d| {
+            let node = d.nodes.iter().find(|n| n.raw.kind == NodeKind::Event)?;
+            let name = node.raw.name.clone();
+            let (kind, label) = match d.origin {
+                Origin::Own => (ListedKind::Own, own_label(&node.raw.phys, &name, pad)),
+                Origin::OtherVirtual => (ListedKind::Other, name.clone()),
+                Origin::Physical | Origin::Simulated => (ListedKind::NonInput, d.name.clone()),
+            };
+            Some(ListedDevice {
+                name,
+                label,
+                kind,
+                node: node
+                    .raw
+                    .devnode
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| (a.kind, &a.label, &a.node).cmp(&(b.kind, &b.label, &b.node)));
+    out
+}
+
+/// What one of the app's own virtual devices is, from its `phys` (ADR 0018), e.g. "Virtual
+/// device of Razer Naga Trinity (Input Configurator)".
+fn own_label(phys: &str, name: &str, pad: &dyn Fn(u32) -> String) -> String {
+    const SUFFIX: &str = " (Input Configurator)";
+    let of = name.strip_suffix(SUFFIX).unwrap_or(name);
+    let what = phys.strip_prefix(OWN_PHYS).unwrap_or(phys);
+    match what.split('/').collect::<Vec<_>>().as_slice() {
+        ["dev", ..] => format!("Virtual device of {of}{SUFFIX}"),
+        ["companion", ..] => format!("Virtual keyboard and mouse of {of}{SUFFIX}"),
+        ["pad", n] => match n.parse() {
+            Ok(n) => pad(n),
+            Err(_) => format!("Virtual pad{SUFFIX}"),
+        },
+        ["macros"] => format!("Macro pointer{SUFFIX}"),
+        ["absolute"] => format!("Absolute pointer{SUFFIX}"),
+        _ => name.to_owned(),
+    }
 }
 
 fn device(out: &mut String, d: &Device, slot: Option<u32>, can_open: &dyn Fn(&str) -> bool) {
@@ -220,6 +275,129 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("serial unreliable (definition)"), "{text}");
+    }
+
+    fn virtual_node(n: u32, phys: &str, name: &str) -> RawNode {
+        RawNode {
+            devnode: format!("/dev/input/event{n}"),
+            ancestors: vec![crate::devices::Ancestor {
+                syspath: format!("/sys/devices/virtual/input/input{n}"),
+                subsystem: "input".into(),
+                ..Default::default()
+            }],
+            syspath: format!("/sys/devices/virtual/input/input{n}/event{n}"),
+            phys: phys.into(),
+            name: name.into(),
+            // A virtual pad has the ids of an Xbox 360 pad, like a real one.
+            vid: 0x045e,
+            pid: 0x028e,
+            capabilities: [ic_definitions::Capability::Joystick].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn show_all_devices_lists_own_other_and_non_input_devices() {
+        let mut nodes = crate::devices::reference_machine();
+        nodes.push(own_virtual_device());
+        nodes.push(virtual_node(
+            100,
+            "input-configurator/pad/1",
+            "Microsoft X-Box 360 pad",
+        ));
+        nodes.push(virtual_node(
+            101,
+            "input-configurator/pad/2",
+            "Microsoft X-Box 360 pad",
+        ));
+        nodes.push(virtual_node(
+            102,
+            "input-configurator/macros",
+            "Input Configurator macros",
+        ));
+        nodes.push(virtual_node(
+            103,
+            "input-configurator/companion/xbox-one-controller/2",
+            "Xbox One controller 2 (Input Configurator)",
+        ));
+        nodes.push(virtual_node(104, "", "Steam Virtual Gamepad"));
+        let button = "/sys/devices/LNXSYSTM:00/LNXPWRBN:00";
+        nodes.push(RawNode {
+            devnode: "/dev/input/event3".into(),
+            syspath: format!("{button}/input/input3/event3"),
+            ancestors: vec![
+                crate::devices::Ancestor {
+                    syspath: format!("{button}/input/input3"),
+                    subsystem: "input".into(),
+                    ..Default::default()
+                },
+                crate::devices::Ancestor {
+                    syspath: button.into(),
+                    subsystem: "acpi".into(),
+                    ..Default::default()
+                },
+            ],
+            name: "Power Button".into(),
+            phys: "LNXPWRBN/button/input0".into(),
+            bus: 0x19,
+            capabilities: [ic_definitions::Capability::Keys].into(),
+            ..Default::default()
+        });
+        let devices = group(nodes, false);
+        let pad = |n: u32| match n {
+            1 => "Virtual pad for keyboard and mouse output (Input Configurator)".to_owned(),
+            _ => format!("Virtual pad of Xbox One controller {n} (Input Configurator)"),
+        };
+        let listed: Vec<(ListedKind, String, String)> = hidden(&devices, &pad)
+            .into_iter()
+            .map(|d| (d.kind, d.label, d.node))
+            .collect();
+        let own = |label: &str, node: &str| (ListedKind::Own, label.to_owned(), node.to_owned());
+        let hidden_physical: Vec<&(ListedKind, String, String)> = listed
+            .iter()
+            .filter(|(k, ..)| *k == ListedKind::NonInput)
+            .collect();
+        assert_eq!(
+            listed[..6],
+            [
+                own("Macro pointer (Input Configurator)", "event102"),
+                own(
+                    "Virtual device of Razer Naga Trinity (Input Configurator)",
+                    "event99"
+                ),
+                own(
+                    "Virtual keyboard and mouse of Xbox One controller 2 (Input Configurator)",
+                    "event103"
+                ),
+                own(
+                    "Virtual pad for keyboard and mouse output (Input Configurator)",
+                    "event100"
+                ),
+                own(
+                    "Virtual pad of Xbox One controller 2 (Input Configurator)",
+                    "event101"
+                ),
+                (
+                    ListedKind::Other,
+                    "Steam Virtual Gamepad".into(),
+                    "event104".into()
+                ),
+            ]
+        );
+        // The power button; the receiver's hidraw nodes have no event node; the listed
+        // devices aren't here.
+        assert_eq!(
+            hidden_physical,
+            [&(
+                ListedKind::NonInput,
+                "Power Button".to_owned(),
+                "event3".to_owned()
+            )]
+        );
+        assert!(
+            !listed.iter().any(|(_, l, _)| l == "Razer Naga Trinity"),
+            "{listed:?}"
+        );
     }
 
     #[test]

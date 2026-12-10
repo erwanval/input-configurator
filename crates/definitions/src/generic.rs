@@ -1,6 +1,12 @@
-//! Generic types: their ids and their nodes' roles (ADR 0018).
+//! Generic types (ADR 0018, `SPEC.md` §6.5): their ids, their nodes' roles, and the definition
+//! built from a device's evdev capabilities, merged into a stored one and written as a type file.
 
-use crate::{Bus, Capability, NodeFacts};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use ic_codes::{Code, EventType};
+
+use crate::{Bus, Capability, Definition, GenericNode, Kind, Match, NodeFacts};
 
 /// Item ids are at most 64 characters (`SPEC.md` §6.5).
 const MAX_ID: usize = 64;
@@ -68,6 +74,295 @@ pub fn generic_roles(nodes: &[NodeFacts]) -> Vec<Option<String>> {
         .collect()
 }
 
+/// A generic device's kind (ADR 0018, `SPEC.md` §5.1 Profiles): a joystick node makes it a
+/// controller, else a node with pointer axes (udev's mouse class) a mouse, else a keyboard.
+pub fn generic_kind(nodes: &[NodeFacts]) -> Kind {
+    let has = |c| {
+        nodes
+            .iter()
+            .any(|n: &NodeFacts| n.capabilities.contains(&c))
+    };
+    if has(Capability::Joystick) {
+        Kind::Controller
+    } else if has(Capability::Mouse) {
+        Kind::Mouse
+    } else {
+        Kind::Keyboard
+    }
+}
+
+/// One node of a device, as a generic definition is built from it: its facts (for its role)
+/// and the codes its evdev capabilities list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeCodes {
+    pub facts: NodeFacts,
+    /// `EV_KEY` codes.
+    pub keys: BTreeSet<u16>,
+    /// `EV_REL` codes.
+    pub rel: BTreeSet<u16>,
+    /// `EV_ABS` codes.
+    pub abs: BTreeSet<u16>,
+}
+
+const REL_HWHEEL: u16 = 0x06;
+const REL_WHEEL: u16 = 0x08;
+const REL_WHEEL_HI_RES: u16 = 0x0b;
+const REL_HWHEEL_HI_RES: u16 = 0x0c;
+const ABS_Z: u16 = 0x02;
+const ABS_RZ: u16 = 0x05;
+const ABS_HAT0X: u16 = 0x10;
+const ABS_HAT0Y: u16 = 0x11;
+
+impl NodeCodes {
+    /// The code parts of its input ids (`SPEC.md` §6.5 Input id), in a fixed order: every named
+    /// key and button (not `KEY_RESERVED`); each direction of the wheels (`REL_WHEEL_HI_RES`
+    /// counts as `REL_WHEEL`); on a joystick node, the d-pad's hat directions and the triggers
+    /// (`ABS_Z`, `ABS_RZ`), the axes the engine takes as buttons. Sticks and pointer motion
+    /// aren't inputs.
+    pub fn input_codes(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .keys
+            .iter()
+            .filter(|c| **c != 0)
+            .filter_map(|c| Code::new(EventType::Key, *c).name())
+            .map(str::to_owned)
+            .collect();
+        for (axis, hires, name) in [
+            (REL_WHEEL, REL_WHEEL_HI_RES, "REL_WHEEL"),
+            (REL_HWHEEL, REL_HWHEEL_HI_RES, "REL_HWHEEL"),
+        ] {
+            if self.rel.contains(&axis) || self.rel.contains(&hires) {
+                out.push(format!("{name}+"));
+                out.push(format!("{name}-"));
+            }
+        }
+        if self.facts.capabilities.contains(&Capability::Joystick) {
+            for (axis, name) in [(ABS_HAT0Y, "ABS_HAT0Y"), (ABS_HAT0X, "ABS_HAT0X")] {
+                if self.abs.contains(&axis) {
+                    out.push(format!("{name}-"));
+                    out.push(format!("{name}+"));
+                }
+            }
+            for (axis, name) in [(ABS_Z, "ABS_Z"), (ABS_RZ, "ABS_RZ")] {
+                if self.abs.contains(&axis) {
+                    out.push(name.to_owned());
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Definition {
+    /// A new generic definition built from a device's nodes, in the device's node order
+    /// (ADR 0018): `name` is its first node's evdev name, one `[[match]]` with its bus, vendor
+    /// and product, and one `[[nodes]]` entry per role with the codes of every node of that
+    /// role (sibling nodes share one). Nodes without a role, and roles without codes, are left
+    /// out.
+    pub fn build_generic(bus: Bus, vid: u16, pid: u16, name: &str, nodes: &[NodeCodes]) -> Self {
+        let facts: Vec<NodeFacts> = nodes.iter().map(|n| n.facts.clone()).collect();
+        let mut def = Definition {
+            id: generic_type_id(bus, vid, pid, name),
+            name: if name.trim().is_empty() {
+                // `name` can't be empty (the check refuses it); a nameless node is rare.
+                format!("{bus} {vid:04x}:{pid:04x}")
+            } else {
+                name.to_owned()
+            },
+            kind: generic_kind(&facts),
+            generic: true,
+            module: None,
+            serial_unreliable: false,
+            inputs: Vec::new(),
+            matches: vec![Match { bus, vid, pid }],
+            roles: Default::default(),
+            variants: Default::default(),
+            dpi: None,
+            virtual_pad: None,
+            xbox_type: false,
+            nodes: Vec::new(),
+            aliases: Default::default(),
+            unlock_name: None,
+            quick_record_suggestion: None,
+        };
+        for (node, role) in nodes.iter().zip(generic_roles(&facts)) {
+            let Some(role) = role else { continue };
+            let codes = node.input_codes();
+            if !codes.is_empty() {
+                def.add_codes(&role, &codes);
+            }
+        }
+        def
+    }
+
+    /// Adds codes to a generic role (the role too, if new), after the ones it has. Returns
+    /// whether anything was added.
+    fn add_codes(&mut self, role: &str, codes: &[String]) -> bool {
+        let at = match self.nodes.iter().position(|n| n.role == role) {
+            Some(i) => i,
+            None => {
+                self.nodes.push(GenericNode {
+                    role: role.to_owned(),
+                    codes: Vec::new(),
+                });
+                self.nodes.len() - 1
+            }
+        };
+        let node = &mut self.nodes[at];
+        let before = node.codes.len();
+        for c in codes {
+            if !node.codes.contains(c) {
+                node.codes.push(c.clone());
+            }
+        }
+        node.codes.len() != before
+    }
+
+    /// Merges what a device has now into a stored generic definition (`SPEC.md` §6.5): the
+    /// codes and roles of `now` that this one lacks are added after its own; none is removed,
+    /// and its name, kind and `[[match]]` stay. Returns whether anything was added.
+    pub fn merge(&mut self, now: &Definition) -> bool {
+        let mut changed = false;
+        for node in &now.nodes {
+            changed |= self.add_codes(&node.role, &node.codes);
+        }
+        changed
+    }
+
+    /// Adds input ids (`<role>/<code>`) a generic definition lacks: the inputs presets and
+    /// Global buttons map, kept when a broken type file is rebuilt from a device that lacks
+    /// them (`SPEC.md` §5.2 Emergency stop and failures). Ids that aren't valid input ids are
+    /// skipped. Returns whether anything was added.
+    pub fn add_input_ids<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) -> bool {
+        let mut changed = false;
+        for id in ids {
+            if ic_codes::InputId::parse(id).is_err() {
+                continue;
+            }
+            if let Some((role, code)) = id.split_once('/') {
+                changed |= self.add_codes(role, &[code.to_owned()]);
+            }
+        }
+        changed
+    }
+
+    /// A generic definition as a type file (the ADR 0018 format, read back by
+    /// [`Definition::parse`]). With `existing`, the stored file's text: it is kept as it is,
+    /// comments included, and only gains the codes and roles it lacks (`SPEC.md` §6.5: a
+    /// rewritten hand-edited file keeps its comments). An `existing` text that can't be edited
+    /// that way is replaced by a fresh one.
+    pub fn to_toml(&self, existing: Option<&str>) -> String {
+        if let Some(text) = existing
+            && let Some(grown) = self.grow(text)
+        {
+            return grown;
+        }
+        let mut out = String::new();
+        let _ = writeln!(out, "version = {}", crate::FORMAT_VERSION);
+        let _ = writeln!(out, "name = {}", toml_edit::Value::from(self.name.as_str()));
+        let kind = match self.kind {
+            Kind::Mouse => "mouse",
+            Kind::Keyboard => "keyboard",
+            Kind::Controller => "controller",
+        };
+        let _ = writeln!(out, "kind = \"{kind}\"");
+        out.push_str("generic = true\n");
+        for node in &self.nodes {
+            let _ = write!(out, "\n[[nodes]]\nrole = \"{}\"\ncodes = [", node.role);
+            for (i, code) in node.codes.iter().enumerate() {
+                out.push_str(if i % 6 == 0 { "\n  " } else { " " });
+                let _ = write!(out, "\"{code}\",");
+            }
+            out.push_str(if node.codes.is_empty() {
+                "]\n"
+            } else {
+                "\n]\n"
+            });
+        }
+        for m in &self.matches {
+            let _ = write!(
+                out,
+                "\n[[match]]\nbus = \"{}\"\nvid = 0x{:04x}\npid = 0x{:04x}\n",
+                m.bus, m.vid, m.pid
+            );
+        }
+        out
+    }
+
+    /// `existing` with this definition's missing codes and roles added, or `None` when it isn't
+    /// TOML or its `nodes` isn't a list this can edit.
+    fn grow(&self, existing: &str) -> Option<String> {
+        use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+        let mut doc: DocumentMut = existing.parse().ok()?;
+        let missing = |codes: &Array, node: &GenericNode| -> Vec<String> {
+            let have: BTreeSet<&str> = codes.iter().filter_map(Value::as_str).collect();
+            node.codes
+                .iter()
+                .filter(|c| !have.contains(c.as_str()))
+                .cloned()
+                .collect()
+        };
+        let table = |node: &GenericNode| {
+            let mut t = Table::new();
+            t["role"] = toml_edit::value(node.role.as_str());
+            t["codes"] = toml_edit::value(Array::from_iter(node.codes.iter()));
+            t
+        };
+        match doc.get_mut("nodes") {
+            None => {
+                let mut tables = ArrayOfTables::new();
+                for node in &self.nodes {
+                    tables.push(table(node));
+                }
+                if !tables.is_empty() {
+                    doc.insert("nodes", Item::ArrayOfTables(tables));
+                }
+            }
+            Some(Item::ArrayOfTables(tables)) => {
+                for node in &self.nodes {
+                    let found = tables
+                        .iter_mut()
+                        .find(|t| t.get("role").and_then(Item::as_str) == Some(node.role.as_str()));
+                    match found {
+                        Some(t) => {
+                            let codes = t.get_mut("codes")?.as_array_mut()?;
+                            for c in missing(codes, node) {
+                                codes.push(c);
+                            }
+                        }
+                        None => tables.push(table(node)),
+                    }
+                }
+            }
+            Some(Item::Value(Value::Array(list))) => {
+                for node in &self.nodes {
+                    let found = list.iter_mut().find_map(|v| {
+                        let t = v.as_inline_table_mut()?;
+                        (t.get("role").and_then(Value::as_str) == Some(node.role.as_str()))
+                            .then_some(t)
+                    });
+                    match found {
+                        Some(t) => {
+                            let codes = t.get_mut("codes")?.as_array_mut()?;
+                            for c in missing(codes, node) {
+                                codes.push(c);
+                            }
+                        }
+                        None => {
+                            let mut t = InlineTable::new();
+                            t.insert("role", node.role.as_str().into());
+                            t.insert("codes", Value::Array(Array::from_iter(node.codes.iter())));
+                            list.push(t);
+                        }
+                    }
+                }
+            }
+            Some(_) => return None,
+        }
+        Some(doc.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +427,188 @@ mod tests {
             .chain([None, None])
             .collect();
         assert_eq!(roles, expected);
+    }
+
+    fn node(interface: Option<u8>, caps: &[Capability]) -> NodeCodes {
+        NodeCodes {
+            facts: NodeFacts {
+                hidraw: false,
+                interface,
+                capabilities: caps.iter().copied().collect(),
+            },
+            ..NodeCodes::default()
+        }
+    }
+
+    fn codes(def: &Definition) -> Vec<(String, Vec<String>)> {
+        def.nodes
+            .iter()
+            .map(|n| (n.role.clone(), n.codes.clone()))
+            .collect()
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An MMO mouse: buttons and wheels on interface 0 (with hi-res wheels and pointer axes),
+    /// two sibling keyboard nodes on interface 2, and a hidraw node.
+    fn mouse() -> Vec<NodeCodes> {
+        let mut main = node(Some(0), &[Capability::Mouse]);
+        main.keys = [0x110, 0x111, 0x112, 0x113].into();
+        main.rel = [0x00, 0x01, 0x08, 0x0b, 0x0c].into(); // X, Y, WHEEL, both HI_RES
+        let mut keys = node(Some(2), &[Capability::Keyboard]);
+        keys.keys = [0, 2, 3].into(); // KEY_RESERVED, KEY_1, KEY_2
+        let mut sibling = node(Some(2), &[Capability::Keys]);
+        sibling.keys = [3, 4, 113].into(); // KEY_2, KEY_3, KEY_MUTE
+        let hidraw = NodeCodes {
+            facts: NodeFacts {
+                hidraw: true,
+                interface: Some(1),
+                ..NodeFacts::default()
+            },
+            ..NodeCodes::default()
+        };
+        vec![main, keys, sibling, hidraw]
+    }
+
+    #[test]
+    fn building_a_mouse() {
+        let def = Definition::build_generic(Bus::USB, 0x1234, 0x5678, "Some Mouse", &mouse());
+        assert_eq!(def.id, "usb-1234-5678");
+        assert!(def.generic);
+        assert_eq!(def.kind, Kind::Mouse);
+        assert_eq!(def.name, "Some Mouse");
+        assert!(def.matches(Bus::USB, 0x1234, 0x5678));
+        assert_eq!(
+            codes(&def),
+            [
+                (
+                    "if0".into(),
+                    strings(&[
+                        "BTN_LEFT",
+                        "BTN_RIGHT",
+                        "BTN_MIDDLE",
+                        "BTN_SIDE",
+                        "REL_WHEEL+",
+                        "REL_WHEEL-",
+                        "REL_HWHEEL+",
+                        "REL_HWHEEL-",
+                    ])
+                ),
+                // Siblings share the role; no KEY_RESERVED, no duplicate.
+                (
+                    "if2".into(),
+                    strings(&["KEY_1", "KEY_2", "KEY_3", "KEY_MUTE"])
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn building_a_pad_and_a_keyboard() {
+        let mut pad = node(None, &[Capability::Joystick]);
+        pad.keys = [0x130, 0x131, 0x13a].into(); // SOUTH, EAST, SELECT
+        pad.abs = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11].into();
+        let def = Definition::build_generic(Bus::BLUETOOTH, 0x2dc8, 1, "Pad", &[pad]);
+        assert_eq!(def.kind, Kind::Controller);
+        assert_eq!(
+            codes(&def),
+            [(
+                "pad".into(),
+                // Sticks (ABS_X, ABS_Y, ABS_RX, ABS_RY) aren't inputs.
+                strings(&[
+                    "BTN_SOUTH",
+                    "BTN_EAST",
+                    "BTN_SELECT",
+                    "ABS_HAT0Y-",
+                    "ABS_HAT0Y+",
+                    "ABS_HAT0X-",
+                    "ABS_HAT0X+",
+                    "ABS_Z",
+                    "ABS_RZ",
+                ])
+            )]
+        );
+        // Absolute axes of a node that isn't a joystick aren't inputs (a tablet, a touchpad).
+        let mut kbd = node(None, &[Capability::Keyboard]);
+        kbd.keys = [30].into();
+        kbd.abs = [0x02].into();
+        let def = Definition::build_generic(Bus::I8042, 0, 0, "AT keyboard", &[kbd]);
+        assert_eq!(def.kind, Kind::Keyboard);
+        assert_eq!(def.id, "i8042-0000-0000-at-keyboard");
+        assert_eq!(codes(&def), [("kbd".into(), strings(&["KEY_A"]))]);
+    }
+
+    #[test]
+    fn type_files_round_trip() {
+        let def = Definition::build_generic(
+            Bus::USB,
+            0x1234,
+            0x5678,
+            "Some \"Quoted\" Mouse \\ 2",
+            &mouse(),
+        );
+        let text = def.to_toml(None);
+        assert!(text.contains("[[nodes]]\nrole = \"if0\""), "{text}");
+        let back = Definition::parse(&def.id, &text).unwrap();
+        assert!(back.generic);
+        assert_eq!(back.name, def.name);
+        assert_eq!(back.kind, def.kind);
+        assert_eq!(back.matches, def.matches);
+        assert_eq!(back.nodes, def.nodes);
+        assert_eq!(back.to_toml(None), text, "stable");
+        // A pad's file too, and a role with more codes than one line holds.
+        let mut pad = node(None, &[Capability::Joystick]);
+        pad.keys = (0x130..=0x13e).collect();
+        pad.abs = [0x10, 0x11].into();
+        let def = Definition::build_generic(Bus::VIRTUAL, 0x045e, 0x0b12, "Pad", &[pad]);
+        let back = Definition::parse(&def.id, &def.to_toml(None)).unwrap();
+        assert_eq!(back.nodes, def.nodes);
+        assert_eq!(back.kind, Kind::Controller);
+    }
+
+    #[test]
+    fn merging_adds_and_never_removes() {
+        let all = mouse();
+        let mut stored = Definition::build_generic(Bus::USB, 0x1234, 0x5678, "Old name", &all[..1]);
+        stored.nodes[0].codes.push("BTN_TASK".into()); // seen before, gone now
+        let now = Definition::build_generic(Bus::USB, 0x1234, 0x5678, "New name", &all);
+        assert!(stored.merge(&now));
+        assert_eq!(stored.name, "Old name");
+        assert_eq!(stored.nodes[0].codes[8], "BTN_TASK", "kept, in its place");
+        assert_eq!(stored.nodes[0].codes.len(), 9);
+        assert_eq!(stored.nodes[1].role, "if2");
+        assert!(!stored.merge(&now), "nothing new");
+        // Mapped inputs a rebuilt file keeps.
+        assert!(stored.add_input_ids(["if5/KEY_F1", "nonsense", "if0/BTN_LEFT"]));
+        assert_eq!(codes(&stored)[2], ("if5".into(), strings(&["KEY_F1"])));
+    }
+
+    #[test]
+    fn growing_a_stored_file_keeps_its_comments() {
+        let all = mouse();
+        let old = Definition::build_generic(Bus::USB, 0x1234, 0x5678, "Mouse", &all[..1]);
+        let text = format!("# my notes\n{}", old.to_toml(None));
+        let mut grown = Definition::parse("usb-1234-5678", &text).unwrap();
+        let mut now = Definition::build_generic(Bus::USB, 0x1234, 0x5678, "Mouse", &all);
+        now.nodes[0].codes.push("BTN_EXTRA".into());
+        assert!(grown.merge(&now));
+        let new_text = grown.to_toml(Some(&text));
+        assert!(new_text.starts_with("# my notes\n"), "{new_text}");
+        let back = Definition::parse("usb-1234-5678", &new_text).unwrap();
+        assert_eq!(back.nodes, grown.nodes);
+        // The inline form of ADR 0018's example grows too.
+        let inline = "version = 1\nname = \"M\"\nkind = \"mouse\"\ngeneric = true # hi\n\
+                      nodes = [ { role = \"if0\", codes = [\"BTN_LEFT\"] } ]\n\
+                      [[match]]\nbus = \"usb\"\nvid = 0x1234\npid = 0x5678\n";
+        let mut def = Definition::parse("usb-1234-5678", inline).unwrap();
+        def.merge(&now);
+        let new_text = def.to_toml(Some(inline));
+        assert!(new_text.contains("# hi"), "{new_text}");
+        assert_eq!(
+            Definition::parse("usb-1234-5678", &new_text).unwrap().nodes,
+            def.nodes
+        );
     }
 }

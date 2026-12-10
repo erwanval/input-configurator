@@ -234,7 +234,7 @@ fn grab(vid: u16, pid: u16, iface: u8, secs: u64) -> Result<ExitCode, String> {
         let mut stop = false;
         while let Ok(r) = reports.try_recv() {
             match r {
-                Report::Waiting(_) => println!("waiting for you to release the keys held on it"),
+                Report::Waiting(..) => println!("waiting for you to release the keys held on it"),
                 Report::Grabbed(_) => {
                     println!("grabbed: its events now come from \"{virtual_name}\"")
                 }

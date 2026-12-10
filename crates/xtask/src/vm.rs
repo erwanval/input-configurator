@@ -319,7 +319,7 @@ fn summary(layer: u8, results: &[(&&Vm, Result<Vec<TestResult>>)]) -> Result {
 }
 
 /// Builds what the VMs need and gathers it in `target/test-vm/stage/`: `bin/` (ic-sim, both
-/// service builds, the helper's test build), `devices/`, `scenarios/`, `fixtures/`, `run/`,
+/// service builds, the GUI, the helper's test build), `devices/`, `scenarios/`, `fixtures/`, `run/`,
 /// `system-tests/` and `systemd/`.
 fn stage(layer: u8) -> Result<PathBuf> {
     let root = root();
@@ -334,6 +334,8 @@ fn stage(layer: u8) -> Result<PathBuf> {
     ])?;
     let service = "input-configurator-service";
     cargo(&["build", "--release", "-p", service])?;
+    // The GUI, next to the services: the tray's *Open* starts it from there (SPEC §6.3, §7.10).
+    cargo(&["build", "--release", "-p", "input-configurator"])?;
     // Its own target folder, so the two builds don't rebuild each other.
     cargo(&[
         "build",
@@ -366,6 +368,7 @@ fn stage(layer: u8) -> Result<PathBuf> {
     for (from, to) in [
         ("target/x86_64-unknown-linux-musl/release/ic-sim", "ic-sim"),
         ("target/release/input-configurator-service", service),
+        ("target/release/input-configurator", "input-configurator"),
         (
             "target/sim/release/input-configurator-service",
             "input-configurator-service-sim",

@@ -18,8 +18,8 @@
 //! [[steps]]
 //! tap = "g910/hid/G1"                  # a vendor input, through the device's fake firmware
 //! [[steps]]
-//! emit = "naga/hid/panel"              # (G1-G9, M1-M3, MR, drop-reply; panel = 0-3)
-//! value = 2
+//! emit = "naga/hid/panel"              # (G1-G9, M1-M3, MR, drop-reply, clear-log;
+//! value = 2                            #  panel = 0-3)
 //! [[steps]]
 //! state = "naga"                       # the firmware's state and force-feedback requests,
 //! expect = ["dpi 800x800"]             # checked like a command's output

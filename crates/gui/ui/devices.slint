@@ -1,0 +1,409 @@
+// Devices tab (mockup v4): the device list, the drawing with its callouts and the Changed buttons
+// list (SPEC §4.2, §7.1).
+import { Theme } from "theme.slint";
+import { Icon, Caption, StatusPill, Marker, Seg, Switch, KeyFocus, FocusRing, PulseDot, TipArea } from "widgets.slint";
+import { Icons } from "shell.slint";
+
+// One row of the device list, or a group heading when `heading` isn't empty.
+export struct DeviceItem {
+    heading: string,
+    key: string,
+    name: string,
+    // tooltip: the slot's own name when the user renamed it, the connection, the ids
+    detail: string,
+    preset: string,
+    // 0 mouse, 1 keyboard, 2 controller, 3 wheel (not supported), 4 not remappable (Show all devices)
+    icon: int,
+    status-kind: int,
+    status: string,
+    status-why: string,
+    connected: bool,
+    read-only: bool,
+}
+
+export struct ShapeItem { d: string, class: int }
+
+// One panel of the panel chooser (SPEC §5.2 Naga side panels).
+export struct PanelChip { name: string, variant: string, on: bool, supported: bool }
+
+// The panel chooser next to a drawing that shows panels (mockup v4 `sp-opts`).
+export component PanelChooser inherits VerticalLayout {
+    in property <[PanelChip]> panels;
+    callback pick(string);
+    width: 170px;
+    spacing: 6px;
+    alignment: start;
+    padding-top: 8px;
+    Text { text: "SIDE PANEL"; font-size: 11px; font-weight: 600; letter-spacing: 0.9px; color: Theme.faint; }
+    for p in root.panels: Rectangle {
+        height: pl.preferred-height;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: p.on ? Theme.accent : Theme.line2;
+        background: p.on ? Theme.accent-soft : pta.has-hover && p.supported ? Theme.panel2 : transparent;
+        opacity: p.supported ? 1 : 0.55;
+        pl := VerticalLayout {
+            padding: 7px;
+            padding-left: 10px;
+            spacing: 1px;
+            Text { text: p.name; color: Theme.text; font-weight: p.on ? 600 : 400; }
+            if p.on: Text { text: "In use"; font-size: 11px; color: Theme.accent; }
+            if !p.supported: Text { text: "not supported yet"; font-size: 11px; color: Theme.faint; }
+        }
+        accessible-role: button;
+        accessible-label: "Panel " + p.name;
+        accessible-checked: p.on;
+        accessible-enabled: p.supported;
+        accessible-action-default => { if (p.supported) { root.pick(p.variant); } }
+        pta := TouchArea {
+            enabled: p.supported;
+            mouse-cursor: self.enabled ? pointer : default;
+            clicked => { root.pick(p.variant); }
+        }
+    }
+    Text {
+        text: "Each panel keeps its own mappings. The panel in use is the one the app remaps; swapping the panel selects it by itself.";
+        wrap: word-wrap;
+        font-size: 11.5px;
+        color: Theme.faint;
+    }
+}
+
+// One drawn input. `state`: 0 unchanged, 1 changed, 2 Global button, 3 disabled, 4 quick record.
+export struct SpotItem {
+    key: string,
+    d: string,
+    lead: string,
+    name: string,
+    value: string,
+    badge: string,
+    state: int,
+    selected: bool,
+    hovered: bool,
+    // no leader line: the value is drawn inside the input (tiles, keys)
+    inside: bool,
+    lx: float,
+    ly: float,
+    // the input's width, for a value shown inside it
+    lw: float,
+    // 0 left, 1 right, 2 centre
+    side: int,
+}
+
+// A row of the Changed buttons list.
+export struct ChangedItem { key: string, name: string, value: string, badge: string, state: int, selected: bool }
+
+component DeviceRow inherits Rectangle {
+    in property <DeviceItem> item;
+    in property <bool> selected;
+    callback select;
+    height: item.heading != "" ? 26px : 50px;
+    if item.heading != "": Text {
+        x: 8px;
+        y: parent.height - self.height - 3px;
+        text: item.heading;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.8px;
+        color: Theme.faint;
+    }
+    if item.heading == "": Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.selected ? Theme.accent-line : transparent;
+        background: root.selected ? Theme.accent-soft : ta.has-hover && !item.read-only ? Theme.panel2 : transparent;
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 9px;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.panel3;
+                opacity: item.connected && !item.read-only ? 1 : 0.5;
+                Icon {
+                    d: item.icon == 0 ? Icons.mouse : item.icon == 1 ? Icons.keyboard : item.icon == 2 ? Icons.pad : item.icon == 3 ? Icons.wheel : Icons.virtual;
+                    color: root.selected ? Theme.accent : Theme.muted;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                nm := Text { text: item.name; font-weight: 500; color: Theme.text; overflow: elide; opacity: item.connected && !item.read-only && item.status-kind != 6 ? 1 : 0.6; }
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    if !item.read-only: StatusPill { kind: item.status-kind; text: item.status; }
+                    if item.read-only: Text { text: item.status; font-size: 11.5px; color: Theme.faint; overflow: elide; vertical-alignment: center; }
+                    if item.preset != "": Text { text: "· " + item.preset; font-size: 11.5px; color: Theme.muted; overflow: elide; vertical-alignment: center; }
+                }
+            }
+        }
+        accessible-role: list-item;
+        accessible-label: item.name;
+        accessible-description: item.status + (item.preset != "" ? ", " + item.preset : "") + (item.detail != "" ? ". " + item.detail : "");
+        accessible-item-selected: root.selected;
+        accessible-action-default => { if (!item.read-only) { root.select(); } }
+        ta := TipArea {
+            // The name and preset first when the row cuts them (SPEC §4.2 tooltip).
+            tip: (nm.preferred-width > nm.width + 0.5px || item.preset != "" ? item.name + "\n" + (item.preset != "" ? "Preset: " + item.preset + "\n" : "") : "")
+                + (item.status-why != "" ? item.status-why + (item.detail != "" ? "\n" + item.detail : "") : item.detail);
+            enabled: !item.read-only;
+            mouse-cursor: self.enabled ? pointer : default;
+            clicked => { root.select(); }
+        }
+        kf := KeyFocus { label: item.name; active: !item.read-only; activate => { root.select(); } }
+        FocusRing { show: kf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+    }
+}
+
+export component DeviceList inherits Rectangle {
+    in property <[DeviceItem]> devices;
+    in property <string> current;
+    in property <bool> show-all;
+    callback select(string);
+    callback toggle-show-all;
+    accessible-role: list;
+    accessible-label: "Devices";
+    background: Theme.panel;
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding: 10px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 2px;
+        HorizontalLayout { padding-left: 8px; Text { text: "DEVICES"; font-size: 11px; font-weight: 600; letter-spacing: 0.9px; color: Theme.faint; height: 24px; vertical-alignment: center; } }
+        Flickable {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for d in devices: DeviceRow {
+                    item: d;
+                    selected: d.key == root.current && d.heading == "";
+                    select => { root.select(d.key); }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Switch {
+                on: root.show-all;
+                on-text: "Show all devices";
+                off-text: "Show all devices";
+                toggled => { root.toggle-show-all(); }
+            }
+            Text {
+                text: "Plug a device in and it shows up here. Devices without a drawing still work: press their buttons.";
+                wrap: word-wrap;
+                font-size: 11.5px;
+                color: Theme.faint;
+            }
+        }
+    }
+}
+
+// The device drawing: shapes, leader lines, inputs and callouts, fitted into the space. Inputs
+// are hit-tested in Rust with their real outlines (`hit` gets drawing units), as in spike T0.
+export component DrawingView inherits Rectangle {
+    // The selected device has keys: while the drawing has focus they go to press to find, and
+    // the GUI ignores the desktop's key events except with Ctrl (SPEC §7.2).
+    in property <bool> takes-keys;
+    out property <bool> focused: fs.has-focus && takes-keys;
+    // Wheel steps and the middle button select only while the pointer is over the drawing.
+    out property <bool> pointer-over: ta.has-hover;
+    in property <int> focus-request;
+    changed focus-request => { fs.focus(); }
+    in property <float> vw: 640;
+    in property <float> vh: 440;
+    in property <[ShapeItem]> shapes;
+    in property <[SpotItem]> spots;
+    callback pick(string);
+    callback hit(float, float);
+    callback hover(float, float);
+    property <float> s: min(self.width / 1px / vw, self.height / 1px / vh);
+    property <length> dw: vw * s * 1px;
+    property <length> dh: vh * s * 1px;
+    property <length> ox: (self.width - dw) / 2;
+    property <length> oy: (self.height - dh) / 2;
+    for sh in shapes: Path {
+        x: ox;
+        y: oy;
+        width: dw;
+        height: dh;
+        viewbox-width: vw;
+        viewbox-height: vh;
+        commands: sh.d;
+        fill: sh.class == 0 ? Theme.body : sh.class == 1 ? Theme.bg : transparent;
+        stroke: Theme.body-line;
+        stroke-width: 1.5px;
+    }
+    for h in spots: Path {
+        x: ox;
+        y: oy;
+        width: dw;
+        height: dh;
+        viewbox-width: vw;
+        viewbox-height: vh;
+        visible: !h.inside;
+        commands: h.lead;
+        fill: transparent;
+        stroke: h.selected ? (h.state == 1 ? Theme.mapped : h.state == 2 ? Theme.global : h.state == 3 ? Theme.dis : Theme.accent)
+            : h.state == 1 ? Theme.mapped-line : h.state == 2 ? Theme.global-line : h.state == 3 ? Theme.dis-line : Theme.line2;
+        stroke-width: 1px;
+    }
+    for h in spots: Path {
+        x: ox;
+        y: oy;
+        width: dw;
+        height: dh;
+        viewbox-width: vw;
+        viewbox-height: vh;
+        commands: h.d;
+        fill: h.state == 1 ? Theme.mapped-fill : h.state == 2 ? Theme.global-fill : h.state == 3 ? Theme.dis-fill
+            : h.state == 4 ? Theme.rec-soft : h.selected ? Theme.accent-soft : h.hovered ? Theme.shape-hover : Theme.shape;
+        stroke: h.state == 1 ? Theme.mapped : h.state == 2 ? Theme.global : h.state == 3 ? Theme.dis-line
+            : h.state == 4 ? Theme.rec : h.selected || h.hovered ? Theme.accent : Theme.shape-line;
+        stroke-width: h.selected ? 3px : 1.2px;
+    }
+    fs := FocusScope {
+        enabled: root.takes-keys;
+        key-pressed(e) => { return e.modifiers.control ? reject : accept; }
+        key-released(e) => { return e.modifiers.control ? reject : accept; }
+    }
+    Rectangle {
+        border-radius: 12px;
+        border-width: root.focused ? 2px : 0px;
+        border-color: Theme.accent-line;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.hit((self.mouse-x - ox) / s / 1px, (self.mouse-y - oy) / s / 1px);
+        }
+        moved => { root.hover((self.mouse-x - ox) / s / 1px, (self.mouse-y - oy) / s / 1px); }
+    }
+    for h in spots: Rectangle {
+        property <length> px: ox + h.lx * s * 1px;
+        property <length> py: oy + h.ly * s * 1px;
+        // Inside its input, the value is centred on the label point and cut to the input's
+        // width (less a margin), so it never runs into the next tile.
+        x: h.side == 0 ? px - self.width : h.side == 1 ? px : px - self.width / 2;
+        y: py - self.height / 2;
+        width: min(cl.preferred-width, h.inside ? max(0px, h.lw * s * 1px - 10px) : 190px);
+        height: cl.preferred-height;
+        background: h.inside ? transparent : h.selected ? (h.state == 1 ? Theme.mapped-soft : h.state == 2 ? Theme.global-soft : Theme.sel-bg) : Theme.panel;
+        border-radius: 7px;
+        border-width: h.inside ? 0px : h.selected ? 2px : 1px;
+        border-color: h.selected ? (h.state == 1 ? Theme.mapped : h.state == 2 ? Theme.global : h.state == 3 ? Theme.dis : Theme.accent)
+            : h.state == 1 ? Theme.mapped-line : h.state == 2 ? Theme.global-line : h.state == 3 ? Theme.dis-line : h.state == 4 ? Theme.rec-line : Theme.line2;
+        cl := VerticalLayout {
+            padding-left: h.inside ? 0px : 8px;
+            padding-right: h.inside ? 0px : 8px;
+            padding-top: h.inside ? 0px : 3px;
+            padding-bottom: h.inside ? 0px : 3px;
+            if !h.inside: Text { text: h.name; font-size: 10.5px; color: Theme.faint; }
+            // Inside a tile: the value, and the badge under it, both centred and cut to fit.
+            if h.inside: Text {
+                text: h.value;
+                font-size: 9px;
+                font-weight: h.state != 0 ? 600 : 400;
+                color: h.state == 1 ? Theme.mapped : h.state == 2 ? Theme.global : h.state == 3 ? Theme.dis : h.state == 4 ? Theme.rec-text : Theme.muted;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            if h.inside && h.badge != "": Text {
+                text: h.badge;
+                font-size: 9px;
+                color: Theme.faint;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            if !h.inside: HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: h.value;
+                    font-size: 12px;
+                    font-weight: h.state != 0 ? 600 : 400;
+                    color: h.state == 1 ? Theme.mapped : h.state == 2 ? Theme.global : h.state == 3 ? Theme.dis : h.state == 4 ? Theme.rec-text : Theme.muted;
+                    overflow: elide;
+                }
+                if h.badge != "": Rectangle {
+                    background: Theme.panel3;
+                    border-radius: 4px;
+                    width: bt.preferred-width + 10px;
+                    bt := Text { text: h.badge; font-size: 10px; color: Theme.text; }
+                }
+            }
+        }
+        accessible-role: button;
+        accessible-label: h.name;
+        accessible-value: h.value;
+        accessible-item-selected: h.selected;
+        accessible-action-default => { root.pick(h.key); }
+        // A tile has room for a few letters: its tooltip says what it is and does.
+        TipArea { tip: h.inside ? (h.value != "" ? h.name + " → " + h.value : h.name) : ""; mouse-cursor: pointer; clicked => { root.pick(h.key); } }
+    }
+}
+
+export component ChangedList inherits Rectangle {
+    in property <[ChangedItem]> items;
+    in property <bool> generic;
+    callback pick(string);
+    width: 164px;
+    Rectangle { width: 1px; x: 0; background: Theme.line; }
+    VerticalLayout {
+        padding-left: 10px;
+        spacing: 6px;
+        Text { text: "CHANGED BUTTONS · " + items.length; font-size: 11px; font-weight: 600; letter-spacing: 0.9px; color: Theme.faint; }
+        Flickable {
+            vertical-stretch: 1;
+            accessible-role: list;
+            accessible-label: "Changed buttons";
+            VerticalLayout {
+                alignment: start;
+                spacing: 4px;
+                for c in items: Rectangle {
+                    height: cv.preferred-height;
+                    border-radius: 7px;
+                    border-width: c.selected ? 2px : 1px;
+                    border-color: c.state == 2 ? Theme.global-line : c.state == 3 ? Theme.dis-line : c.state == 4 ? (c.selected ? Theme.rec : Theme.rec-line) : c.selected ? Theme.mapped : Theme.mapped-line;
+                    background: c.selected ? (c.state == 4 ? Theme.rec-soft : Theme.mapped-soft) : Theme.panel;
+                    cv := VerticalLayout {
+                        padding: 6px;
+                        padding-left: 8px;
+                        cn := Text { text: c.name; font-size: 11.5px; font-weight: 500; color: Theme.text; overflow: elide; }
+                        cvt := Text {
+                            text: "→ " + c.value + (c.badge != "" ? "  " + c.badge : "");
+                            font-size: 12px;
+                            color: c.state == 2 ? Theme.global : c.state == 3 ? Theme.dis : c.state == 4 ? Theme.rec-text : Theme.mapped;
+                            overflow: elide;
+                        }
+                    }
+                    accessible-role: list-item;
+                    accessible-label: c.name;
+                    accessible-value: c.value;
+                    accessible-action-default => { root.pick(c.key); }
+                    TipArea { tip: cn.preferred-width > cn.width + 0.5px || cvt.preferred-width > cvt.width + 0.5px ? c.name + " → " + c.value : ""; mouse-cursor: pointer; clicked => { root.pick(c.key); } }
+                    kf := KeyFocus { label: c.name; activate => { root.pick(c.key); } }
+                    FocusRing { show: kf.ring; radius: 7px; width: parent.width + 6px; height: parent.height + 6px; }
+                }
+                if items.length == 0: Text {
+                    text: "Nothing changed yet. Click a button, or press it on the device.";
+                    wrap: word-wrap;
+                    font-size: 11.5px;
+                    color: Theme.faint;
+                }
+            }
+        }
+        if generic: Text {
+            text: "Inputs that aren't drawn are reached with press to find; this list brings you back to them.";
+            wrap: word-wrap;
+            font-size: 11.5px;
+            color: Theme.faint;
+        }
+    }
+}

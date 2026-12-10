@@ -1,0 +1,16 @@
+# Written by hand (ROADMAP M4, generic definitions): the same made-up mouse as
+# `generic-mouse.toml`, reporting one more button (`BTN_EXTRA`), as after a kernel update: its
+# type file gains the button and loses nothing (`SPEC.md` §6.5). Not a recording of a real device.
+version = 1
+name = "Generic Test Mouse"
+
+[[nodes]]
+interface = 0
+name = "Generic Test Mouse"
+bus = "usb"
+vid = 0x1209
+pid = 0x0001
+version = 0x0100
+keys = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA"]
+rel = ["REL_X", "REL_Y", "REL_WHEEL"]
+msc = ["MSC_SCAN"]

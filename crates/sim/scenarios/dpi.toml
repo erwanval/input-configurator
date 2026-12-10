@@ -44,6 +44,30 @@ within-ms = 2000
 exec = ["cat", "../notes.log"]
 expect = ["string \"DPI 3200, stage 3\""]
 within-ms = 3000
+# Once Plasma has closed it, the next one is a new notification, not a replacement: Plasma shows
+# nothing for one that replaces a closed notification.
+[[steps]]
+exec = ["sh", "-c", "timeout 15 dbus-monitor --session \"interface='org.freedesktop.Notifications',member='Notify'\" > ../notes2.log 2>&1 &"]
+[[steps]]
+wait-ms = 8000
+[[steps]]
+tap = "naga/if2/KEY_5"
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 800x800, stored 800x800"]
+within-ms = 2000
+[[steps]]
+exec = ["sh", "-c", "grep -A1 'string \"Input Configurator\"' ../notes2.log"]
+expect = ["uint32 0"]
+within-ms = 3000
+[[steps]]
+tap = "naga/if2/KEY_5"
+[[steps]]
+tap = "naga/if2/KEY_5"
+[[steps]]
+state = "naga"
+expect = ["naga: dpi 3200x3200, stored 800x800"]
+within-ms = 2000
 # Hold for stage 1 while held.
 [[steps]]
 press = "naga/if2/KEY_6"

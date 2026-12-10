@@ -48,6 +48,26 @@ impl Config {
         self.presets.get(type_id)?.get(id)
     }
 
+    /// A new profile named `base` (numbered if taken, `SPEC.md` §5.1 Names are unique), with
+    /// *No preset (except Global buttons)* for every slot that has Global buttons, so it is never
+    /// a dead end for them (`SPEC.md` §5.1 Profiles).
+    pub fn new_profile(&self, base: &str) -> crate::profile::Profile {
+        let taken = |n: &str| {
+            self.profiles
+                .values()
+                .any(|p| crate::names::same_name(&p.name, n))
+        };
+        let mut profile = crate::profile::Profile::new(crate::names::generate(base, None, taken));
+        for (slot, d) in &self.device_settings {
+            if !d.global_buttons.is_empty() {
+                profile
+                    .entries
+                    .insert(slot.clone(), crate::profile::Entry::NoPresetExceptGlobal);
+            }
+        }
+        profile
+    }
+
     /// Profile ids in list order: with *Custom*, the custom order first (unknown ids ignored),
     /// then the others A–Z; with *A–Z*, all A–Z by displayed name, ignoring case.
     pub fn profile_order(&self) -> Vec<&str> {

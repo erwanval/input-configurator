@@ -1,0 +1,501 @@
+// The window's frame (mockup v4): title bar, the banner when the service isn't usable, the status
+// bar and the change toast. Every control's accessible label is its test handle (ADR 0012).
+import { Theme } from "theme.slint";
+import { Icon, Button, Seg, Switch, KeyFocus, FocusRing, Field, TipArea } from "widgets.slint";
+
+export global Icons {
+    out property <string> logo: "M5 3h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM15 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM15 7h4m0 0-2-2m2 2-2 2M9 17H5m0 0 2-2m-2 2 2 2";
+    out property <string> mouse: "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v4";
+    out property <string> keyboard: "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
+    out property <string> pad: "M7 7h10a5 5 0 0 1 4.8 6.4l-1 3.4a2.5 2.5 0 0 1-4.3.9L14.5 15h-5l-2 2.7a2.5 2.5 0 0 1-4.3-.9l-1-3.4A5 5 0 0 1 7 7zM8 10v3M6.5 11.5h3";
+    out property <string> wheel: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M9.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3.5 10h6M14.5 10h6M12 14.5V21";
+    out property <string> virtual: "M6 5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z";
+    out property <string> target: "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 1v4M12 19v4M1 12h4M19 12h4";
+    out property <string> warn: "M12 3 2 21h20L12 3zM12 10v5M12 18h.01";
+    out property <string> system: "M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8M12 16v4";
+    out property <string> sun: "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4";
+    out property <string> moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z";
+}
+
+// One of the title bar's tabs.
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 32px;
+    width: t.preferred-width + 22px;
+    border-radius: 7px;
+    background: on ? Theme.panel3 : ta.has-hover ? Theme.panel2 : transparent;
+    t := Text { text: root.text; font-weight: 500; color: on || ta.has-hover ? Theme.text : Theme.muted; }
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: on;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    kf := KeyFocus { label: "tab " + root.text; activate => { root.clicked(); } }
+    FocusRing { show: kf.ring; radius: 7px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+// A small square button with an icon (undo, redo, the theme switch).
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> on;
+    // what it would do ("Undo: Side 1 → Ctrl+C")
+    in property <string> tip;
+    callback clicked;
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: on ? Theme.panel3 : transparent;
+    opacity: enabled ? 1 : 0.4;
+    Icon { d: root.icon; size: 15px; color: on ? Theme.text : Theme.muted; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    TipArea { tip: root.tip; mouse-cursor: enabled ? pointer : default; clicked => { if (enabled) { root.clicked(); } } }
+    kf := KeyFocus { label: root.label; active: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: kf.ring; radius: 7px; width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+export component TitleBar inherits Rectangle {
+    in property <int> tab;
+    in property <string> profile;
+    in property <bool> paused;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> undo-label;
+    in property <string> redo-label;
+    callback select-tab(int);
+    callback toggle-pause;
+    callback set-theme(int);
+    callback open-profiles(length, length);
+    // the list of recent changes (SPEC §5.2 Undo and redo)
+    callback open-history(length, length);
+    callback undo;
+    callback redo;
+    height: 48px;
+    background: Theme.panel;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: stretch;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Icon { y: (parent.height - 20px) / 2; d: Icons.logo; size: 20px; color: Theme.accent; }
+            Text { text: "Input Configurator"; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            for name[i] in ["Devices", "Macros", "Presets", "Profiles", "Settings"]: Tab {
+                text: name;
+                on: i == root.tab;
+                clicked => { root.select-tab(i); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            width: pl.preferred-width;
+            height: 32px;
+            y: 8px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: pta.has-hover ? Theme.accent : Theme.line2;
+            background: Theme.panel2;
+            pl := HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text { text: "Profile"; color: Theme.muted; vertical-alignment: center; }
+                tpn := Text { text: root.profile; font-weight: 700; color: Theme.text; vertical-alignment: center; overflow: elide; max-width: 220px; }
+                Text { text: "▾"; color: Theme.faint; vertical-alignment: center; }
+            }
+            accessible-role: button;
+            accessible-label: "Active profile";
+            accessible-value: root.profile;
+            accessible-action-default => { root.open-profiles(self.absolute-position.x + self.width, self.absolute-position.y + self.height + 4px); }
+            pta := TipArea { tip: tpn.preferred-width > tpn.width + 0.5px ? root.profile : ""; mouse-cursor: pointer; clicked => { root.open-profiles(parent.absolute-position.x + parent.width, parent.absolute-position.y + parent.height + 4px); } }
+            pkf := KeyFocus { label: "Active profile"; activate => { root.open-profiles(parent.absolute-position.x + parent.width, parent.absolute-position.y + parent.height + 4px); } }
+            FocusRing { show: pkf.ring; radius: 8px; width: parent.width + 6px; height: parent.height + 6px; }
+        }
+        Switch {
+            on: !root.paused;
+            on-text: "Remapping";
+            off-text: "Paused";
+            toggled => { root.toggle-pause(); }
+        }
+        HorizontalLayout {
+            spacing: 0px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            IconButton {
+                icon: "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
+                label: "Undo";
+                tip: root.undo-label;
+                enabled: root.can-undo;
+                clicked => { root.undo(); }
+            }
+            IconButton {
+                icon: "m15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13";
+                label: "Redo";
+                tip: root.redo-label;
+                enabled: root.can-redo;
+                clicked => { root.redo(); }
+            }
+            hist := IconButton {
+                width: 22px;
+                icon: "m7 10 5 5 5-5";
+                label: "History";
+                tip: "History of changes";
+                clicked => { root.open-history(self.absolute-position.x + self.width, self.absolute-position.y + self.height + 4px); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            IconButton { icon: Icons.system; label: "Theme: system"; on: Theme.choice == 0; clicked => { root.set-theme(0); } }
+            IconButton { icon: Icons.sun; label: "Theme: light"; on: Theme.choice == 1; clicked => { root.set-theme(1); } }
+            IconButton { icon: Icons.moon; label: "Theme: dark"; on: Theme.choice == 2; clicked => { root.set-theme(2); } }
+        }
+    }
+}
+
+// SPEC §7.12: shown while the service isn't usable, with its way out.
+export struct BannerInfo {
+    shown: bool,
+    // false: an error (red); true: a warning (amber, e.g. missing device access)
+    warning: bool,
+    title: string,
+    detail: string,
+    // "Start", "Finish update", "Fix device access"
+    action: string,
+}
+
+export component Banner inherits Rectangle {
+    in property <BannerInfo> info;
+    callback act;
+    callback details;
+    height: info.shown ? 56px : 0px;
+    visible: info.shown;
+    background: info.warning ? Theme.warn-soft : Theme.err-soft;
+    Rectangle { y: parent.height - 1px; height: 1px; background: info.warning ? Theme.warn-line : Theme.err-line; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        Icon { y: (parent.height - 20px) / 2; d: Icons.warn; size: 20px; color: info.warning ? Theme.warn : Theme.err; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: info.title; font-weight: 700; color: Theme.text; accessible-role: AccessibleRole.text; accessible-label: "Service problem"; accessible-value: info.title; }
+            Text { text: info.detail; font-size: 12px; color: Theme.muted; overflow: elide; }
+        }
+        VerticalLayout { alignment: center; Button { text: info.action; primary: true; clicked => { root.act(); } } }
+        VerticalLayout { alignment: center; Button { text: "Show details"; clicked => { root.details(); } } }
+    }
+}
+
+export component StatusBar inherits Rectangle {
+    in property <bool> usable;
+    in property <bool> connecting;
+    in property <bool> paused;
+    in property <string> profile;
+    in property <string> quick-record;
+    height: 30px;
+    background: Theme.panel;
+    // y: 0, or Slint centres it: the line sat across the text.
+    Rectangle { y: 0; height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 16px;
+        Text {
+            text: connecting ? "Connecting to the service…" : !usable ? "● Service not usable" : paused ? "❚❚ Paused" : "● Service running";
+            color: connecting ? Theme.faint : !usable ? Theme.err : paused ? Theme.accent : Theme.ok;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Service state";
+            accessible-value: self.text;
+        }
+        Text { text: "Profile: " + root.profile; color: Theme.faint; font-size: 11.5px; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: root.quick-record == "" ? "Quick record: not set" : "Quick record: " + root.quick-record; color: Theme.faint; font-size: 11.5px; vertical-alignment: center; }
+        Text { text: "Emergency stop: hold Ctrl+Alt+⌫ 2 s"; color: Theme.faint; font-size: 11.5px; vertical-alignment: center; }
+    }
+}
+
+// What a change did, with Undo (SPEC §5.2 Undo and redo). Clicking the text shows the item.
+export component Toast inherits Rectangle {
+    in property <string> text;
+    in property <string> action;
+    callback act;
+    callback show-item;
+    visible: text != "";
+    height: 38px;
+    width: tl.preferred-width;
+    border-radius: 9px;
+    background: Theme.toast;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow;
+    tl := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 14px;
+        Text {
+            text: root.text;
+            color: #e7e9ef;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Last change";
+            accessible-value: root.text;
+            TouchArea { mouse-cursor: pointer; clicked => { root.show-item(); } }
+        }
+        if root.action != "": Text {
+            text: root.action;
+            color: #8ab8ff;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: root.action;
+            accessible-action-default => { root.act(); }
+            TouchArea { mouse-cursor: pointer; clicked => { root.act(); } }
+        }
+    }
+}
+
+// A confirmation dialog (mockup v4 `.modal.sdlg`): a summary, an optional amber warning and
+// notes, Cancel and the action. Esc cancels.
+// A choice card of a dialog (mockup v4 `.schoice`): its title, a badge ("safest"), detail.
+export struct DialogChoice { title: string, badge: string, detail: string }
+
+export struct DialogInfo {
+    shown: bool,
+    title: string,
+    summary: string,
+    warn: string,
+    notes: [string],
+    // empty: no confirm button (a dialog of choices)
+    confirm: string,
+    danger: bool,
+    choices: [DialogChoice],
+    // a text field (Rename…): its label, starting text and the problem with the text typed
+    field: string,
+    field-text: string,
+    field-error: string,
+    // a note left of Cancel
+    foot: string,
+    // Cancel's text when it isn't "Cancel" ("Keep editing", "Discard")
+    cancel: string,
+}
+
+export component Dialog inherits Rectangle {
+    in property <DialogInfo> info;
+    callback cancel;
+    callback confirm;
+    callback choose(int);
+    callback field-edited(string);
+    visible: info.shown;
+    background: Theme.scrim;
+    // The scrim takes every click outside the panel; they do nothing.
+    TouchArea { }
+    if info.shown: fs := FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.cancel(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: 560px;
+            height: dl.preferred-height;
+            background: Theme.panel;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line2;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: Theme.shadow;
+            accessible-role: groupbox;
+            accessible-label: root.info.title;
+            dl := VerticalLayout {
+                HorizontalLayout {
+                    padding: 14px;
+                    padding-left: 16px;
+                    Text { text: root.info.title; font-size: 15px; font-weight: 600; color: Theme.text; }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                VerticalLayout {
+                    padding: 14px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    Text { text: root.info.summary; wrap: word-wrap; color: Theme.muted; }
+                    if root.info.warn != "": Rectangle {
+                        height: wl.preferred-height;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: Theme.warn-line;
+                        background: Theme.warn-soft;
+                        wl := HorizontalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            Text { text: "⚠"; color: Theme.warn; }
+                            Text { text: root.info.warn; wrap: word-wrap; font-weight: 600; color: Theme.text; horizontal-stretch: 1; }
+                        }
+                    }
+                    if root.info.field != "": Field {
+                        label: root.info.field;
+                        text: root.info.field-text;
+                        init => { self.focus-input(); }
+                        edited(t) => { root.field-edited(t); }
+                        committed(t) => { root.field-edited(t); }
+                        // Enter confirms, as the button would.
+                        accepted(t) => { if (root.info.confirm != "" && root.info.field-error == "") { root.confirm(); } }
+                    }
+                    if root.info.field-error != "": Text { text: root.info.field-error; wrap: word-wrap; font-size: 12px; color: Theme.err; }
+                    for c[i] in root.info.choices: Rectangle {
+                        height: cl.preferred-height;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: cta.has-hover ? Theme.accent : Theme.line2;
+                        background: cta.has-hover ? Theme.panel2 : Theme.bg;
+                        cl := VerticalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text { text: c.title; font-weight: 600; color: Theme.text; }
+                                if c.badge != "": Text { text: c.badge; font-size: 11px; color: Theme.ok; vertical-alignment: center; }
+                            }
+                            Text { text: c.detail; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
+                        }
+                        accessible-role: button;
+                        accessible-label: c.title;
+                        accessible-description: c.detail;
+                        accessible-action-default => { root.choose(i); }
+                        cta := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i); } }
+                    }
+                    for n in root.info.notes: Text { text: n; wrap: word-wrap; font-size: 12px; color: Theme.faint; }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    if root.info.foot != "": Text { text: root.info.foot; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: root.info.cancel != "" ? root.info.cancel : "Cancel"; clicked => { root.cancel(); } }
+                    if root.info.confirm != "": Button {
+                        text: root.info.confirm;
+                        danger: root.info.danger;
+                        primary: !root.info.danger;
+                        enabled: root.info.field-error == "";
+                        clicked => { root.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One row of a menu (mockup v4 `.menu`): a choice (`tag` says what it does), a separator, or a
+// note. `mark` is the left column: ✓ for the current choice, an icon for an action.
+export struct MenuRow {
+    tag: string,
+    label: string,
+    sub: string,
+    mark: string,
+    enabled: bool,
+    locked: bool,
+    warn: bool,
+    separator: bool,
+    note: bool,
+}
+
+export struct MenuInfo { shown: bool, title: string, rows: [MenuRow], x: length, y: length, width: length, filter: string }
+
+// A menu under its button. A click outside closes it; Esc too.
+export component Menu inherits Rectangle {
+    in property <MenuInfo> info;
+    callback pick(string);
+    callback close;
+    callback filter(string);
+    visible: info.shown;
+    TouchArea { clicked => { root.close(); } }
+    if info.shown: FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.close(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            x: min(root.info.x - self.width, root.width - self.width - 8px);
+            y: root.info.y;
+            width: root.info.width > 0 ? root.info.width : 330px;
+            height: ml.preferred-height;
+            background: Theme.panel;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line2;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: Theme.shadow;
+            accessible-role: list;
+            accessible-label: root.info.title;
+            TouchArea { }
+            ml := VerticalLayout {
+                padding: 6px;
+                if root.info.filter != "": Field {
+                    label: root.info.filter;
+                    placeholder: root.info.filter;
+                    init => { self.focus-input(); }
+                    edited(t) => { root.filter(t); }
+                }
+                if root.info.title != "": HorizontalLayout { padding-left: 8px; Text { text: root.info.title; font-size: 11px; font-weight: 600; color: Theme.faint; height: 24px; vertical-alignment: center; } }
+                for r in root.info.rows: VerticalLayout {
+                    if r.separator: Rectangle { height: 9px; Rectangle { height: 1px; background: Theme.line; } }
+                    if r.note: HorizontalLayout { padding: 6px; padding-left: 8px; Text { text: r.label; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; } }
+                    if !r.separator && !r.note: Rectangle {
+                        height: 30px;
+                        border-radius: 6px;
+                        background: mta.has-hover && r.enabled ? Theme.panel2 : transparent;
+                        opacity: r.enabled ? 1 : 0.45;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            Text { text: r.mark; width: 18px; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; }
+                            if r.locked: Text { text: "🔒"; font-size: 10px; color: Theme.faint; vertical-alignment: center; }
+                            if r.warn: Text { text: "⚠"; color: Theme.warn; vertical-alignment: center; }
+                            mlt := Text { text: r.label; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: r.sub; font-size: 11px; color: Theme.faint; vertical-alignment: center; }
+                        }
+                        accessible-role: button;
+                        accessible-label: r.label;
+                        accessible-description: r.sub;
+                        accessible-enabled: r.enabled;
+                        accessible-checked: r.mark == "✓";
+                        accessible-action-default => { if (r.enabled) { root.pick(r.tag); } }
+                        mta := TipArea {
+                            tip: mlt.preferred-width > mlt.width + 0.5px ? r.label : "";
+                            enabled: r.enabled;
+                            mouse-cursor: self.enabled ? pointer : default;
+                            clicked => { root.pick(r.tag); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

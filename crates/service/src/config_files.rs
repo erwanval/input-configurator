@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use ic_model::config::Config;
 use ic_model::device_settings::DeviceSettings;
+use ic_model::forget::Forget;
 use ic_model::ids::{ItemPath, PathKind, classify};
 use ic_model::macros::Macro;
 use ic_model::names;
 use ic_model::preset::Preset;
-use ic_model::profile::{Entry, Profile};
+use ic_model::profile::Profile;
 use ic_model::settings::Settings;
 use ic_model::{LoadError, Warning};
 
@@ -42,9 +43,26 @@ enum Good {
     Preset(Preset),
     Macro(Macro),
     DeviceSettings(DeviceSettings),
-    /// Stored generic definitions matter once presets of unplugged generic types are shown
-    /// (ROADMAP M4).
-    Type,
+    /// A stored generic definition (`types/<type-id>.toml`, ADR 0018).
+    Type(ic_definitions::Definition),
+}
+
+/// A type file as the store has it.
+#[derive(Clone, Copy, Debug)]
+pub struct TypeFile<'a> {
+    /// Its definition: the current one, or the last good one while the file is broken.
+    pub good: Option<&'a ic_definitions::Definition>,
+    /// The file can't be used now.
+    pub broken: bool,
+}
+
+/// Which types have data (`SPEC.md` §6.5): a preset, a slot setting or a profile entry.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct InUse {
+    pub types: BTreeSet<String>,
+    /// A profile can't be read (and has no last good version): its entries aren't known, so
+    /// no type may be taken as unused.
+    pub unknown: bool,
 }
 
 #[derive(Debug)]
@@ -73,7 +91,24 @@ pub struct Scan {
     /// Something that the configuration depends on changed.
     pub changed: bool,
     pub messages: Vec<String>,
+    /// The item files that changed, appeared or disappeared (ADR 0022: the GUI reloads them,
+    /// the history drops what they make stale).
+    pub paths: Vec<String>,
 }
+
+/// Why a batch wasn't written (ADR 0022).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ApplyError {
+    /// These files changed since the versions given.
+    Conflict(Vec<String>),
+    /// This file's new text can't be loaded, or its path isn't an item.
+    Invalid(String, String),
+    /// Writing failed part-way.
+    Io(String),
+}
+
+/// One file of a written batch: its path, its text before and after (`None`: no file).
+pub type Written = (String, Option<String>, Option<String>);
 
 impl Store {
     pub fn new(dir: PathBuf) -> Store {
@@ -128,6 +163,7 @@ impl Store {
                 continue;
             }
             scan.changed = true;
+            scan.paths.push(rel.clone());
             let old = self.files.remove(&rel);
             let parsed = match text.strip_prefix('\u{0}') {
                 Some(e) => Err(LoadError::Broken(e.to_owned())),
@@ -174,6 +210,7 @@ impl Store {
         for rel in gone {
             self.files.remove(&rel);
             scan.changed = true;
+            scan.paths.push(rel.clone());
             scan.messages.push(format!("{rel}: deleted"));
         }
         self.unusable.retain(|r| seen.contains(r));
@@ -269,11 +306,229 @@ impl Store {
         Ok(())
     }
 
-    /// Saves a profile changed in the app, keeping its file's comments (ADR 0015).
-    pub fn save_profile(&mut self, id: &str, profile: &Profile) -> Result<(), String> {
-        let item = ItemPath::Profile { id: id.to_owned() };
-        let existing = self.files.get(&item.path()).map(|f| f.text.clone());
-        self.write(&item, &profile.to_toml(existing.as_deref()))
+    /// The type file of a type, if there is one.
+    pub fn type_file(&self, type_id: &str) -> Option<TypeFile<'_>> {
+        let f = self.files.get(&type_path(type_id))?;
+        Some(TypeFile {
+            good: match &f.good {
+                Some(Good::Type(d)) => Some(d),
+                _ => None,
+            },
+            broken: f.error.is_some(),
+        })
+    }
+
+    /// The ids of every type file.
+    pub fn stored_types(&self) -> Vec<String> {
+        self.files
+            .values()
+            .filter_map(|f| match &f.item {
+                ItemPath::Type { type_id } => Some(type_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The types that have a preset, a slot setting or a profile entry (`SPEC.md` §6.5). A
+    /// preset or device-settings file counts even when it can't be read: the item exists.
+    pub fn in_use(&self) -> InUse {
+        let mut out = InUse::default();
+        for f in self.files.values() {
+            match (&f.item, &f.good) {
+                (ItemPath::Preset { type_id, .. }, _) => {
+                    out.types.insert(type_id.clone());
+                }
+                (ItemPath::DeviceSettings(slot), _) => {
+                    out.types.insert(slot.type_id.clone());
+                }
+                (ItemPath::Profile { .. }, Some(Good::Profile(p))) => {
+                    out.types
+                        .extend(p.entries.keys().map(|s| s.type_id.clone()));
+                }
+                (ItemPath::Profile { .. }, _) => out.unknown = true,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Writes a type file outside any batch (the service's own write, `SPEC.md` §6.5): taken as
+    /// the file's current version, so the next scan doesn't see it as a change. Returns its path.
+    pub fn write_type(&mut self, type_id: &str, text: &str) -> Result<String, String> {
+        let item = ItemPath::Type {
+            type_id: type_id.to_owned(),
+        };
+        self.write(&item, text)?;
+        Ok(item.path())
+    }
+
+    /// Deletes a type file outside any batch. Returns its path.
+    pub fn remove_type(&mut self, type_id: &str) -> Result<String, String> {
+        let rel = type_path(type_id);
+        let path = self.dir.join(&rel);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+        self.files.remove(&rel);
+        Ok(rel)
+    }
+
+    /// One item file for the GUI (ADR 0022); `None`: no such file.
+    pub fn item(&self, rel: &str) -> Option<ic_ipc::ConfigItem> {
+        let f = self.files.get(rel)?;
+        Some(ic_ipc::ConfigItem {
+            path: rel.to_owned(),
+            version: ic_ipc::version(&f.text),
+            text: (!f.text.starts_with('\u{0}')).then(|| f.text.clone()),
+            problem: f.error.clone(),
+            last_good: f.error.is_some() && f.good.is_some(),
+        })
+    }
+
+    /// Every item file, for the GUI's `config` request.
+    pub fn snapshot(&self) -> Vec<ic_ipc::ConfigItem> {
+        self.files.keys().filter_map(|r| self.item(r)).collect()
+    }
+
+    /// Every item file: its path, its text, and whether it can be used now.
+    pub fn files(&self) -> Vec<(String, String, bool)> {
+        self.files
+            .iter()
+            .map(|(rel, f)| (rel.clone(), f.text.clone(), f.error.is_none()))
+            .collect()
+    }
+
+    /// A file's current text, as the store has it (`None`: no file).
+    pub fn text(&self, rel: &str) -> Option<String> {
+        self.files.get(rel).map(|f| f.text.clone())
+    }
+
+    /// The batch of *Forget this slot* (`SPEC.md` §4.2): [`Forget::files`] on the current texts,
+    /// each change based on the file's current version. `Err`: the files that can't be read.
+    pub fn forget_batch(
+        &self,
+        forget: &Forget,
+        keep_type: bool,
+    ) -> Result<Vec<ic_ipc::Change>, Vec<String>> {
+        let texts: BTreeMap<String, Option<String>> = self
+            .files
+            .iter()
+            .map(|(rel, f)| {
+                (
+                    rel.clone(),
+                    (!f.text.starts_with('\u{0}')).then(|| f.text.clone()),
+                )
+            })
+            .collect();
+        Ok(forget
+            .files(&texts, keep_type)?
+            .into_iter()
+            .map(|(path, text)| ic_ipc::Change {
+                base: self.files.get(&path).map(|f| ic_ipc::version(&f.text)),
+                path,
+                text,
+            })
+            .collect())
+    }
+
+    /// Writes one user action's files (ADR 0022): all or nothing as far as checks go. Each
+    /// file's version must be the one given; with `check`, each new text must load (an undo
+    /// or redo puts back texts the store had, broken ones included, so it skips that). New
+    /// files are written first, then changed ones, then deletions (`SPEC.md` §6.5 Safe
+    /// writes). A broken file that is replaced or deleted is kept as `<name>.broken`.
+    pub fn apply(
+        &mut self,
+        changes: &[ic_ipc::Change],
+        check: bool,
+    ) -> Result<Vec<Written>, ApplyError> {
+        let items = self.check_batch(changes, check)?;
+        let order = |c: &ic_ipc::Change| match (&c.text, c.base) {
+            (Some(_), None) => 0,
+            (Some(_), Some(_)) => 1,
+            (None, _) => 2,
+        };
+        let mut batch: Vec<_> = changes.iter().zip(items).collect();
+        batch.sort_by_key(|(c, _)| order(c));
+        let mut written = Vec::new();
+        for (c, item) in batch {
+            let before = self.text(&c.path);
+            let broken = self.files.get(&c.path).is_some_and(|f| f.error.is_some());
+            let path = self.dir.join(&c.path);
+            if broken && path.exists() {
+                keep_broken(&path).map_err(ApplyError::Io)?;
+            }
+            match &c.text {
+                Some(text) => self.put(&item, text).map_err(ApplyError::Io)?,
+                None => {
+                    if !broken && path.exists() {
+                        fs::remove_file(&path)
+                            .map_err(|e| ApplyError::Io(format!("{}: {e}", path.display())))?;
+                    }
+                    self.files.remove(&c.path);
+                }
+            }
+            written.push((c.path.clone(), before, c.text.clone()));
+        }
+        Ok(written)
+    }
+
+    /// The checks of [`Store::apply`], without writing: each path an item, listed once, at
+    /// the version given, and (with `check`) each new text loadable.
+    pub fn check_batch(
+        &self,
+        changes: &[ic_ipc::Change],
+        check: bool,
+    ) -> Result<Vec<ItemPath>, ApplyError> {
+        let mut items = Vec::new();
+        let mut conflicts = Vec::new();
+        for c in changes {
+            let PathKind::Item(item) = classify(&c.path) else {
+                return Err(ApplyError::Invalid(
+                    c.path.clone(),
+                    "not a configuration item".into(),
+                ));
+            };
+            if changes.iter().filter(|o| o.path == c.path).count() > 1 {
+                return Err(ApplyError::Invalid(c.path.clone(), "listed twice".into()));
+            }
+            let current = self.files.get(&c.path).map(|f| ic_ipc::version(&f.text));
+            if current != c.base {
+                conflicts.push(c.path.clone());
+            }
+            if check
+                && let Some(text) = &c.text
+                && let Err(e) = parse(&item, text)
+            {
+                return Err(ApplyError::Invalid(c.path.clone(), e.to_string()));
+            }
+            items.push(item);
+        }
+        if !conflicts.is_empty() {
+            return Err(ApplyError::Conflict(conflicts));
+        }
+        Ok(items)
+    }
+
+    /// Writes a text safely and takes it as the file's current version, loadable or not.
+    fn put(&mut self, item: &ItemPath, text: &str) -> Result<(), String> {
+        let rel = item.path();
+        write_config(&self.dir.join(&rel), text)?;
+        let (good, error) = match parse(item, text) {
+            Ok((good, _)) => (Some(good), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        self.files.insert(
+            rel,
+            FileState {
+                item: item.clone(),
+                text: text.to_owned(),
+                good,
+                error,
+            },
+        );
+        Ok(())
     }
 
     /// Creates "Default profile" (numbered if the name is taken), with *No preset (except
@@ -290,8 +545,9 @@ impl Store {
     }
 
     /// Saves a recorded macro as "Quick recording N", N the lowest number not in use (`SPEC.md`
-    /// §5.1 Macros). Returns its name.
-    pub fn create_quick_recording(&mut self, mut m: Macro) -> Result<String, String> {
+    /// §5.1 Macros). Returns its name and path. Taken as the file's current version, so the next
+    /// scan doesn't see it: the caller tells the GUI and the session.
+    pub fn create_quick_recording(&mut self, mut m: Macro) -> Result<(String, String), String> {
         let config = self.config();
         let taken = |n: &str| config.macros.values().any(|m| names::same_name(&m.name, n));
         let name = (1u32..)
@@ -299,36 +555,23 @@ impl Store {
             .find(|n| !taken(n))
             .unwrap_or_default();
         m.name = name.clone();
-        let id = new_id()?;
-        self.write(&ItemPath::Macro { id }, &m.to_toml(None))?;
-        Ok(name)
+        let item = ItemPath::Macro { id: new_id()? };
+        self.write(&item, &m.to_toml(None))?;
+        Ok((name, item.path()))
     }
 
     /// A profile like *New profile*: no entries except *No preset (except Global buttons)*
     /// for the slots that have Global buttons (`SPEC.md` §5.1 Profiles).
     fn new_profile(&self, base: &str) -> Profile {
-        let config = self.config();
-        let taken = |n: &str| {
-            config
-                .profiles
-                .values()
-                .any(|p| names::same_name(&p.name, n))
-        };
-        let mut profile = Profile::new(names::generate(base, None, taken));
-        for (slot, d) in &config.device_settings {
-            if !d.global_buttons.is_empty() {
-                profile
-                    .entries
-                    .insert(slot.clone(), Entry::NoPresetExceptGlobal);
-            }
-        }
-        profile
+        self.config().new_profile(base)
     }
 
     /// *Reset* (`SPEC.md` §5.2 Emergency stop and failures): a broken file is kept as
     /// `<name>.broken` (`.broken.2`… if taken) and replaced by a fresh one with the same id.
-    /// Undoing it comes with the undo history (ROADMAP M4).
-    pub fn reset(&mut self, rel: &str) -> Result<String, String> {
+    /// Undoing it comes with the undo history (ROADMAP M4). A type file's fresh text is
+    /// `fresh_type`, built by the caller from a connected device of that type; without one the
+    /// reset is refused.
+    pub fn reset(&mut self, rel: &str, fresh_type: Option<String>) -> Result<String, String> {
         let Some(f) = self.files.get(rel) else {
             return Err(format!("{rel}: no such configuration file"));
         };
@@ -357,11 +600,10 @@ impl Store {
             // Its defaults: no file at all.
             ItemPath::DeviceSettings(_) => None,
             ItemPath::Settings => Some(Settings::default().to_toml(None)),
-            ItemPath::Type { .. } => {
-                return Err(
-                    "resetting a stored device type comes with the GUI (ROADMAP M4)".into(),
-                );
-            }
+            // Rebuilt by the caller from a connected device (`SPEC.md` §5.2).
+            ItemPath::Type { type_id } => Some(fresh_type.ok_or_else(|| {
+                format!("{type_id}: connect a device of this type to reset its file")
+            })?),
         };
         let kept = keep_broken(&self.dir.join(rel))?;
         match fresh {
@@ -375,6 +617,13 @@ impl Store {
             kept.file_name().unwrap_or_default().to_string_lossy()
         ))
     }
+}
+
+fn type_path(type_id: &str) -> String {
+    ItemPath::Type {
+        type_id: type_id.to_owned(),
+    }
+    .path()
 }
 
 fn parse(item: &ItemPath, text: &str) -> Result<(Good, Vec<Warning>), LoadError> {
@@ -392,7 +641,19 @@ fn parse(item: &ItemPath, text: &str) -> Result<(Good, Vec<Warning>), LoadError>
         ItemPath::DeviceSettings(_) => {
             DeviceSettings::parse(text).map(|p| (Good::DeviceSettings(p.item), p.warnings))?
         }
-        ItemPath::Type { .. } => (Good::Type, Vec::new()),
+        ItemPath::Type { type_id } => {
+            use ic_definitions::DefinitionError;
+            let def = ic_definitions::Definition::parse(type_id, text).map_err(|e| match e {
+                DefinitionError::NewerVersion(v) => LoadError::Newer(v),
+                e => LoadError::Broken(e.to_string()),
+            })?;
+            if !def.generic {
+                return Err(LoadError::Broken(
+                    "a type file holds a generic definition: `generic = true` is missing".into(),
+                ));
+            }
+            (Good::Type(def), Vec::new())
+        }
     })
 }
 
@@ -507,6 +768,164 @@ mod tests {
         let p = dir.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
+    }
+
+    fn change(path: &str, base: Option<&str>, text: Option<&str>) -> ic_ipc::Change {
+        ic_ipc::Change {
+            path: path.into(),
+            base: base.map(ic_ipc::version),
+            text: text.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn batches_create_change_and_delete_all_or_nothing() {
+        let dir = scratch("apply");
+        let mut s = Store::new(dir.clone());
+        s.scan();
+        let a = "version = 1\nname = \"A\"\n";
+        let b = "version = 1\nname = \"B\"\n";
+        let done = s
+            .apply(
+                &[
+                    change("profiles/a.toml", None, Some(a)),
+                    change("macros/m.toml", None, Some("version = 1\nname = \"M\"\n")),
+                ],
+                true,
+            )
+            .unwrap();
+        assert_eq!(done.len(), 2);
+        assert_eq!(fs::read_to_string(dir.join("profiles/a.toml")).unwrap(), a);
+        // The service's own writes aren't changes for the next scan.
+        assert!(s.scan().paths.is_empty());
+        // A stale base refuses the whole batch, naming the file, and writes nothing.
+        let e = s
+            .apply(
+                &[
+                    change("profiles/a.toml", Some(b), Some(b)),
+                    change("macros/m.toml", None, None),
+                ],
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(
+            e,
+            ApplyError::Conflict(vec!["profiles/a.toml".into(), "macros/m.toml".into()])
+        );
+        assert_eq!(fs::read_to_string(dir.join("profiles/a.toml")).unwrap(), a);
+        // A text that can't load is refused.
+        let e = s
+            .apply(
+                &[change(
+                    "profiles/a.toml",
+                    Some(a),
+                    Some("version = 1\nnope = 1\n"),
+                )],
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(e, ApplyError::Invalid(p, _) if p == "profiles/a.toml"));
+        assert!(matches!(
+            s.apply(&[change("notes.txt", None, Some("x"))], true),
+            Err(ApplyError::Invalid(..))
+        ));
+        // Change, then delete.
+        s.apply(&[change("profiles/a.toml", Some(a), Some(b))], true)
+            .unwrap();
+        let done = s
+            .apply(&[change("profiles/a.toml", Some(b), None)], true)
+            .unwrap();
+        assert_eq!(done, vec![("profiles/a.toml".into(), Some(b.into()), None)]);
+        assert!(!dir.join("profiles/a.toml").exists());
+        assert!(s.item("profiles/a.toml").is_none());
+    }
+
+    #[test]
+    fn forgetting_a_slot_is_one_batch_that_an_undo_puts_back() {
+        let dir = scratch("forget");
+        let profile = "version = 1\nname = \"P\"\n\n[entries]\n\"usb-1234-5678/1\" = \"a\"\n\
+                       \"usb-1234-5678/2\" = \"b\"\n";
+        let one = "version = 1\nname = \"Mine\"\n";
+        let two = "version = 1\nname = \"Guest pad\"\n";
+        put(&dir, "profiles/p.toml", profile);
+        put(&dir, "device-settings/usb-1234-5678/1.toml", one);
+        put(&dir, "device-settings/usb-1234-5678/2.toml", two);
+        put(&dir, "types/usb-1234-5678.toml", "version = 1\n");
+        let mut s = Store::new(dir.clone());
+        s.scan();
+        let before = s.snapshot();
+        let forget = Forget::new(SlotRef::new("usb-1234-5678", 1), &[]);
+        let batch = s.forget_batch(&forget, false).unwrap();
+        let written = s.apply(&batch, false).unwrap();
+        // Slot 2 is slot 1 now, with its name and its profile entry; the type keeps its file.
+        assert_eq!(
+            fs::read_to_string(dir.join("device-settings/usb-1234-5678/1.toml")).unwrap(),
+            two
+        );
+        assert!(!dir.join("device-settings/usb-1234-5678/2.toml").exists());
+        let p = s.config().profiles["p"].entries.clone();
+        assert_eq!(
+            p.keys().collect::<Vec<_>>(),
+            [&SlotRef::new("usb-1234-5678", 1)]
+        );
+        assert!(dir.join("types/usb-1234-5678.toml").exists());
+        assert!(s.scan().paths.is_empty(), "its own writes");
+        // The undo is the history's: the texts before, each based on the text after.
+        let step = crate::history::Step {
+            label: "Forget".into(),
+            focus: None,
+            files: written,
+            slots: None,
+        };
+        s.apply(&step.changes(true), false).unwrap();
+        assert_eq!(s.snapshot(), before);
+        // Forgetting the last slot of a type with no preset deletes its type file.
+        let last = Forget::new(SlotRef::new("usb-1234-5678", 2), &[]);
+        let batch = s.forget_batch(&last, false).unwrap();
+        assert!(
+            !batch.iter().any(|c| c.path == "types/usb-1234-5678.toml"),
+            "slot 1 is still known"
+        );
+        s.apply(&batch, false).unwrap();
+        let batch = s.forget_batch(&forget, false).unwrap();
+        assert!(
+            batch
+                .iter()
+                .any(|c| c.path == "types/usb-1234-5678.toml" && c.text.is_none())
+        );
+    }
+
+    #[test]
+    fn a_broken_file_replaced_by_a_batch_is_kept_and_an_undo_may_put_it_back() {
+        let dir = scratch("apply-broken");
+        put(&dir, "profiles/p.toml", "version = 1\nname = \"P\"\noops\n");
+        let mut s = Store::new(dir.clone());
+        s.scan();
+        let broken = s.item("profiles/p.toml").unwrap();
+        assert!(broken.problem.is_some());
+        let good = "version = 1\nname = \"P\"\n";
+        let done = s
+            .apply(
+                &[ic_ipc::Change {
+                    path: "profiles/p.toml".into(),
+                    base: Some(broken.version),
+                    text: Some(good.into()),
+                }],
+                true,
+            )
+            .unwrap();
+        assert!(dir.join("profiles/p.toml.broken").exists());
+        assert!(s.item("profiles/p.toml").unwrap().problem.is_none());
+        // An undo writes the broken text back unchecked, and the file is broken again.
+        let (path, before, after) = done[0].clone();
+        let undo = ic_ipc::Change {
+            path,
+            base: after.as_deref().map(ic_ipc::version),
+            text: before,
+        };
+        assert!(s.apply(std::slice::from_ref(&undo), true).is_err());
+        s.apply(&[undo], false).unwrap();
+        assert!(s.item("profiles/p.toml").unwrap().problem.is_some());
     }
 
     #[test]
@@ -665,8 +1084,8 @@ mod tests {
             "version = 1\nname = \"Default profile 2\"\n\n[entries]\n\"razer-naga-trinity/1\" = \"none-except-global-buttons\"\n"
         );
         // Reset: the broken file is kept, a fresh one has the same id.
-        assert!(s.reset("profiles/x.toml").is_err(), "not broken");
-        let msg = s.reset("profiles/bad.toml").unwrap();
+        assert!(s.reset("profiles/x.toml", None).is_err(), "not broken");
+        let msg = s.reset("profiles/bad.toml", None).unwrap();
         assert!(msg.contains("bad.toml.broken"), "{msg}");
         assert!(dir.join("profiles/bad.toml.broken").exists());
         assert_eq!(s.config().profiles["bad"].name, "Recovered profile");
@@ -676,7 +1095,7 @@ mod tests {
         put(&dir, "profiles/bad.toml", "nope");
         s.scan();
         assert!(
-            s.reset("profiles/bad.toml")
+            s.reset("profiles/bad.toml", None)
                 .unwrap()
                 .contains("bad.toml.broken.2")
         );
@@ -695,13 +1114,14 @@ mod tests {
         let mut s = Store::new(dir.clone());
         s.scan();
         assert!(s.settings_unreadable());
-        s.reset("device-settings/logitech-g910/1.toml").unwrap();
+        s.reset("device-settings/logitech-g910/1.toml", None)
+            .unwrap();
         assert!(
             !dir.join("device-settings/logitech-g910/1.toml").exists(),
             "defaults: no file"
         );
         assert!(s.config().broken_device_settings.is_empty());
-        s.reset("settings.toml").unwrap();
+        s.reset("settings.toml", None).unwrap();
         assert!(!s.settings_unreadable());
         assert!(
             fs::read_to_string(dir.join("settings.toml"))

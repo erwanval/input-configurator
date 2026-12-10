@@ -53,3 +53,12 @@ Findings (details and sources in `spikes/t0/README.md`):
 - **Licence obligation:** the *About Slint* card must ship in every release (M4 Settings, M6 visual pass). A future Slint version under different terms needs a fresh check before upgrading. A pinned version keeps its own licence.
 - Agents testing the GUI use Slint's in-app snapshots (`Window::take_snapshot`), never a desktop screenshot tool, which can capture other windows.
 - M4 step 0 (the v4 mockup) should show the About card and a keyboard focus ring.
+
+## Amendments
+
+### 2026-12-07 (file pickers)
+From ROADMAP M4 step 5 (`SPEC.md` §5.1 Export and import: "system folder picker", "pick a file"). Slint has no file dialog, so:
+- **The GUI asks the XDG desktop portal** (`org.freedesktop.portal.FileChooser`, `OpenFile`, with `directory` for the export's folder and an `*.icx` filter for an import) over D-Bus, with the zbus version the service already uses (ADR 0016), so the lock file gains no crate. KDE shows its own dialog. The call blocks until the `Response` signal, so it runs on a thread and the window takes the answer on its timer.
+- **Without a portal** the GUI says the system file picker isn't available; the export's folder can still be typed in its field.
+- **Tests never open it**: the picker is a trait, which layer 3 tests answer with a fake (`AGENTS.md`: no windows on the author's desktop).
+- Rejected: **the `rfd` crate**, which reaches the same portal through `ashpd` and a second async runtime, for one call; **a typed path only**, which the spec rules out ("system folder picker").

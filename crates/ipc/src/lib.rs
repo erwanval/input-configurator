@@ -151,6 +151,165 @@ pub enum Request {
     /// Quick record, as the tray's *Record macro* / *Stop recording*: starts a recording, or
     /// stops the one running and saves it as "Quick recording N".
     QuickRecord,
+    /// The whole configuration: every item file's text and version (ADR 0022).
+    Config,
+    /// One user action as a batch of whole item files (ADR 0022): refused as a whole if a
+    /// file's version isn't the one given, or a new text can't be loaded. GUI only.
+    Apply {
+        /// For the history and its toast ("Side 3 → Ctrl+C").
+        label: String,
+        /// Opaque to the service: what the toast shows when clicked.
+        #[serde(default)]
+        focus: Option<String>,
+        changes: Vec<Change>,
+    },
+    /// Undo the newest step of the history (`SPEC.md` §5.2 Undo and redo). GUI only.
+    Undo,
+    /// Redo the newest undone step. GUI only.
+    Redo,
+    /// A key field starts (`on`) or stops listening (`SPEC.md` §5.2 Keys and keyboard layout):
+    /// the service grabs every keyboard node without pointer axes, and the keys of the nodes it
+    /// captures reach the GUI as [`StreamEvent::Input`], subscribed or not. It ends by itself
+    /// after 10 s ([`Event::CaptureEnded`]) and when the GUI disconnects. GUI only.
+    Capture {
+        on: bool,
+    },
+    /// *Forget this slot* (`<type-id>/<slot>`, `SPEC.md` §4.2), on a slot that isn't
+    /// connected: its device settings, state and profile entries go, the slots above it move
+    /// down one place unless one of them is connected, its kept virtual pad is destroyed, and
+    /// the type file goes with a type left with nothing. One undo step. Answered with
+    /// [`Reply::Applied`]. GUI only.
+    ForgetSlot {
+        slot: String,
+    },
+    /// *Release this controller* (`SPEC.md` §4.2): destroys the kept virtual pad of a slot that
+    /// isn't connected; the slot keeps its settings and profile entries. Not an undo step.
+    /// Answered with [`Reply::Status`]. GUI only.
+    ReleaseController {
+        slot: String,
+    },
+    /// The GUI showed a mouse's pointer speed hint and the user dismissed it (`SPEC.md` §5.2
+    /// Virtual devices). Answered with [`Reply::Status`]. GUI only.
+    PointerHintSeen {
+        slot: String,
+    },
+    /// *Show all devices* (`SPEC.md` §4.2): every input device the device list hides, all
+    /// read-only. Answered with [`Reply::AllDevices`].
+    AllDevices,
+    /// The panel in use, picked in the GUI (`SPEC.md` §5.2 Naga side panels): `variant` is one
+    /// of the slot's definition variants (`side12`); not one marked unsupported. Saved in the
+    /// state file. GUI only.
+    SetPanel {
+        slot: String,
+        variant: String,
+    },
+    /// Puts a mouse on one of its DPI stages now (1 is the first), as a *Set DPI stage* button
+    /// would: until the next DPI action or preset change (`SPEC.md` §5.1 DPI, mockup v4).
+    /// GUI only.
+    SetDpiStage {
+        slot: String,
+        stage: u32,
+    },
+    /// Makes a preset the connected slot's temporary preset, as a *this device's preset → X*
+    /// button would; the profile doesn't change (`SPEC.md` §5.1 Profiles: the copy of a shared
+    /// preset that is active only as a temporary preset). GUI only.
+    SetTemporaryPreset {
+        slot: String,
+        preset: String,
+    },
+    /// The generic definitions the service knows (`SPEC.md` §6.5): every generic type with a
+    /// connected device or a usable type file. Answered with [`Reply::Definitions`]; changes
+    /// come as [`Event::DefinitionsChanged`]. The CLI may send it: it is read-only.
+    Definitions,
+    /// The `.icx` files in the backups folder (`SPEC.md` §5.1 Backups), newest first. Answered
+    /// with [`Reply::Backups`]. Read-only.
+    Backups,
+    /// An import (`SPEC.md` §5.1 Import): the items the GUI's import dialog computed (ADR 0022:
+    /// the merge rules run in the GUI), written as one batch like [`Request::Apply`], but not
+    /// an undo step: an import is undone by restoring the backup made before it. With
+    /// `backup`, a full backup (`before-import-…`) is saved first, its `created-by` the
+    /// imported file's name, `source`. Type files (`types/<type-id>.toml`) may be in the
+    /// batch: the definitions of imported types the app doesn't know yet. Answered with
+    /// [`Reply::Imported`]. GUI only.
+    Import {
+        source: String,
+        backup: bool,
+        changes: Vec<Change>,
+    },
+    /// *Restore* a full backup of the backups folder, by file name (`SPEC.md` §5.1 Backups):
+    /// saves a `before-restore-…` backup, then replaces the whole configuration with it.
+    /// Answered with [`Reply::Restored`]. GUI only.
+    Restore {
+        file: String,
+    },
+}
+
+/// A backup in the backups folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct BackupInfo {
+    /// Its file name in the backups folder.
+    pub file: String,
+    /// The whole path, for an import from it.
+    pub path: String,
+    /// `before-import`, `before-restore`, `before-update` or `export`; empty when unreadable.
+    pub kind: String,
+    /// When it was made, as written (`2026-12-02T21:14:02+01:00`).
+    pub created: String,
+    pub app_version: String,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    /// A full backup, which *Restore* can use.
+    pub full: bool,
+    /// Why it can't be read, if it can't ("made by a newer version…").
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+/// A generic type's definition (ADR 0018), for the GUI's drawings, lists and *Convert to…*.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct TypeDefinition {
+    pub type_id: String,
+    /// The definition in the type file format (`ic_definitions::Definition::parse` reads it):
+    /// the connected device's codes merged into its type file's, or the type file's alone.
+    pub toml: String,
+}
+
+/// One file of an [`Request::Apply`] batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Change {
+    /// Relative to the configuration folder: `presets/<type-id>/<id>.toml`.
+    pub path: String,
+    /// The version the change is based on; `None`: the file must not exist.
+    pub base: Option<u64>,
+    /// The new text; `None` deletes the file.
+    pub text: Option<String>,
+}
+
+/// One item file as the service has it (ADR 0022).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ConfigItem {
+    pub path: String,
+    /// [`version`] of its text.
+    pub version: u64,
+    /// The file's text; `None` when it couldn't be read as text.
+    pub text: Option<String>,
+    /// Why it can't be used now, if it can't.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// It can't be used, but its last good version still is (`SPEC.md` §6.5).
+    #[serde(default)]
+    pub last_good: bool,
+}
+
+/// A file's version: a 64-bit FNV-1a hash of its bytes, the same on both sides (ADR 0022).
+pub fn version(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 impl Request {
@@ -162,6 +321,18 @@ impl Request {
                 | Request::StartRecording
                 | Request::StopRecording
                 | Request::RecordFocus { .. }
+                | Request::Apply { .. }
+                | Request::Undo
+                | Request::Redo
+                | Request::Capture { .. }
+                | Request::ForgetSlot { .. }
+                | Request::ReleaseController { .. }
+                | Request::PointerHintSeen { .. }
+                | Request::SetPanel { .. }
+                | Request::SetDpiStage { .. }
+                | Request::SetTemporaryPreset { .. }
+                | Request::Import { .. }
+                | Request::Restore { .. }
         )
     }
 }
@@ -177,6 +348,9 @@ pub enum ServiceMessage {
     Event(Event),
 }
 
+// A reply is built once per request and serialised at once: its size in memory doesn't matter,
+// and boxing the status would change every side that reads it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reply {
@@ -189,6 +363,67 @@ pub enum Reply {
     Recorded {
         macro_toml: String,
     },
+    Config {
+        items: Vec<ConfigItem>,
+    },
+    /// An [`Request::Apply`] was written: each changed path's new version (`None`: deleted).
+    Applied {
+        versions: Vec<(String, Option<u64>)>,
+    },
+    /// An undo or a redo: what it did, for the toast (`SPEC.md` §5.2).
+    Undone {
+        label: String,
+        focus: Option<String>,
+    },
+    /// The devices only *Show all devices* lists.
+    AllDevices {
+        devices: Vec<ListedDevice>,
+    },
+    /// The answer to [`Request::Definitions`], sorted by type id.
+    Definitions {
+        types: Vec<TypeDefinition>,
+    },
+    /// The answer to [`Request::Backups`].
+    Backups {
+        backups: Vec<BackupInfo>,
+    },
+    /// An import was written: the backup saved first (its file name), and each changed path's
+    /// new version.
+    Imported {
+        backup: Option<String>,
+        versions: Vec<(String, Option<u64>)>,
+    },
+    /// A restore is done: the backup of the configuration before it (its file name).
+    Restored {
+        backup: String,
+    },
+}
+
+/// A device that only *Show all devices* lists (`SPEC.md` §4.2). Read-only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ListedDevice {
+    /// The name its node reports.
+    pub name: String,
+    /// What it is: for the app's own devices, e.g. "Macro pointer (Input Configurator)";
+    /// otherwise its name.
+    pub label: String,
+    pub kind: ListedKind,
+    /// Its event node (`event7`), for display only.
+    pub node: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ListedKind {
+    /// One of the app's own virtual devices: virtual keyboards and mice, controller companions,
+    /// virtual pads, the macro pointer, the absolute pointer.
+    Own,
+    /// Another program's virtual device (Steam, InputPlumber…).
+    Other,
+    /// A node that isn't a keyboard, mouse or joystick node: the power button, the lid switch,
+    /// audio jacks…
+    NonInput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +432,20 @@ pub struct ErrorReply {
     pub code: ErrorCode,
     /// For the user.
     pub message: String,
+    /// The files concerned: changed meanwhile ([`ErrorCode::Conflict`]) or not loadable
+    /// ([`ErrorCode::Invalid`]).
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+impl ErrorReply {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> ErrorReply {
+        ErrorReply {
+            code,
+            message: message.into(),
+            paths: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,8 +453,16 @@ pub struct ErrorReply {
 pub enum ErrorCode {
     NotAllowed,
     Internal,
+    /// A file of the batch changed since the version given: reload it (ADR 0022).
+    Conflict,
+    /// A file of the batch can't be loaded.
+    Invalid,
+    /// Nothing to undo or redo.
+    Empty,
 }
 
+// As for `Reply`: an event is built once and serialised at once.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Event {
@@ -213,8 +470,23 @@ pub enum Event {
     State(Status),
     /// Another GUI is connected: this connection closes.
     Busy,
-    /// A second GUI tried to connect: bring the window to the front.
-    RaiseWindow,
+    /// The tray's *Open*, or a second GUI tried to connect: bring the window to the front.
+    /// `token`: the tray click's XDG activation token, which lets the window take the focus
+    /// on Wayland.
+    RaiseWindow {
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// The tray's *More profiles…* (`SPEC.md` §7.10): bring the window to the front on that
+    /// tab (`profiles`), as leaving the current tab does (unsaved macro changes ask first).
+    ShowTab {
+        tab: String,
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// The tray's *Quit* (`SPEC.md` §7.10): the service is stopping, and the GUI closes
+    /// without asking. An unsaved macro draft stays in its recovery file for the next start.
+    Quit,
     /// A keystroke stream event (GUI only, never logged, ADR 0014, 0019).
     Stream(StreamEvent),
     /// Stream events were dropped because the GUI didn't keep up.
@@ -222,6 +494,20 @@ pub enum Event {
     /// The GUI recorder's recording ended without its Stop (pause, the emergency stop, the
     /// service stopping, the 10-minute limit): its steps, and why, for the user.
     RecordingEnded { macro_toml: String, why: String },
+    /// Item files changed or appeared (`items`) or were deleted (`removed`), by the GUI's own
+    /// batch or elsewhere: a hand edit, quick record, an undo (ADR 0022).
+    ConfigChanged {
+        items: Vec<ConfigItem>,
+        removed: Vec<String>,
+    },
+    /// Key capture ended by itself (`SPEC.md` §5.2 Keys and keyboard layout): after 10 s
+    /// without the GUI's stop (`timed_out`), or with a full release or a suspend. Not sent
+    /// when the GUI stopped it.
+    CaptureEnded { timed_out: bool },
+    /// The generic definitions changed (a generic device connected or went away, a type file
+    /// was written, grown, deleted or edited by hand): the whole new list, as
+    /// [`Reply::Definitions`] has it.
+    DefinitionsChanged { types: Vec<TypeDefinition> },
 }
 
 /// One event of the keystroke streams.
@@ -251,6 +537,9 @@ pub struct Status {
     /// The active profile's name (while paused, the one that applies on resume).
     #[serde(default)]
     pub profile: Option<String>,
+    /// Its id (ADR 0022: the GUI edits it).
+    #[serde(default)]
+    pub profile_id: Option<String>,
     /// Configuration files that can't be used, with why.
     #[serde(default)]
     pub problems: Vec<String>,
@@ -272,6 +561,17 @@ pub struct Status {
     #[serde(default)]
     pub recording: Option<String>,
     pub devices: Vec<DeviceStatus>,
+    /// Slots (`<type-id>/<slot>`) whose virtual pad is kept while their real pad isn't
+    /// connected: known slots, shown *Not connected* with games still seeing their controller,
+    /// and offered *Release this controller* (`SPEC.md` §4.2, §5.2 Controllers).
+    #[serde(default)]
+    pub kept_pads: Vec<String>,
+    /// What Undo would undo next, newest first (at most 10 labels), and what Redo would redo
+    /// (`SPEC.md` §5.2 Undo and redo). Empty: nothing to undo or redo.
+    #[serde(default)]
+    pub undo: Vec<String>,
+    #[serde(default)]
+    pub redo: Vec<String>,
 }
 
 /// From an event's kernel timestamp to the service's first output for it, over the last 10,000.
@@ -285,7 +585,7 @@ pub struct Latency {
     pub max_us: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct DeviceStatus {
     pub name: String,
@@ -297,6 +597,44 @@ pub struct DeviceStatus {
     /// The preset it's on, with "(temporary)" for one a button switched to.
     #[serde(default)]
     pub preset: String,
+    /// The id of the preset it's on (`none`, `none-except-global-buttons` or a preset id), and
+    /// whether a button switched to it for this session (`SPEC.md` §5.2 Profiles and state).
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub temporary: bool,
+    /// `mouse`, `keyboard` or `controller` (ADR 0018).
+    #[serde(default)]
+    pub kind: String,
+    /// Its definition is shipped with the app (else a generic type).
+    #[serde(default)]
+    pub shipped: bool,
+    /// The bus and ids, for the GUI's tooltip: `USB 1532:0067`.
+    #[serde(default)]
+    pub ids: String,
+    /// The player number games give its virtual pad (`SPEC.md` §5.2 Controllers, player
+    /// order), while it drives one.
+    #[serde(default)]
+    pub player: Option<u32>,
+    /// The panel in use (a definition variant, `side12`), for a device with panels (`SPEC.md`
+    /// §5.2 Naga side panels).
+    #[serde(default)]
+    pub panel: Option<String>,
+    /// The DPI the mouse is on now, once known (`SPEC.md` §5.1 DPI).
+    #[serde(default)]
+    pub dpi: Option<u32>,
+    /// A node of it couldn't be opened for lack of access: the GUI offers *Fix device access*
+    /// (`SPEC.md` §6.3).
+    #[serde(default)]
+    pub no_access: bool,
+    /// A controller without standard gamepad roles (a wheel, a flight stick): never
+    /// virtualised, shown "Not supported yet" (`SPEC.md` §5.2 Controllers).
+    #[serde(default)]
+    pub unsupported: bool,
+    /// Its pointer node was grabbed for the first time: the GUI shows the one-time pointer
+    /// speed hint until the user dismisses it (`SPEC.md` §5.2 Virtual devices).
+    #[serde(default)]
+    pub pointer_hint: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -395,6 +733,83 @@ mod tests {
     }
 
     #[test]
+    fn capture_is_gui_only_and_its_shapes_are_stable() {
+        let on = Request::Capture { on: true };
+        assert!(!on.allowed_for_cli());
+        assert_eq!(
+            serde_json::to_string(&on).unwrap(),
+            r#"{"capture":{"on":true}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Event::CaptureEnded { timed_out: true }).unwrap(),
+            r#"{"capture-ended":{"timed_out":true}}"#
+        );
+    }
+
+    #[test]
+    fn slot_requests_are_gui_only_and_their_shapes_are_stable() {
+        let forget = Request::ForgetSlot {
+            slot: "xbox-one-controller/2".into(),
+        };
+        let release = Request::ReleaseController {
+            slot: "xbox-one-controller/2".into(),
+        };
+        assert!(!forget.allowed_for_cli() && !release.allowed_for_cli());
+        assert!(Request::AllDevices.allowed_for_cli());
+        assert_eq!(
+            serde_json::to_string(&forget).unwrap(),
+            r#"{"forget-slot":{"slot":"xbox-one-controller/2"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&release).unwrap(),
+            r#"{"release-controller":{"slot":"xbox-one-controller/2"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::AllDevices).unwrap(),
+            r#""all-devices""#
+        );
+        let all = Reply::AllDevices {
+            devices: vec![ListedDevice {
+                name: "Power Button".into(),
+                label: "Power Button".into(),
+                kind: ListedKind::NonInput,
+                node: "event2".into(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&all).unwrap(),
+            r#"{"all-devices":{"devices":[{"name":"Power Button","label":"Power Button","kind":"non-input","node":"event2"}]}}"#
+        );
+        // A status without kept pads still reads.
+        let s: Status = serde_json::from_str(r#"{"paused":null,"devices":[]}"#).unwrap();
+        assert!(s.kept_pads.is_empty());
+    }
+
+    #[test]
+    fn definitions_shapes_are_stable() {
+        assert!(Request::Definitions.allowed_for_cli());
+        assert_eq!(
+            serde_json::to_string(&Request::Definitions).unwrap(),
+            r#""definitions""#
+        );
+        let types = vec![TypeDefinition {
+            type_id: "usb-1234-5678".into(),
+            toml: "version = 1\n".into(),
+        }];
+        assert_eq!(
+            serde_json::to_string(&Reply::Definitions {
+                types: types.clone()
+            })
+            .unwrap(),
+            r#"{"definitions":{"types":[{"type-id":"usb-1234-5678","toml":"version = 1\n"}]}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Event::DefinitionsChanged { types: Vec::new() }).unwrap(),
+            r#"{"definitions-changed":{"types":[]}}"#
+        );
+    }
+
+    #[test]
     fn oversized_and_garbled_frames_are_errors() {
         let mut d = Decoder::new();
         d.push(&((FRAME_MAX as u32) + 1).to_le_bytes());
@@ -412,6 +827,7 @@ mod tests {
             result: Ok(Reply::Status(Status {
                 paused: Some("paused by the user".into()),
                 profile: Some("Games".into()),
+                profile_id: Some("games".into()),
                 problems: vec!["profiles/x.toml: line 2".into()],
                 latency: Some(Latency {
                     events: 3,
@@ -431,7 +847,16 @@ mod tests {
                     slot: 1,
                     status: "Native".into(),
                     preset: "No preset".into(),
+                    preset_id: Some("none".into()),
+                    temporary: false,
+                    kind: "mouse".into(),
+                    shipped: true,
+                    ids: "usb 1532:0067".into(),
+                    ..DeviceStatus::default()
                 }],
+                kept_pads: vec!["xbox-one-controller/2".into()],
+                undo: vec!["Side 1 → Ctrl+C".into()],
+                redo: Vec::new(),
             })),
         };
         let mut d = Decoder::new();

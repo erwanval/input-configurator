@@ -1,0 +1,180 @@
+// The Presets tab (mockup v4 `rPresetSide`, `rPresetCenter`; SPEC §5.1 Presets tab): every preset
+// grouped by type, and the selected one's header. Its drawing and editor are the Devices tab's.
+import { Theme } from "theme.slint";
+import { Button, LinkButton, Field, BrokenBox, TipArea } from "widgets.slint";
+
+// A row of the list: a type's heading (`heading` set, with "+ New") or a preset.
+export struct PresetListRow {
+    heading: string,
+    type-id: string,
+    id: string,
+    name: string,
+    sub: string,
+    tip: string,
+    locked: bool,
+    broken: bool,
+    selected: bool,
+    // in the multi-selection (SPEC §5.1 Profiles, Multi-select)
+    picked: bool,
+}
+
+export struct PresetPage {
+    shown: bool,
+    type-id: string,
+    id: string,
+    name: string,
+    // "Razer Naga Trinity · mouse"
+    tag: string,
+    locked: bool,
+    broken: bool,
+    problem: string,
+    problem-path: string,
+    problem-error: string,
+    used-by: string,
+    used-by-tip: string,
+    // "No Razer Naga Trinity is connected: edit it here, on its drawing."
+    note: string,
+    // what a built-in preset is
+    explain: string,
+    can-convert: bool,
+}
+
+export component PresetList inherits Rectangle {
+    in property <[PresetListRow]> rows;
+    in property <int> picked;
+    callback select(string, string, bool, bool);
+    callback bulk-delete;
+    callback bulk-export;
+    callback import;
+    callback select-all;
+    // Ctrl+A selects every item once the list has the focus (a click on a row gives it).
+    lfs := FocusScope {
+        key-pressed(ev) => {
+            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "a" || ev.text == "A")) { root.select-all(); return accept; }
+            return reject;
+        }
+    }
+    callback new(string);
+    callback filter(string);
+    // Ctrl+F (SPEC §7.2): bumped to put the focus in the filter.
+    in property <int> find;
+    changed find => { pff.focus-input(); }
+    background: Theme.panel;
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text { text: "PRESETS"; font-size: 11px; font-weight: 600; letter-spacing: 0.9px; color: Theme.faint; }
+        pff := Field { label: "Filter presets"; placeholder: "Filter…"; edited(t) => { root.filter(t); } }
+        if root.picked > 1: Rectangle {
+            height: 32px;
+            border-radius: 7px;
+            background: Theme.accent-soft;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                Text { text: root.picked + " selected"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; accessible-role: AccessibleRole.text; accessible-label: "Presets selected"; accessible-value: self.text; }
+                LinkButton { text: "Export…"; accessible-label: "Export the selected presets"; vertical-alignment: center; clicked => { root.bulk-export(); } }
+                Text { text: "  "; }
+                LinkButton { text: "Delete…"; accessible-label: "Delete the selected presets"; vertical-alignment: center; clicked => { root.bulk-delete(); } }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for r in root.rows: VerticalLayout {
+                    if r.heading != "": HorizontalLayout {
+                        padding-top: 10px;
+                        padding-left: 4px;
+                        height: 34px;
+                        Text { text: r.heading; font-weight: 600; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; accessible-description: r.tip; TipArea { tip: r.tip; } }
+                        LinkButton { text: "+ New"; accessible-label: "New preset for " + r.heading; vertical-alignment: center; clicked => { root.new(r.type-id); } }
+                    }
+                    if r.heading == "": Rectangle {
+                        height: 30px;
+                        border-radius: 7px;
+                        border-width: r.selected || r.picked ? 1px : 0px;
+                        border-color: Theme.accent-line;
+                        background: r.selected ? Theme.accent-soft : r.picked ? Theme.sel-bg : rta.has-hover ? Theme.panel2 : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            if r.locked: Text { text: "🔒"; font-size: 10px; color: Theme.faint; vertical-alignment: center; }
+                            if r.broken: Text { text: "⚠"; color: Theme.warn; vertical-alignment: center; }
+                            pn := Text { text: r.name; color: r.locked ? Theme.muted : Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: r.sub; font-size: 11px; color: Theme.faint; vertical-alignment: center; }
+                        }
+                        accessible-role: list-item;
+                        accessible-label: r.name;
+                        accessible-description: r.sub;
+                        accessible-item-selected: r.selected || r.picked;
+                        accessible-action-default => { root.select(r.type-id, r.id, false, false); }
+                        rta := TipArea {
+                            tip: pn.preferred-width > pn.width + 0.5px ? r.name : "";
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                                    lfs.focus();
+                            root.select(r.type-id, r.id, ev.modifiers.control, ev.modifiers.shift);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout { alignment: start; LinkButton { text: "↓ Import…"; font-size: 12px; accessible-label: "Import…"; clicked => { root.import(); } } }
+            Text { text: "Ctrl / Shift / Ctrl+Shift+click to select several"; wrap: word-wrap; font-size: 11px; color: Theme.faint; }
+        }
+    }
+}
+
+export component PresetHeader inherits VerticalLayout {
+    in property <PresetPage> page;
+    callback rename(string);
+    callback duplicate;
+    callback convert;
+    callback export;
+    callback delete;
+    callback reset-file(string);
+    padding: 12px;
+    padding-left: 18px;
+    padding-right: 18px;
+    padding-bottom: 8px;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 10px;
+        if !root.page.locked: Field {
+            width: 200px;
+            height: 34px;
+            font-size: 15px;
+            label: "Preset name";
+            text: root.page.name;
+            committed(t) => { if (t != root.page.name) { root.rename(t); } }
+        }
+        if root.page.locked: Text { text: root.page.name; font-size: 17px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+        Text { text: root.page.tag; font-size: 12px; color: Theme.muted; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
+        if root.page.locked: Text { text: "Built-in, read-only"; font-size: 12px; color: Theme.faint; vertical-alignment: center; }
+        if !root.page.locked: Button { text: "⧉ Duplicate"; enabled: !root.page.broken; clicked => { root.duplicate(); } }
+        if !root.page.locked: Button { text: "↑ Export…"; accessible-label: "Export this preset…"; enabled: !root.page.broken; clicked => { root.export(); } }
+        if !root.page.locked: Button { text: "⇄ Convert to…"; enabled: !root.page.broken && root.page.can-convert; clicked => { root.convert(); } }
+        if !root.page.locked: Button { text: "Delete…"; clicked => { root.delete(); } }
+    }
+    if root.page.problem != "": BrokenBox {
+        text: root.page.problem;
+        path: root.page.problem-path;
+        error: root.page.problem-error;
+        reset(p) => { root.reset-file(p); }
+    }
+    if root.page.used-by != "": Text { text: root.page.used-by; font-size: 12px; color: Theme.muted; wrap: word-wrap; accessible-role: AccessibleRole.text; accessible-label: "Used by"; accessible-value: root.page.used-by; accessible-description: root.page.used-by-tip; TipArea { tip: root.page.used-by-tip; } }
+    if root.page.note != "": Text { text: root.page.note; font-size: 12px; color: Theme.faint; wrap: word-wrap; }
+    if root.page.explain != "": Rectangle {
+        height: el.preferred-height;
+        border-radius: 10px;
+        background: Theme.panel;
+        el := VerticalLayout { padding: 12px; Text { text: root.page.explain; wrap: word-wrap; color: Theme.muted; } }
+    }
+}
