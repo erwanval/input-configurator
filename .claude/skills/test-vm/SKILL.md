@@ -31,7 +31,7 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
 - The tray (ADR 0012 amendment of 2026-12-08): `python3 -I ../run/tray.py find | tooltip | badge | menu | click '<label>'` reads and clicks the service's icon over the session bus, as Plasma does (`busctl --user` finds the session bus over SSH). The VM's own keyboard, mouse and tablet are "no access" without the app's udev rule, which puts the tray in its error state: `sh ../run/vm-access.sh grant`, then restart the service; `revoke` before the scenario ends.
 - Display scale: `sh ../run/scale.sh 1.5` (`kscreen-doctor`). Over SSH neither `WAYLAND_DISPLAY` nor the bus is set, and the session's socket is `wayland-1` on Nobara, `wayland-0` elsewhere: find the socket in `$XDG_RUNTIME_DIR`, never assume it. With the wrong one `kscreen-doctor` aborts with a core dump. KWin keeps the cursor on the same physical spot when the scale changes, so its logical position changes.
 - **After writing a configuration file by hand**, wait for `<file>: reloaded` in `../run/journal.sh` (`within-ms`) before pressing anything: the service reloads 200 ms after the last change, and a key pressed earlier meets the old configuration.
-- **The simulated devices follow `spikes/README.md`, not the code's assumptions.** The simulated G910 once reported MR in hardware mode, which the real one doesn't: the VMs passed while the author's keyboard did nothing. When a hardware fact is corrected, fix `crates/sim/` in the same change.
+- **The simulated devices follow `spikes/README.md`, not the code's assumptions.** The simulated G910 once reported MR in hardware mode, which the real one doesn't: the VMs passed while the real keyboard did nothing. When a hardware fact is corrected, fix `crates/sim/` in the same change.
 - **The controller helper is installed in layer 2** (its test build, socket enabled, ADR 0021): a simulated pad that drives a virtual pad is hidden (its event and `js` nodes mode 0, `root:root`), so nothing can open it by path, the service included; it only has the file the helper handed over. `../run/access.sh <phys prefix>` prints each node's mode, owner and whether the test user can open it; `../run/helper-journal.sh` prints the helper's journal since the reset (the test user can read the system journal).
 - Raw requests to the helper, without the service: `python3 -I ../run/helper-client.py send '<request>'…` prints each answer, `hold '<request>' <secs>` keeps the connection (and its hides) open; `@<phys prefix>` in a request stands for that input device's sysfs path. Killing the helper: `pkexec systemctl kill -s KILL input-configurator-helper.service`.
 - A session switch: `../run/away.sh <secs> <phys prefix>` goes to VT 6 for that long, prints `access.sh` just before switching back. To check the helper alone, use `helper-client.py hold` rather than freezing the service (`kill -s STOP`): the unit's `WatchdogSec=5s` counts a service frozen longer as hung.
@@ -42,16 +42,16 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
 - Snapshots:
   - `clean`: installed, updated, SSH and the guest agent on. Nothing else, ever: it's the base for a real first-run `pkexec` click and for access tests.
   - `harness`, a child of `clean` built by `cargo xtask` from `tools/test-vm/snapshot/` (`provision.sh`, run with `sudo -S`): the polkit rule (any `pkexec` for the test user), autologin of the test user, the SSH key. Rebuilt by itself when those files or the key change: its description holds a fingerprint of them.
-- libvirt system connection: `virsh -c qemu:///system …`. The author's user can manage domains and pools without a prompt.
+- libvirt system connection: `virsh -c qemu:///system …`. The runner expects the user to manage domains and pools without a prompt.
 
 ## Create or recover it
 - **Scripts** in `tools/test-vm/`:
   - `setup-pool.sh <folder on a data disk>`, once: pools `ic-test-vms` (VM disks) and `ic-test-vms-iso` (its `iso/` folder, for installer ISOs). `virsh pool-dumpxml ic-test-vms` gives the folder.
-  - `install-vm.sh <nobara-kde | bazzite-kde | fedora-kde | fedora-gnome>`: downloads and checks the ISO, creates `ic-<name>` (64 GB disk, UEFI without Secure Boot, the guest agent channel) and boots the installer without opening a window. It prints the author's steps.
+  - `install-vm.sh <nobara-kde | bazzite-kde | fedora-kde | fedora-gnome>`: downloads and checks the ISO, creates `ic-<name>` (64 GB disk, UEFI without Secure Boot, the guest agent channel) and boots the installer without opening a window. It prints the steps left to do by hand.
 - **virt-install defines a pool by itself** for the folder of any `--cdrom` file that isn't in a pool, even with `--dry-run`. Keep ISOs in `ic-test-vms-iso`, and never dry-run with an ISO from the scratchpad.
 - **Create without Secure Boot** (*Bazzite*; Fedora and Nobara kernels are signed with keys the default firmware trusts, to check). The Bazzite kernel is signed with Universal Blue's key. With Secure Boot on, the installed system stops at a `grub>` prompt ("bad shim signature") until that key is enrolled (MOK) on first boot. In `virt-install`: `--boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no`; libvirt then picks the 4M qcow2 firmware without Secure Boot. For an existing VM, switch the loader to `OVMF_CODE_4M.qcow2` with `virt-xml --edit --boot …`, then `virsh start --reset-nvram`.
-- The installer itself needs the author's clicks.
-- **See the VM's screen without the author's desktop:** `virsh screenshot <vm> <file>`, then read it. It shows only the VM. Its libvirt now writes PNG whatever the file name says (check with `file`).
+- The installer itself needs a person's clicks.
+- **See the VM's screen without the host's desktop:** `virsh screenshot <vm> <file>`, then read it. It shows only the VM. Its libvirt now writes PNG whatever the file name says (check with `file`).
 - **Click in the VM's desktop** (e.g. open the tray menu for a screenshot): QMP's `input-send-event` through `virsh qemu-monitor-command <vm> '<json>'`, an `abs` event per axis with the position scaled to 0–32767 (`x * 32767 / width`), then `btn` events (`"down": true`, then `false`). The monitor's `mouse_move <x> <y>` (`--hmp`) didn't land there: the first try opened Plasma's "Peek at Desktop" in the corner.
 - **Type on the VM console** (e.g. GRUB): `virsh send-key <vm> KEY_…`, one call per key, with US key names (`KEY_LEFTSHIFT KEY_9` for `(`). Useful for `ls (hd0,gpt2)/` or `configfile` at a `grub>` prompt.
 - **The guest agent** is in Bazzite. *Nobara* doesn't ship it: `sudo dnf install -y qemu-guest-agent && sudo systemctl enable --now qemu-guest-agent` (its warning about a non-existent `dev-virtio…device` unit is harmless). An older VM without the channel gets it live: `virsh attach-device <vm> <xml> --live --config` with `<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>`. Then:
@@ -66,17 +66,17 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
 
 ## Reach it
 - The IP comes from `virsh domifaddr <vm>`. Wait for boot with a loop on it (and on port 22), not with sleeps. The DHCP lease kept each VM's address across boots.
-- **SSH with a dedicated key**, never the author's own, in `~/.local/state/input-configurator/test-vms/` (`$XDG_STATE_HOME`): the key, `known_hosts` (host keys stored under the VM's name with `HostKeyAlias`, so an address change doesn't matter) and `config`, rewritten with each VM's address whenever the runner boots it.
-  - **Connect by name:** `ssh -F ~/.local/state/input-configurator/test-vms/config ic-<name>`. A bare IP would fall back to the author's own ssh settings. The runner itself passes `-F /dev/null` and every option on the command line.
+- **SSH with a dedicated key**, never your own, in `~/.local/state/input-configurator/test-vms/` (`$XDG_STATE_HOME`): the key, `known_hosts` (host keys stored under the VM's name with `HostKeyAlias`, so an address change doesn't matter) and `config`, rewritten with each VM's address whenever the runner boots it.
+  - **Connect by name:** `ssh -F ~/.local/state/input-configurator/test-vms/config ic-<name>`. A bare IP would fall back to your own ssh settings. The runner itself passes `-F /dev/null` and every option on the command line.
   - **ssh reads a relative `Include` in a `-F` file from `~/.ssh`**, not from that file's folder: write absolute paths.
   - A missing key is regenerated, and installed with the password through `SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force` (no terminal needed), when `harness` is rebuilt.
   - **Once on Bazzite, right after port 22 opened, both the key and the password were refused**; the next try worked. Cause unknown: the runner retries the key for 30 s, and the password three times.
-- The author enables `sshd` in the VM once: `sudo systemctl enable --now sshd`.
+- `sshd` is enabled in the VM once, by hand: `sudo systemctl enable --now sshd`.
 - **The VM can't reach the host:** the libvirt firewall zone blocks VM-to-host traffic, and the host firewall must not be changed. Serve test files *inside* the VM, e.g. the release mock: copy the folder over, then `systemd-run --user --unit=<name> python3 -m http.server -d <dir> --bind 127.0.0.1 8765`.
 
 ## Run tests in it
 - **Revert first** (the runner does it): with the VM shut off, `virsh snapshot-revert <vm> harness`. Snapshots of a VM that's off are internal disk snapshots: the UEFI variables (boot entries) aren't included. A new one: `virsh snapshot-create-as <vm> <name> "<description>"`, VM off.
-- **Root over SSH:** `pkexec` finds no polkit agent in an SSH session ("No authentication agent found"). In `harness`, the polkit rule makes it pass with no agent: use `pkexec … </dev/null`, with absolute paths. From `clean`, only `echo <password> | sudo -S -p "" …` works, and the report says this path differs from the clicked one. A first run with the real `pkexec` prompt is a click in the VM's desktop, by the author.
+- **Root over SSH:** `pkexec` finds no polkit agent in an SSH session ("No authentication agent found"). In `harness`, the polkit rule makes it pass with no agent: use `pkexec … </dev/null`, with absolute paths. From `clean`, only `echo <password> | sudo -S -p "" …` works, and the report says this path differs from the clicked one. A first run with the real `pkexec` prompt is a click in the VM's desktop, by a person.
 - **The user's graphical session** (tray, `systemctl --user`) belongs to the user logged in on the VM's screen; in `harness` that's the test user (autologin). SSH as the same user reaches the same user manager. Check with `loginctl show-seat seat0 -p ActiveSession`, then that session's `Name`.
 - **Autologin:** the KDE VMs use Plasma Login Manager (`plasmalogin`, not SDDM): a drop-in `/etc/plasmalogin.conf.d/*.conf` with `[Autologin]`, `User=` and `Session=plasma`. Fedora GNOME: `AutomaticLoginEnable=True` and `AutomaticLogin=` under `[daemon]` in `/etc/gdm/custom.conf`. Nobara's installer had already turned it on; Bazzite's hadn't.
 - **Bazzite specifics** (*Bazzite*):
@@ -84,7 +84,7 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
   - `df /` shows 0 free: the root is a read-only system image. Check free space on `/var`.
   - SELinux is enforcing. Check `ls -Z` after a root step, and look for denials with `journalctl -b | grep avc`.
   - A program from `~/Downloads` asks "Would you like to launch this file?" with KDE's default settings.
-- **Simulated devices** (uinput, uhid) go only in the test VMs, never on the author's desktop (`AGENTS.md` Safety); `ic-sim` refuses to create them elsewhere.
+- **Simulated devices** (uinput, uhid) go only in the test VMs, never on the host's desktop (`AGENTS.md` Safety); `ic-sim` refuses to create them elsewhere.
   - `cargo xtask test 2` sets them up: `tools/test-vm/run/setup-layer2.sh` installs a udev rule giving the seat user's ACL to nodes whose `phys` is `ic-sim/*` and to `/dev/uinput` (the app's rule leaves virtual devices out), then plays each scenario as the test user, with both service builds on `PATH`.
   - **`uinput` isn't loaded at boot on Nobara**: `/sys/devices/virtual/misc/uinput` is missing until `modprobe uinput`.
   - **Simulated HID devices** (uhid): `setup-layer2.sh` also runs `modprobe uhid`. To give a uhid-made hidraw node an ACL, match `SUBSYSTEM=="hidraw", DEVPATH=="/devices/virtual/misc/uhid/*"`; a rule on the parent HID device's `HID_PHYS` through `IMPORT{parent}` gave none. Use the virtual bus: on its real bus and ids a simulated Naga gets OpenRazer's driver on *Bazzite*, which ships it.
@@ -93,17 +93,17 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
 - **Hiding other packages' access rules** (access tests): `pkexec sh ~/ic-test/run/hide-access-rules.sh`. It hid 30 files on Nobara, 56 on Bazzite, 15 on Fedora KDE and 12 on Fedora GNOME. The uinput ones: KDE Connect's on every KDE VM, plus linux-cec's and game-devices-udev's on Bazzite; none on GNOME, where nothing gives the user `/dev/uinput`.
 
 ## Pass a real USB device to a VM
-Learnt in the M2 helper spike (the author's Xbox pad and Xbox Wireless Adapter). The host loses the device while the VM has it: agree a time with the author first.
+Learnt in the M2 helper spike (an Xbox pad and the Xbox Wireless Adapter). The host loses the device while the VM has it: agree a time with whoever uses it first.
 - Attach and give back: `virsh -c qemu:///system attach-device <vm> <xml> --live` and `detach-device` with the same file, which holds `<hostdev mode='subsystem' type='usb' managed='yes'><source><vendor id='0x045e'/><product id='0x02ea'/></source></hostdev>`.
 - **xone doesn't work through passthrough.** The adapter (`045e:02fe`) loaded its firmware but the pad never connected, pairing included; the pad on a USB cable got a GIP bus from `xone_wired` but never registered on it. Use the **wired pad with `xpad`** instead (in the VM: `modprobe -r xone_wired; modprobe xpad`, then `echo 0`, then `echo 1`, into `/sys/bus/usb/devices/<port>/authorized` so the pad is probed again). On *Bazzite* `xpad` takes it directly.
-- **Don't pass the adapter again without the author at hand:** after the VM released it, the host couldn't enumerate it (`Invalid ep0 maxpacket`) until it was unplugged and plugged back in.
+- **Don't pass the adapter again without someone at hand to replug it:** after the VM released it, the host couldn't enumerate it (`Invalid ep0 maxpacket`) until it was unplugged and plugged back in.
 - *Nobara* VMs have no xone. The same kernel as the reference machine lets its modules be copied into `/lib/modules/$(uname -r)/extra/` with `depmod -a`, gone at the next revert. A VM binds the adapter to `mt76x2u` (Wi-Fi) first; `xone_dongle` takes it after `modprobe -r mt76x2u`, the adapter's id written to `/sys/bus/usb/drivers/xone-dongle/new_id` and the device re-authorized, and wants its firmware as `xone_dongle_02fe.bin`.
 - InputPlumber is active in the *Nobara* VM (a fresh Nobara install) and inactive in the *Bazzite* VM; neither took the `xpad` pad.
 
-## Run the service on the author's desktop
-- Only commands that read: `--list`, or the service itself with no command, which reads keyboards for the emergency stop but grabs nothing. Simulated devices and grabs stay in the VMs; `--test-grab` on real hardware is the author's, on a checklist. Give it scratch folders: `XDG_STATE_HOME=<scratchpad>/state` and `XDG_RUNTIME_DIR=/run/user/<uid>/<name>` (mode 0700), and remove the runtime folder afterwards.
+## Run the service on the host's desktop
+- Only commands that read: `--list`, or the service itself with no command, which reads keyboards for the emergency stop but grabs nothing. Simulated devices and grabs stay in the VMs; `--test-grab` on real hardware is for a person, on a checklist. Give it scratch folders: `XDG_STATE_HOME=<scratchpad>/state` and `XDG_RUNTIME_DIR=/run/user/<uid>/<name>` (mode 0700), and remove the runtime folder afterwards.
 - **A Unix socket path must be shorter than 108 bytes:** a scratchpad path is too long for `service.sock`, hence `/run/user/<uid>/<name>`.
-- **Anything that crashes on the desktop pops a crash-reporter notification** for the author: say right away what it was. (Piping the service's stderr into `head` once crashed it, which found a real bug, since fixed.)
+- **Anything that crashes on the desktop pops a crash-reporter notification** on that desktop: say right away what it was. (Piping the service's stderr into `head` once crashed it, which found a real bug, since fixed.)
 
 ## Scripts that parse virsh
 - Set `LC_ALL=C`, so parsed output doesn't depend on the user's locale: here `LC_NUMERIC` changed its numbers (`64,00 GiB`).
@@ -116,4 +116,4 @@ Learnt in the M2 helper spike (the author's Xbox pad and Xbox Wireless Adapter).
 
 ## After use
 - Shut it down: `virsh shutdown <vm>`, then loop on `virsh domstate <vm>` until `shut off`. *Nobara* ignores that ACPI request: use `virsh shutdown <vm> --mode agent` (also tried on Fedora KDE).
-- Report any change made to the VM's configuration (firmware, channels, passwords, disks) to the author.
+- Report any change made to the VM's configuration (firmware, channels, passwords, disks) to whoever owns the VMs.

@@ -28,6 +28,7 @@ spikes/logs/
 __pycache__/
 
 # Agent tooling: only reviewed skill definitions are tracked (see AGENTS.md)
+CLAUDE.local.md
 .claude/*
 !.claude/skills/
 .claude/skills/*/*

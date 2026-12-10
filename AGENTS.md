@@ -2,7 +2,7 @@
 
 A Linux app to remap keyboard, mouse and controller buttons, with ease of use as the top priority. Rust, MIT licence. It's a personal project shared with a few friends, and one author makes the decisions.
 
-`CLAUDE.md` only imports this file. Anything an agent or contributor must know lives here or in the files listed below, never in a tool's local memory.
+`CLAUDE.md` only imports this file. Anything an agent or contributor must know lives here or in the files listed below, never in a tool's local memory. A contributor's personal preferences for their own agents (how to talk to them, when to commit) go in their own untracked configuration, e.g. a git-ignored `CLAUDE.local.md`, not in tracked files.
 
 ## Documents and their roles
 
@@ -55,18 +55,14 @@ Breaking these can leave the author without a working keyboard.
 ## Privacy
 
 Tracked files must be safe to share. They never contain:
-- names, contact details, nationality, spoken language or any other detail about a person. Write "the author";
-- personal paths or files (`/home/<user>/…`, "the author's `~/.config/…`"). Write `~/.config/…`;
+- personal paths or files (`/home/<user>/…`, someone's own `~/.config/…`). Write `~/.config/…`;
 - device serial numbers (sysfs `uniq` values). Write whether the value is unique per unit;
-- verbatim quotes from conversations;
 - keystroke logs. They go in the git-ignored `spikes/logs/`.
 
 ## Working with the author
 
-- Challenge the author: point out wrong assumptions and propose better options, with reasons. The author makes the final call.
-- Restate an answer you read as ambiguous before acting on it. A terse "yes" to your own paraphrase is not a confirmation.
+- The author makes the final call on open choices.
 - **Don't wait on the author when a tool can check it.** Run checks through the test harness (ADR 0012) first. If a check could be automated but the tool doesn't exist yet, propose building it. The author's checklist covers only what needs a person: real hardware, games, look and feel, acceptance. Keep it short, batched, and give exact commands: what to run, what to press, what to report.
-- **Never show windows on the author's desktop.** Run GUIs headless (Slint's testing backend), in a virtual KWin (`kwin_wayland --virtual`, own D-Bus session) or in a test VM. Desktop screenshot tools are off limits: they capture the author's other windows. Ask first if a visible window is unavoidable.
 
 ## Recording decisions
 
@@ -87,7 +83,7 @@ Tracked files must be safe to share. They never contain:
 
 ## Git
 
-- Commit only when asked, on a branch, never on `main`. Branches are squash-merged.
+- Work on a branch, never on `main`. Branches are squash-merged.
 - Once a branch is squash-merged into `main`, delete it, locally and on the remote if it was pushed. First check that the squash commit is on `main`: git doesn't see a squash-merged branch as merged, so `git branch -d` refuses it and `-D` is needed.
 - Stage files by name, never with `git add -A` or `git add .`.
 - When work changes a roadmap item's status, update its status in `ROADMAP.md` in the same commit.
@@ -95,6 +91,5 @@ Tracked files must be safe to share. They never contain:
 ## Agent tooling files
 
 - Under `.claude/`, only the `SKILL.md` files in `.claude/skills/` are tracked. Everything else (autoharness state, skill `references/`, ledgers, sidecars) is git-ignored.
-- Before staging a new or changed `SKILL.md`, show its diff to the author and check it against the Privacy rules.
+- Before staging a new or changed `SKILL.md`, check it against the Privacy rules.
 - Project rules belong in this file, not in a skill. A skill holds only how-to lessons, and links here for the rules.
-- No tool writes skills on its own. When a session teaches a reusable how-to, the agent proposes a new skill or an update (one line of reason each), checks every claim in it against what actually happened, and writes it after the author agrees.
