@@ -54,7 +54,25 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["record", ids, rest @ ..] => cmd_record(ids, rest),
-        ["play", path] => in_vm().and_then(|()| scenario::Scenario::load(Path::new(path))?.play()),
+        ["play", path] => match in_vm().and_then(|()| scenario::Scenario::load(Path::new(path))) {
+            Ok(s) => {
+                let desktops = scenario::session_desktops();
+                match s.desktop.as_deref() {
+                    Some(_) if desktops.is_empty() => {
+                        Err("the scenario names a desktop, and this session's isn't known".into())
+                    }
+                    Some(want) if !scenario::runs_on(want, &desktops) => {
+                        println!(
+                            "skipped: for {want} only, and this session is {}",
+                            desktops.join(":")
+                        );
+                        return ExitCode::from(scenario::SKIPPED);
+                    }
+                    _ => s.play(&desktops),
+                }
+            }
+            Err(e) => Err(e),
+        },
         ["create", path, rest @ ..] => in_vm().and_then(|()| cmd_create(path, rest)),
         ["watch", prefix, rest @ ..] => in_vm().and_then(|()| {
             let ms = option(rest, "--for-ms")?

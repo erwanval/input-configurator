@@ -60,6 +60,9 @@ within-ms = 2000
 exec = ["sh", "-c", "grep -A1 'string \"Input Configurator\"' ../notes2.log"]
 expect = ["uint32 0"]
 within-ms = 3000
+# GNOME keeps a notification in its list until the user clears it, so it isn't closed and the
+# next one replaces it.
+desktop = "KDE"
 [[steps]]
 tap = "naga/if2/KEY_5"
 [[steps]]

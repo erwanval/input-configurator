@@ -94,8 +94,18 @@ expect = ["string \"Recording a macro\"", "Quick recording 1"]
 within-ms = 2000
 [[steps]]
 exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]
-expect = ["name = \"Quick recording 1\"", "{ type = \"key-tap\", key = \"KEY_A\"", "{ type = \"key-down\", key = \"KEY_LEFTCTRL\"", "{ type = \"key-tap\", key = \"KEY_C\"", "{ type = \"key-up\", key = \"KEY_LEFTCTRL\"", "{ type = \"move\", dx = 60, dy = 0", "{ type = \"click\", button = \"BTN_LEFT\"", "position = [", "{ type = \"wheel\", direction = \"down\""]
+expect = ["name = \"Quick recording 1\"", "{ type = \"key-tap\", key = \"KEY_A\"", "{ type = \"key-down\", key = \"KEY_LEFTCTRL\"", "{ type = \"key-tap\", key = \"KEY_C\"", "{ type = \"key-up\", key = \"KEY_LEFTCTRL\"", "{ type = \"move\", dx = 60, dy = 0", "{ type = \"click\", button = \"BTN_LEFT\"", "{ type = \"wheel\", direction = \"down\""]
 expect-absent = ["KEY_1"]
+# The click's cursor position comes from KWin; outside KDE there is none (SPEC §5.2 Macros).
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]
+expect = ["{ type = \"click\", button = \"BTN_LEFT\"", "position = [", "{ type = \"wheel\""]
+desktop = "KDE"
+[[steps]]
+exec = ["sh", "-c", "cat ~/.config/input-configurator/macros/*.toml"]
+expect = ["{ type = \"click\", button = \"BTN_LEFT\""]
+expect-absent = ["position = ["]
+desktop = "GNOME"
 [[steps]]
 exec = ["input-configurator-service-sim", "status"]
 expect-absent = ["recording a macro"]

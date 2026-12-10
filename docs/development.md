@@ -85,6 +85,7 @@ The tests are split into layers (ADR 0012).
 
   They cover a first run, an update, the automatic rollback of a release whose service dies, a tampered release, and the uninstall. `30-release.sh` tests a real release before it's published (`docs/releasing.md`), and skips when there's none.
 - **Logs** of a VM run are in `target/test-vm/<vm>/layer<N>/`. A failed scenario's log ends with the service's journal.
+- **One desktop's own parts** (KWin, Plasma's tray and notifications): `desktop = "KDE"` at the top of a scenario, or on one step, runs it only in a session of that desktop (`crates/sim/src/scenario.rs`). Elsewhere the scenario shows as skipped. A system test that has nothing to test exits with 77, also shown as skipped.
 
 ### Test VMs
 

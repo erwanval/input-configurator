@@ -2,6 +2,7 @@
 //!
 //! ```toml
 //! version = 1
+//! desktop = "KDE"                      # optional: only in a session of that desktop (below)
 //! [devices]
 //! naga = { description = "../devices/razer-naga-trinity.toml", port = "1-2" }
 //!
@@ -32,9 +33,16 @@
 //! exit-code = 0                         # the exit status it must end with (default 0)
 //! within-ms = 3000                      # retry every 200 ms until all the above hold
 //! [[steps]]
+//! exec = ["python3", "-I", "../run/tray.py", "tooltip"]
+//! desktop = "KDE"                      # this step only in a KDE session
+//! [[steps]]
 //! remove = "naga"
 //! ```
 //! Description paths are relative to the scenario file. Devices left at the end are removed.
+//! `desktop` names a desktop as `XDG_CURRENT_DESKTOP` does (`KDE`, `GNOME`; case doesn't
+//! matter), for checks of one desktop's own parts (KWin, Plasma's tray and notifications). In
+//! another session, a scenario with it is skipped (`ic-sim play` exits with 77, which the VM
+//! runner reports as skipped) and a step with it does nothing.
 //! A step that fails (a command's exit status, a missing or unwanted substring) stops the
 //! scenario with an error, so `ic-sim play` exits with a failure (test layer 2, ADR 0012).
 
@@ -76,12 +84,14 @@ struct Step {
     expect_absent: Option<Vec<String>>,
     exit_code: Option<i32>,
     within_ms: Option<u64>,
+    desktop: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     version: u32,
+    desktop: Option<String>,
     devices: BTreeMap<String, DeviceRef>,
     steps: Vec<Step>,
 }
@@ -149,8 +159,57 @@ enum Input {
 
 #[derive(Debug)]
 pub struct Scenario {
+    /// The desktop the whole scenario needs.
+    pub desktop: Option<String>,
     devices: BTreeMap<String, (Description, String)>,
-    actions: Vec<Action>,
+    /// Each step's action, and the desktop it needs.
+    actions: Vec<(Action, Option<String>)>,
+}
+
+/// The exit status of `ic-sim play` for a scenario skipped in this session.
+pub const SKIPPED: u8 = 77;
+
+/// The graphical session's desktop names, as `XDG_CURRENT_DESKTOP` gives them. Over SSH, where
+/// it isn't set: the user manager's copy, which the graphical session imports; else the
+/// `Desktop` of seat0's active session (empty for GDM's autologin, seen on Fedora GNOME).
+pub fn session_desktops() -> Vec<String> {
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let mut names = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if names.is_empty() {
+        names = run("systemctl", &["--user", "show-environment"])
+            .lines()
+            .find_map(|l| l.strip_prefix("XDG_CURRENT_DESKTOP="))
+            .unwrap_or_default()
+            .to_owned();
+    }
+    if names.is_empty() {
+        let session = run(
+            "loginctl",
+            &["show-seat", "seat0", "-p", "ActiveSession", "--value"],
+        );
+        names = run(
+            "loginctl",
+            &["show-session", session.trim(), "-p", "Desktop", "--value"],
+        );
+    }
+    names
+        .trim()
+        .split(':')
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `want` is one of the session's desktops.
+pub fn runs_on(want: &str, desktops: &[String]) -> bool {
+    desktops.iter().any(|d| d.eq_ignore_ascii_case(want))
 }
 
 impl Scenario {
@@ -181,15 +240,34 @@ impl Scenario {
             .steps
             .into_iter()
             .enumerate()
-            .map(|(i, s)| action(s, &devices).map_err(|e| format!("step {}: {e}", i + 1)))
+            .map(|(i, s)| {
+                let desktop = s.desktop.clone();
+                action(s, &devices)
+                    .map(|a| (a, desktop))
+                    .map_err(|e| format!("step {}: {e}", i + 1))
+            })
             .collect::<Result<_, _>>()?;
-        Ok(Scenario { devices, actions })
+        Ok(Scenario {
+            desktop: file.desktop,
+            devices,
+            actions,
+        })
     }
 
     /// Plays the steps. Creating devices needs the VM check to have passed.
-    pub fn play(&self) -> Result<(), String> {
+    pub fn play(&self, desktops: &[String]) -> Result<(), String> {
         let mut live: BTreeMap<&str, Live> = BTreeMap::new();
-        for action in &self.actions {
+        for (action, desktop) in &self.actions {
+            if desktop.is_some() && desktops.is_empty() {
+                return Err("a step names a desktop, and this session's isn't known".into());
+            }
+            if let Some(want) = desktop.as_deref().filter(|w| !runs_on(w, desktops)) {
+                println!(
+                    "(a step for {want} only: skipped in {})",
+                    desktops.join(":")
+                );
+                continue;
+            }
             match action {
                 Action::Create(name) => {
                     let (desc, port) = &self.devices[name];
@@ -447,13 +525,13 @@ keys = ["KEY_1"]
         )
         .unwrap();
         assert_eq!(s.actions.len(), 4);
-        assert_eq!(s.actions[0], Action::Create("m".into()));
-        let Action::Emit(t, values, hold) = &s.actions[1] else {
+        assert_eq!(s.actions[0].0, Action::Create("m".into()));
+        let Action::Emit(t, values, hold) = &s.actions[1].0 else {
             panic!()
         };
         assert_eq!(t.input, Input::Node(1, Code::from_name("KEY_1").unwrap()));
         assert_eq!((values.as_slice(), *hold), (&[1, 0][..], 40));
-        let Action::Emit(t, values, _) = &s.actions[2] else {
+        let Action::Emit(t, values, _) = &s.actions[2].0 else {
             panic!()
         };
         assert_eq!(
@@ -464,13 +542,34 @@ keys = ["KEY_1"]
     }
 
     #[test]
+    fn desktops() {
+        let s = parse("[[steps]]\nexec = [\"true\"]\ndesktop = \"KDE\"\n[[steps]]\nwait-ms = 1\n")
+            .unwrap();
+        assert_eq!(s.desktop, None);
+        assert_eq!(s.actions[0].1.as_deref(), Some("KDE"));
+        assert_eq!(s.actions[1].1, None);
+        let whole = Scenario::parse(
+            "version = 1\ndesktop = \"KDE\"\n[devices]\n[[steps]]\nwait-ms = 1\n",
+            &|_| Ok(DESC.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(whole.desktop.as_deref(), Some("KDE"));
+        let kde = ["KDE".to_owned()];
+        let gnome = ["GNOME".to_owned(), "GNOME-Classic".to_owned()];
+        assert!(runs_on("kde", &kde));
+        assert!(!runs_on("KDE", &gnome));
+        assert!(runs_on("GNOME", &gnome));
+        assert!(!runs_on("KDE", &[]));
+    }
+
+    #[test]
     fn expectations() {
         let s = parse(
             "[[steps]]\nexec = [\"true\"]\nexpect = [\"slot 1\", \"slot 2\"]\n\
              expect-absent = [\"[simulated]\"]\n",
         )
         .unwrap();
-        let Action::Exec(_, e) = &s.actions[0] else {
+        let Action::Exec(_, e) = &s.actions[0].0 else {
             panic!()
         };
         assert_eq!(e.check("a slot 1, b slot 2"), Ok(()));

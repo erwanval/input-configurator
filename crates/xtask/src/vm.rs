@@ -174,8 +174,14 @@ pub fn command(args: &[&str]) -> Result {
 struct TestResult {
     name: String,
     passed: bool,
+    /// The test doesn't apply to this VM (exit status 77): a scenario for another desktop, a
+    /// system test with nothing to test.
+    skipped: bool,
     log: PathBuf,
 }
+
+/// The exit status of a skipped test (`ic-sim play`'s, a system test's), as in automake.
+const SKIPPED: i32 = 77;
 
 fn run_layer(
     vm: &Vm,
@@ -254,7 +260,8 @@ fn run_test(vm: &Vm, keys: &Keys, name: &str, cmd: &str, logs: &Path) -> Result<
     let log = logs.join(format!("{name}.log"));
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
-    let passed = out.status.success();
+    let skipped = out.status.code() == Some(SKIPPED);
+    let passed = out.status.success() || skipped;
     let mut saved = text.clone();
     if !passed {
         // The service's side of a failure: its journal since the scenario's last reset.
@@ -265,10 +272,7 @@ fn run_test(vm: &Vm, keys: &Keys, name: &str, cmd: &str, logs: &Path) -> Result<
         }
     }
     fs::write(&log, &saved).map_err(|e| format!("{}: {e}", log.display()))?;
-    say(
-        vm,
-        &format!("{name}: {}", if passed { "passed" } else { "FAILED" }),
-    );
+    say(vm, &format!("{name}: {}", result_word(passed, skipped)));
     if !passed {
         let tail: Vec<&str> = text.lines().rev().take(15).collect();
         for line in tail.iter().rev() {
@@ -278,8 +282,17 @@ fn run_test(vm: &Vm, keys: &Keys, name: &str, cmd: &str, logs: &Path) -> Result<
     Ok(TestResult {
         name: name.into(),
         passed,
+        skipped,
         log,
     })
+}
+
+fn result_word(passed: bool, skipped: bool) -> &'static str {
+    match (passed, skipped) {
+        (_, true) => "skipped",
+        (true, false) => "passed",
+        (false, false) => "FAILED",
+    }
 }
 
 fn summary(layer: u8, results: &[(&&Vm, Result<Vec<TestResult>>)]) -> Result {
@@ -293,7 +306,7 @@ fn summary(layer: u8, results: &[(&&Vm, Result<Vec<TestResult>>)]) -> Result {
             Ok(tests) => {
                 for t in tests {
                     failed += usize::from(!t.passed);
-                    let state = if t.passed { "passed" } else { "FAILED" };
+                    let state = result_word(t.passed, t.skipped);
                     let log = t.log.strip_prefix(root()).unwrap_or(&t.log);
                     let _ = writeln!(
                         text,

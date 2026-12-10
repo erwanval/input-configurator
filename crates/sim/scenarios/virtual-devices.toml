@@ -26,10 +26,20 @@ expect = ["Logitech G910 (logitech-g910, slot 1): Remapped", "Razer Naga Trinity
 within-ms = 3000
 [[steps]]
 exec = ["sh", "../run/classify.sh", "input-configurator/dev/razer-naga-trinity/1"]
-expect = ["ID_INPUT=1", "ID_INPUT_KEY=1", "ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1", "kwin.name=s \"Razer Naga Trinity (Input Configurator)\"", "kwin.keyboard=b true", "kwin.alphaNumericKeyboard=b true", "kwin.pointer=b true", "kwin.touchpad=b false", "kwin.tabletTool=b false", "kwin.tabletPad=b false", "kwin.touch=b false"]
+expect = ["ID_INPUT=1", "ID_INPUT_KEY=1", "ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1"]
 expect-absent = ["ID_INPUT_JOYSTICK", "ID_INPUT_TABLET", "ID_INPUT_TOUCHPAD", "ID_INPUT_ACCELEROMETER"]
+within-ms = 3000
+# How KWin sees it: KDE sessions only.
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/dev/razer-naga-trinity/1"]
+expect = ["kwin.name=s \"Razer Naga Trinity (Input Configurator)\"", "kwin.keyboard=b true", "kwin.alphaNumericKeyboard=b true", "kwin.pointer=b true", "kwin.touchpad=b false", "kwin.tabletTool=b false", "kwin.tabletPad=b false", "kwin.touch=b false"]
+desktop = "KDE"
 within-ms = 3000
 [[steps]]
 exec = ["sh", "../run/classify.sh", "input-configurator/dev/logitech-g910/1"]
-expect = ["ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1", "kwin.keyboard=b true", "kwin.pointer=b true"]
+expect = ["ID_INPUT_KEYBOARD=1", "ID_INPUT_MOUSE=1"]
 expect-absent = ["ID_INPUT_JOYSTICK", "ID_INPUT_TABLET", "ID_INPUT_TOUCHPAD"]
+[[steps]]
+exec = ["sh", "../run/classify.sh", "input-configurator/dev/logitech-g910/1"]
+expect = ["kwin.keyboard=b true", "kwin.pointer=b true"]
+desktop = "KDE"

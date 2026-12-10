@@ -6,6 +6,8 @@
 # pixels; a macro with an off-screen position doesn't run and is notified once; a script that
 # disappears is loaded again; a clean stop leaves nothing in KWin.
 version = 1
+# KWin and Plasma's tray: KDE sessions only.
+desktop = "KDE"
 
 [devices]
 naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }

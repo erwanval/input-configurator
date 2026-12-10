@@ -4,7 +4,7 @@
 # the latest published release (`real/previous`) when there is one. This installs the previous
 # release with the quick install script (README) and updates it to the new one through the mock,
 # or, without one, installs the new one with the script; then uninstalls. Skipped when no real
-# release is in the mock.
+# release is in the mock (exit status 77, which the VM runner reports as skipped).
 # Run by `cargo xtask test 5` as the test user over SSH, after 00-harness.sh.
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,8 +13,8 @@ fail() { echo "FAIL: $*"; exit 1; }
 mock=$here/release-mock
 real=$mock/real
 if [ ! -f "$real/new" ]; then
-  echo "skip: no real release in the mock (cargo xtask release <version>)"
-  exit 0
+  echo "skipped: no real release in the mock (cargo xtask release <version>)"
+  exit 77
 fi
 new=$(cat "$real/new")
 previous=$(cat "$real/previous" 2>/dev/null || true)

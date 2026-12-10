@@ -6,6 +6,8 @@
 # starting paused notifies only when the icon can't be seen; *Open* starts the GUI in a unit of
 # its own, *More profiles…* reaches the open GUI, and *Quit* stops the GUI and the service.
 version = 1
+# KWin and Plasma's tray: KDE sessions only.
+desktop = "KDE"
 
 [devices]
 naga = { description = "../devices/razer-naga-trinity.toml", port = "1-5" }
