@@ -46,11 +46,13 @@ const GUI_CRATES: &[&str] = &[
     "rfd",
 ];
 
-/// Everything the helper's tree may contain (its own crates, `rustix` and their dependencies).
+/// Everything the helper's tree may contain (its own crates, `rustix`, `minisign-verify` and
+/// their dependencies; ADR 0013 and its amendment of 2026-12-10).
 const HELPER_ALLOWED: &[&str] = &[
     "input-configurator-helper",
     "ic-helper-proto",
     "rustix",
+    "minisign-verify",
     "bitflags",
     "linux-raw-sys",
     "libc",
@@ -97,7 +99,7 @@ pub fn check(root: &Path) -> Result {
     for p in &helper {
         if !HELPER_ALLOWED.contains(&p.as_str()) {
             errors.push(format!(
-                "helper depends on {p}, outside helper-proto and rustix"
+                "helper depends on {p}, outside helper-proto, rustix and minisign-verify"
             ));
         }
     }

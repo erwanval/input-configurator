@@ -1,7 +1,7 @@
 // The main window (mockup v4). Rust owns the state and fills these models in place (ADR 0011).
 import { Theme } from "theme.slint";
-import { Icon, Seg, StatusPill, Marker, PulseDot, Button, Tips, TipLayer, CutText, TipArea } from "widgets.slint";
-import { Icons, TitleBar, Banner, BannerInfo, StatusBar, Toast, Dialog, DialogInfo, DialogChoice, Menu, MenuInfo, MenuRow } from "shell.slint";
+import { Icon, Seg, StatusPill, Marker, PulseDot, Button, LinkButton, Tips, TipLayer, CutText, TipArea } from "widgets.slint";
+import { Icons, TitleBar, Banner, BannerInfo, StatusBar, Toast, Dialog, DialogInfo, DialogChoice, DialogCheck, Menu, MenuInfo, MenuRow } from "shell.slint";
 import { DeviceList, DeviceItem, DrawingView, ShapeItem, SpotItem, ChangedList, ChangedItem, PanelChooser, PanelChip } from "devices.slint";
 import { Editor, EditorState, BehItem, Callout } from "editor.slint";
 import { DeviceSettingsView, SettingsState } from "devsettings.slint";
@@ -12,7 +12,7 @@ import { PrefsView, PrefsState, BackupRow } from "prefs.slint";
 import { MacroList, MacroPageView, MacroRow, MacroPage, StepRow, GutLine, TimeBlock, StepEdit, KeyChoice } from "macros.slint";
 import { ExportDialog, ImportDialog, ExportState, ImportState, ShareRow } from "sharing.slint";
 
-export { ExportState, ImportState, ShareRow, BackupRow, Theme, PrefsState, MacroRow, MacroPage, StepRow, GutLine, TimeBlock, StepEdit, KeyChoice, PresetListRow, PresetPage, ProfileRow, ProfilePage, EntryRow, DialogInfo, DialogChoice, MenuInfo, MenuRow, PanelChip, BannerInfo, DeviceItem, ShapeItem, SpotItem, ChangedItem, EditorState, BehItem, Callout, SettingsState }
+export { ExportState, ImportState, ShareRow, BackupRow, Theme, PrefsState, MacroRow, MacroPage, StepRow, GutLine, TimeBlock, StepEdit, KeyChoice, PresetListRow, PresetPage, ProfileRow, ProfilePage, EntryRow, DialogInfo, DialogChoice, DialogCheck, MenuInfo, MenuRow, PanelChip, BannerInfo, DeviceItem, ShapeItem, SpotItem, ChangedItem, EditorState, BehItem, Callout, SettingsState }
 
 export struct MarkerItem { tone: int, text: string, tooltip: string }
 
@@ -51,6 +51,8 @@ export component MainWindow inherits Window {
     callback st-quick-clear;
     callback st-quick-suggest;
     callback st-check-now;
+    callback st-update-now;
+    callback st-uninstall;
     // Export and import (SPEC §5.1): what to export ("all", "preset:<type>/<id>", "profile:<id>",
     // "macro:<id>", "slot:<type>/<n>", "picked-presets", "picked-profiles", "picked-macros"), and
     // the dialogs' controls.
@@ -88,6 +90,7 @@ export component MainWindow inherits Window {
     callback dialog-confirm;
     callback dialog-choose(int);
     callback dialog-field(string);
+    callback dialog-toggle(int);
     in property <MenuInfo> menu;
     callback menu-pick(string);
     callback menu-close;
@@ -188,6 +191,12 @@ export component MainWindow inherits Window {
     in property <string> dev-status;
     in property <string> dev-status-why;
     in property <[MarkerItem]> dev-markers;
+    // SPEC §6.3: a node of this device can't be opened for lack of access; a controller
+    // remapped with its ghost pad visible because the helper is missing.
+    in property <bool> dev-fix-access;
+    in property <bool> dev-helper-offer;
+    callback dev-fix-access-act;
+    callback dev-helper-act;
     in property <string> dev-connection;
     in property <string> preset-label;
     in property <bool> preset-temporary;
@@ -420,6 +429,8 @@ export component MainWindow inherits Window {
                 quick-clear => { root.st-quick-clear(); }
                 quick-suggest => { root.st-quick-suggest(); }
                 check-now => { root.st-check-now(); }
+                update-now => { root.st-update-now(); }
+                uninstall => { root.st-uninstall(); }
                 reset-file(p) => { root.reset-file(p); }
                 export-all => { root.share-export("all"); }
                 import-file => { root.share-import(); }
@@ -457,7 +468,9 @@ export component MainWindow inherits Window {
                             spacing: 6px;
                             alignment: start;
                             StatusPill { kind: root.dev-status-kind; text: root.dev-status; tip: root.dev-status-why; }
+                            if root.dev-fix-access: LinkButton { text: "Fix device access"; font-size: 12px; vertical-alignment: center; clicked => { root.dev-fix-access-act(); } }
                             for m in root.dev-markers: Marker { tone: m.tone; text: m.text; tooltip: m.tooltip; }
+                            if root.dev-helper-offer: LinkButton { text: "Install the controller helper…"; font-size: 12px; vertical-alignment: center; clicked => { root.dev-helper-act(); } }
                             CutText { text: root.dev-connection; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                         }
                     }
@@ -710,6 +723,7 @@ export component MainWindow inherits Window {
         confirm => { root.dialog-confirm(); }
         choose(i) => { root.dialog-choose(i); }
         field-edited(t) => { root.dialog-field(t); }
+        toggle(i) => { root.dialog-toggle(i); }
     }
     TipLayer {
         width: parent.width;

@@ -81,7 +81,7 @@ fn version() -> String {
         .filter(|(_, on)| *on)
         .map(|(name, _)| *name)
         .collect();
-    let mut s = format!("input-configurator-service {}", env!("CARGO_PKG_VERSION"));
+    let mut s = format!("input-configurator-service {}", ic_ipc::APP_VERSION);
     if !features.is_empty() {
         s.push_str(&format!("\nbuild features: {}", features.join(", ")));
     }

@@ -41,7 +41,7 @@ pub fn full(
     with_settings: bool,
     stamp: &Stamp,
 ) -> Icx {
-    let mut x = Icx::new(kind, &stamp.rfc3339, env!("CARGO_PKG_VERSION"));
+    let mut x = Icx::new(kind, &stamp.rfc3339, ic_ipc::APP_VERSION);
     x.created_by = created_by.map(str::to_owned);
     let config = store.config();
     x.full = Some(Full {

@@ -57,7 +57,7 @@ impl Default for Prefs {
             login: None,
             button_mode: false,
             quick_error: String::new(),
-            update_url: update::RELEASES_URL.map(str::to_owned),
+            update_url: update::releases_url(),
             update: UpdateState::Idle,
             update_rx: None,
             start_check_done: false,
@@ -530,6 +530,8 @@ impl App {
             can_check: self.prefs.update_url.is_some()
                 && self.prefs.update != UpdateState::Checking,
             check_updates: s.check_updates,
+            installed: self.install.installed().is_ok(),
+            not_installed: self.install.installed().err().unwrap_or_default().into(),
             shortcuts: self.rows.get("prefs.shortcuts", 
                 SHORTCUTS
                     .iter()
@@ -689,4 +691,25 @@ pub fn wire(
     })));
     w.on_st_quick_suggest(on(Box::new(|a, c| a.quick_use_suggestion(c))));
     w.on_st_check_now(on(Box::new(|a, _| a.check_updates())));
+    // *Update…* (SPEC §6.3 Updates): the update dialog, then the update itself.
+    w.on_st_update_now(on(Box::new(|a, _| {
+        if let UpdateState::Available(r) = &a.prefs.update
+            && a.install.installed().is_ok()
+            && !a.install.busy()
+        {
+            a.install.screen = Some(crate::install::Screen::Update(r.clone()));
+            a.dialog = Some(crate::app::Dialog::Install);
+        }
+    })));
+    // *Uninstall…* (SPEC §6.3 Uninstall): the system parts' box is unchecked when another
+    // account here runs the app.
+    w.on_st_uninstall(on(Box::new(|a, _| {
+        if a.install.installed().is_ok() && !a.install.busy() {
+            a.install.screen = Some(crate::install::Screen::Uninstall {
+                system: !ic_install::uninstall::other_account_runs_it(),
+                config: false,
+            });
+            a.dialog = Some(crate::app::Dialog::Install);
+        }
+    })));
 }

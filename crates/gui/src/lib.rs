@@ -13,6 +13,7 @@ pub mod client;
 pub mod draft;
 pub mod edit;
 pub mod editor;
+pub mod install;
 pub mod keylist;
 pub mod labels;
 pub mod layout;

@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message after the hello changes.
 pub const IPC_VERSION: u32 = 1;
+/// The app's version, which the GUI and the service share (`SPEC.md` §6.3). Test releases
+/// (`cargo xtask release-test`, ADR 0020) set `IC_TEST_VERSION` at build time to play an update
+/// between two versions of one source tree; `cargo xtask release` refuses to run with it set.
+pub const APP_VERSION: &str = match option_env!("IC_TEST_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 /// The socket's name in `$XDG_RUNTIME_DIR/input-configurator/`.
 pub const SOCKET: &str = "service.sock";
 /// A hello line is at most this long, newline included.
@@ -242,6 +249,13 @@ pub enum Request {
     Restore {
         file: String,
     },
+    /// The update's before-update backup (`SPEC.md` §5.1 Backups, §6.3 Updates), written by
+    /// this (old) service before the binaries are replaced: a full backup that also carries
+    /// `settings.toml`, named `before-update-<this version>-<to>-…`. Answered with
+    /// [`Reply::BackupSaved`]. GUI only.
+    BackupBeforeUpdate {
+        to: String,
+    },
 }
 
 /// A backup in the backups folder.
@@ -333,6 +347,7 @@ impl Request {
                 | Request::SetTemporaryPreset { .. }
                 | Request::Import { .. }
                 | Request::Restore { .. }
+                | Request::BackupBeforeUpdate { .. }
         )
     }
 }
@@ -396,6 +411,10 @@ pub enum Reply {
     /// A restore is done: the backup of the configuration before it (its file name).
     Restored {
         backup: String,
+    },
+    /// The answer to [`Request::BackupBeforeUpdate`]: the backup's file name.
+    BackupSaved {
+        file: String,
     },
 }
 

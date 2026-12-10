@@ -16,6 +16,8 @@ Each fact lives in one place. Elsewhere, link to it instead of copying it.
 | `docs/adr/` | **Why**: one technical choice per file, with the options rejected | Behaviour rules (→ SPEC §5.2) |
 | `ROADMAP.md` | **In what order**: items with "Read first", "Done when" and a status | Decisions, process rules |
 | `spikes/README.md` | Verified hardware facts, and facts not verified yet | Status, to-do lists (→ ROADMAP) |
+| `docs/development.md` | How to build, run from source and test, by hand | Rules (→ here), test-layer decisions (→ ADR 0012) |
+| `docs/releasing.md` | How to make a release, step by step | Why releases work this way (→ ADR 0020, 0023) |
 | `docs/progress/` | What happened on each working day | Plans beyond the next steps |
 | `docs/research/` | Background studies. Not normative | |
 | `docs/examples/` | Example configuration files for the schema ADR (0015) | The schema itself (→ that ADR) |

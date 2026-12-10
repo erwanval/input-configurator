@@ -8,6 +8,8 @@ Description=Input Configurator controller helper socket
 ListenStream=/run/input-configurator-helper.sock
 SocketMode=0666
 Accept=no
+# The socket file goes when the socket is stopped (uninstall).
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target

@@ -69,3 +69,11 @@ Spike T0 used one workspace for the service, helper and install library, and sep
   - The service still uses `evdev` for reading nodes, and `sim` for reading axis ranges.
 - **Package names** are `ic-<folder>` (`ic-core`, `ic-codes`…), since a package named `core` would clash with Rust's own `core`; the binaries keep their names.
 - **The sysfs capability bitmap parser** (`Bits`) lives in `codes`: it's pure, and both the service and the recorder read those bitmaps.
+
+### 2026-12-10
+- **The helper may also depend on `minisign-verify`** (MIT, no dependencies of its own), for its install mode's signature check (`SPEC.md` §6.3 Controller helper). `cargo xtask check-deps` allows it in the helper's tree.
+  - Why: the install mode runs as root and must check the new helper's and udev rule's minisign signatures; a small crate with its own ed25519 and BLAKE2b can be read in full, unlike a general crypto stack, and writing our own ed25519 would be worse.
+  - Rejected: copying its source into the helper crate (the same code, maintained by us).
+- **`release`** (`ic-release`, bin, never shipped): signs and packs a release for `cargo xtask release` (ADR 0020), so xtask keeps to the standard library. May depend on anything, like xtask.
+- **`install`** may also depend on archive and checksum crates (`flate2`, `tar`, `sha2`, `toml_edit` for the manifest), besides HTTP and minisign; it doesn't need `model` (the release tool writes the format version into the manifest).
+- **The helper and `helper-proto` have their own fixed version** (`1.0.0`), not the workspace's: the helper's binary then changes only when its code does, so an update asks for root only then (`SPEC.md` §6.3 Helper version).

@@ -25,7 +25,7 @@ pub fn connect_gui() -> Result<UnixStream, String> {
         line.push(byte[0]);
     }
     let theirs = Hello::parse(&String::from_utf8_lossy(&line))?;
-    let ours = Hello::new(Role::Gui, env!("CARGO_PKG_VERSION"));
+    let ours = Hello::new(Role::Gui, ic_ipc::APP_VERSION);
     if !ours.matches(&theirs) {
         return Err(format!("the service is version {}", theirs.app_version));
     }

@@ -1,6 +1,6 @@
 # ADR 0020: T9 — CI checks on GitHub Actions; releases built and signed on the author's machine
 
-- **Status:** Accepted (2026-11-28).
+- **Status:** Accepted (2026-11-28). Partly superseded by ADR 0023 (2026-12-10): where releases are published (the source repository, made public).
 - **Related:** `SPEC.md` §2, §6.3 (Installation, Updates); `ROADMAP.md` T9, M0, M5; ADRs 0002, 0010, 0011, 0012, 0013 (T2), 0019 (T8); spike T0 (`spikes/t0/build/`, `spikes/t0/release/`).
 
 ## Context
@@ -61,3 +61,13 @@
 - The updater's release URL is a build-time setting (as in spike T0's `T0_API`), so tests use the release mock and releases use the public repository.
 - The author creates the public releases repository before the first release (M5).
 - M0 sets up CI and `xtask`; M5 the first real release and update.
+
+## Amendments
+
+### 2026-12-10
+- **The public key** built into the GUI and the helper is read from the tracked file `data/release/minisign.pub` (a public key, safe to share). The author generates the key pair once on their machine (ROADMAP M5).
+- **Test key:** routine test builds (the test VMs, layer 5) set `IC_TEST_PUBLIC_KEY` at build time to a test key's public half, which replaces the tracked key. `cargo xtask release` refuses to run while it is set. The test before publishing still uses the real key, with the release mock serving the signed release (ADR 0012, layer 5).
+- **Trusted comments** name the release and the file: `version=<version> file=<name>`, for the archive and for the helper's and the rule's own signatures, so a signature can't be moved to another file or release. The keys are Ed25519 (minisign 0.10 now defaults to a post-quantum algorithm that `minisign-verify` doesn't read).
+- **The manifest** also holds the configuration format version (ADR 0015): a rollback restores the before-update backup only when it differs (`SPEC.md` §6.3).
+- **Commands:** `cargo xtask release-key` (once), `cargo xtask release <version>` (build, check, sign; the result also goes to the release mock), `cargo xtask publish <version>` (after the VM test, with a typed confirmation), `cargo xtask release-test <version> [--broken]` (test key, `IC_TEST_VERSION`, mock only). Signing runs in `ic-release`, a tool crate that is never shipped (ADR 0013 amendment of 2026-12-10). The build container is `tools/release/Containerfile`, built with the pinned toolchain.
+- **`IC_RELEASES_URL` at run time** overrides the build-time URL, so a real release can be tested against the mock before it's published; signatures are checked the same way.

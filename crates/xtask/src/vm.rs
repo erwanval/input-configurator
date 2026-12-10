@@ -390,6 +390,13 @@ fn stage(layer: u8) -> Result<PathBuf> {
     ] {
         copy_dir(&root.join(from), &stage.join(to))?;
     }
+    // The quick install script (README), which `system-tests/30-release.sh` runs.
+    copy(&root.join("install.sh"), &stage.join("install.sh"))?;
+    // The test releases (`cargo xtask release-test`), which layer 5 serves (ADR 0020).
+    let mock = crate::release::mock_dir();
+    if mock.is_dir() {
+        copy_dir(&mock, &stage.join("release-mock"))?;
+    }
     eprintln!("xtask: layer {layer}, staged in {}", stage.display());
     Ok(stage)
 }

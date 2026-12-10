@@ -8,8 +8,10 @@
 //! - no argument: serve the socket systemd passes (`input-configurator-helper.socket`);
 //! - `cleanup`: restore what an earlier run left hidden (its unit's `ExecStopPost=`, so a crash
 //!   or a stop never leaves a pad hidden; the helper also does it when it starts);
+//! - `install <folder>` and `uninstall`: the root steps, through `pkexec` (`install`);
 //! - `--version`.
 
+mod install;
 mod rules;
 mod server;
 mod sessions;
@@ -36,21 +38,26 @@ fn main() -> ExitCode {
     {
         [] => serve(),
         ["cleanup"] => cleanup(),
+        ["install", folder] => install::install(std::path::Path::new(folder)),
+        ["uninstall"] => install::uninstall(),
         ["--version"] => {
             let features = if sysfs::SIMULATED {
                 " (test build: simulated-devices)"
             } else {
                 ""
             };
+            // No app version: the helper's binary changes only when its code does (`SPEC.md`
+            // §6.3 Helper version).
             println!(
-                "input-configurator-helper {} protocol {} build {BUILD}{features}",
-                env!("CARGO_PKG_VERSION"),
+                "input-configurator-helper protocol {} build {BUILD}{features}",
                 ic_helper_proto::PROTOCOL,
             );
             Ok(())
         }
         _ => {
-            eprintln!("usage: input-configurator-helper [cleanup | --version]");
+            eprintln!(
+                "usage: input-configurator-helper [cleanup | install <folder> | uninstall | --version]"
+            );
             return ExitCode::from(2);
         }
     };
@@ -87,7 +94,7 @@ fn listener() -> Result<UnixListener, String> {
 }
 
 /// Removes the rule files an earlier run left and shows the pads they hid again.
-fn cleanup() -> Result<(), String> {
+pub(crate) fn cleanup() -> Result<(), String> {
     let types = rules::leftover_types();
     rules::remove_all()?;
     if types.is_empty() {

@@ -1,6 +1,8 @@
 [package]
 name = "input-configurator-helper"
-version.workspace = true
+# Its own fixed version, not the app's: the helper embeds no app version, so its binary only
+# changes when its code does and an update asks for root only then (SPEC §6.3 Helper version).
+version = "1.0.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,7 +15,10 @@ simulated-devices = []
 
 [dependencies]
 ic-helper-proto = { path = "../helper-proto" }
-rustix = { version = "1", features = ["event", "fs", "net"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
+# The install mode's signature check (SPEC §6.3 Controller helper; ADR 0013, amendment of
+# 2026-12-10). No dependencies of its own.
+minisign-verify = "0.3"
 
 [lints]
 workspace = true

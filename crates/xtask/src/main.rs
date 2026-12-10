@@ -2,6 +2,7 @@
 
 mod codes;
 mod deps;
+mod release;
 mod vm;
 
 use std::path::{Path, PathBuf};
@@ -28,7 +29,8 @@ type Result<T = ()> = std::result::Result<T, String>;
 
 fn help() -> String {
     format!(
-        "{HELP}\nTest VMs (ADR 0012, the test-vm skill):\n{}",
+        "{HELP}\nReleases (ADR 0020, 0023):\n{}\nTest VMs (ADR 0012, the test-vm skill):\n{}",
+        release::HELP,
         vm::HELP
     )
 }
@@ -43,6 +45,10 @@ fn main() -> ExitCode {
         ["vm", rest @ ..] => vm::command(rest),
         ["check-deps"] => deps::check(&root()),
         ["ci"] => ci(),
+        ["release-key"] => release::key(),
+        ["release", version] => release::release(version),
+        ["publish", version] => release::publish(version),
+        ["release-test", rest @ ..] => release::release_test(rest),
         ["gen-codes"] => codes::generate(&root(), Path::new(codes::DEFAULT_HEADER)),
         ["gen-codes", header] => codes::generate(&root(), Path::new(header)),
         [] | ["help"] | ["--help"] | ["-h"] => {

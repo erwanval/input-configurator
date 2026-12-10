@@ -48,7 +48,17 @@ struct Helper {
     inactive: BTreeMap<u32, Instant>,
 }
 
-/// Serves until the helper has been idle for [`IDLE`].
+/// Whether this process's binary was replaced (an update's root step renames the new one over
+/// it): it then takes no new connection and exits once idle, so socket activation starts the
+/// new binary for the next one (`SPEC.md` §6.3 Updates: the helper restarts if it was
+/// replaced). Waiting connections stay in the socket's queue for it.
+fn replaced() -> bool {
+    std::fs::read_link("/proc/self/exe")
+        .is_ok_and(|p| p.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"))
+}
+
+/// Serves until the helper has been idle for [`IDLE`], or at once when idle after its binary
+/// was replaced.
 pub fn serve(listener: UnixListener, build: &str) -> Result<(), String> {
     listener
         .set_nonblocking(true)
@@ -62,7 +72,11 @@ pub fn serve(listener: UnixListener, build: &str) -> Result<(), String> {
         if !idle {
             idle_since = Instant::now();
         }
-        if idle && idle_since.elapsed() >= IDLE {
+        let replaced = replaced();
+        if idle && (replaced || idle_since.elapsed() >= IDLE) {
+            if replaced {
+                eprintln!("a new helper was installed: this one stops");
+            }
             return Ok(());
         }
         let deadline = [idle.then(|| idle_since + IDLE), h.next_deadline()]
@@ -71,7 +85,12 @@ pub fn serve(listener: UnixListener, build: &str) -> Result<(), String> {
             .min();
         let ids: Vec<u64> = h.clients.keys().copied().collect();
         let ready: Vec<bool> = {
-            let mut fds = vec![PollFd::new(&listener, PollFlags::IN)];
+            let listen = if replaced {
+                PollFlags::empty()
+            } else {
+                PollFlags::IN
+            };
+            let mut fds = vec![PollFd::new(&listener, listen)];
             if let Some(w) = &watch {
                 fds.push(PollFd::new(w, PollFlags::IN));
             }

@@ -745,3 +745,47 @@ export component BrokenBox inherits Rectangle {
         }
     }
 }
+
+// A checkbox with its hint below (mockup v4 `cb2`).
+export component SettingCheck inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    callback toggled;
+    height: cl.preferred-height;
+    opacity: enabled ? 1 : 0.45;
+    cl := HorizontalLayout {
+        spacing: 9px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: on ? Theme.accent : Theme.line2;
+                background: on ? Theme.accent : Theme.bg;
+                if on: Text { text: "✓"; font-size: 11px; color: Theme.on-accent; }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.text; wrap: word-wrap; color: Theme.text; }
+            if root.hint != "": Text { text: root.hint; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; }
+        }
+    }
+    accessible-role: checkbox;
+    accessible-label: text;
+    accessible-checked: on;
+    accessible-enabled: enabled;
+    accessible-description: hint;
+    accessible-action-default => { if (enabled) { root.toggled(); } }
+    TouchArea { mouse-cursor: enabled ? pointer : default; clicked => { if (root.enabled) { root.toggled(); } } }
+    ckf := KeyFocus { label: "check " + root.text; active: root.enabled; activate => { root.toggled(); } }
+    FocusRing { show: ckf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
+}

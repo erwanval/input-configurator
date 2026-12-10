@@ -89,6 +89,9 @@ pub enum Dialog {
     ImportFinished(Box<crate::sharing::Finished>),
     /// *Restore* a backup, by file name (SPEC §5.1 Backups).
     Restore(String),
+    /// A dialog of installing, updating or uninstalling (SPEC §6.3): its screen is
+    /// `App::install`'s.
+    Install,
 }
 
 /// A window shortcut (SPEC §7.2) that works in every tab; the others belong to the list or the
@@ -234,6 +237,8 @@ pub struct App {
     pub prefs: crate::prefs::Prefs,
     /// Export, import and backups (SPEC §5.1 Export and import, Backups).
     pub sharing: crate::sharing::Sharing,
+    /// First run, updates, *Fix device access*, uninstall (SPEC §6.3).
+    pub install: crate::install::Install,
 }
 
 impl App {
@@ -513,6 +518,13 @@ impl App {
             });
         }
         w.set_dev_markers(self.rows.get("dev-markers", markers));
+        w.set_dev_fix_access(slot.no_access && self.install.installed().is_ok());
+        w.set_dev_helper_offer(
+            slot.kind == Kind::Controller
+                && slot.status == view::StatusKind::Remapped
+                && status.helper_missing.is_some()
+                && self.install.installed().is_ok(),
+        );
 
         let drawing = view::drawing_for(slot);
         let views: Vec<SharedString> = drawing
@@ -975,14 +987,23 @@ impl App {
         false
     }
 
-    fn banner(&self) -> BannerInfo {
+    /// The connected devices that lack access (SPEC §6.3 *Fix device access*), by name.
+    fn no_access(&self) -> Vec<String> {
+        view::slots(&self.data)
+            .into_iter()
+            .filter(|s| s.no_access)
+            .map(|s| s.name)
+            .collect()
+    }
+
+    pub fn banner(&self) -> BannerInfo {
         if let Some(v) = &self.other_version {
             return BannerInfo {
                 shown: true,
                 warning: false,
                 title: format!(
                     "The service runs another version ({v}); this window is {}.",
-                    env!("CARGO_PKG_VERSION")
+                    ic_ipc::APP_VERSION
                 )
                 .into(),
                 detail:
@@ -999,7 +1020,21 @@ impl App {
                 detail: "Your devices behave as without the app, and nothing you change here applies until it runs.".into(),
                 action: "Start".into(),
             },
-            _ => BannerInfo::default(),
+            _ => {
+                let names = self.no_access();
+                if names.is_empty() || self.install.installed().is_err() {
+                    return BannerInfo::default();
+                }
+                BannerInfo {
+                    shown: true,
+                    warning: true,
+                    title: format!("The app can’t access some devices: {}.", names.join(", "))
+                        .into(),
+                    detail: "Device access needs a system rule, installed once with your password."
+                        .into(),
+                    action: "Fix device access".into(),
+                }
+            }
         }
     }
 
@@ -1323,6 +1358,17 @@ impl App {
         let Some(d) = &self.dialog else {
             return DialogInfo::default();
         };
+        if matches!(d, Dialog::Install) {
+            return self.install.dialog_info(
+                |v| {
+                    self.rows.get(
+                        "dialog.notes",
+                        v.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+                    )
+                },
+                |v| self.rows.get("dialog.checks", v),
+            );
+        }
         if let Some(info) = self.sharing_dialog(d) {
             return info;
         }
@@ -2571,6 +2617,8 @@ impl App {
     /// A confirmed dialog's action.
     fn confirm(&mut self, client: &Client, dialog: Dialog) {
         let req = match dialog {
+            // Answered by `install_answer`.
+            Dialog::Install => return,
             Dialog::Forget(slot) => Request::ForgetSlot { slot },
             Dialog::Release(slot) => Request::ReleaseController { slot },
             Dialog::RenamePreset { type_id, id, text } => {
@@ -3927,11 +3975,113 @@ pub fn wire(w: &MainWindow, app: Rc<std::cell::RefCell<App>>, client: Client) {
             r();
         });
     }
-    w.on_banner_act(move || {
-        if let Err(e) = crate::client::start_service() {
-            eprintln!("{e}");
+    {
+        let (app, redraw) = (app.clone(), redraw.clone());
+        w.on_banner_act(move || {
+            let action = app.borrow().banner().action;
+            let mut a = app.borrow_mut();
+            match action.as_str() {
+                "Finish update" if a.install.installed().is_ok() => a.install.finish(),
+                "Finish update" => a.show_toast(
+                    "This copy isn’t installed: start the installed app from the menu.".into(),
+                    "",
+                ),
+                "Fix device access" => a.install.root_step(false),
+                _ => {
+                    if let Err(e) = crate::client::start_service() {
+                        a.show_toast(e, "");
+                    }
+                }
+            }
+            if a.install.screen.is_some() {
+                a.dialog = Some(Dialog::Install);
+            }
+            drop(a);
+            redraw();
+        });
+    }
+    {
+        let (app, redraw) = (app.clone(), redraw.clone());
+        w.on_banner_details(move || {
+            let mut a = app.borrow_mut();
+            let fix = !a.no_access().is_empty() && a.install.installed().is_ok();
+            a.install.screen = Some(crate::install::details(fix));
+            a.dialog = Some(Dialog::Install);
+            drop(a);
+            redraw();
+        });
+    }
+    {
+        let (app, redraw) = (app.clone(), redraw.clone());
+        w.on_dev_fix_access_act(move || {
+            let mut a = app.borrow_mut();
+            if !a.install.busy() {
+                a.install.root_step(false);
+                a.dialog = Some(Dialog::Install);
+            }
+            drop(a);
+            redraw();
+        });
+    }
+    {
+        let (app, redraw) = (app.clone(), redraw.clone());
+        w.on_dev_helper_act(move || {
+            let mut a = app.borrow_mut();
+            if !a.install.busy() {
+                a.install.screen = Some(crate::install::Screen::HelperWhy);
+                a.dialog = Some(Dialog::Install);
+            }
+            drop(a);
+            redraw();
+        });
+    }
+}
+
+/// A button of an install, update or uninstall dialog (SPEC §6.3): its action (`confirm`), or
+/// Cancel / Close. A flow that talks to the service pauses the window's connection first.
+pub fn install_answer(a: &mut App, client: &Client, confirm: bool) {
+    use crate::install::{Screen, Then};
+    let screen = a.install.screen.take();
+    match (screen, confirm) {
+        (Some(Screen::Setup), true) => {
+            client.pause();
+            a.install.first_run();
         }
-    });
+        (Some(Screen::Setup), false) => a.install.exit = Some(Then::Quit),
+        (Some(Screen::OfferUpdate { .. }), true) => {
+            client.pause();
+            a.install.update(None);
+        }
+        // "Open version …": the installed one.
+        (Some(Screen::OfferUpdate { .. }), false) => a.install.exit = Some(Then::Relaunch),
+        (Some(Screen::Update(r)), true) => {
+            client.pause();
+            a.install.update(Some(r));
+        }
+        (Some(Screen::HelperWhy), true) => a.install.root_step(true),
+        (Some(Screen::Uninstall { system, config }), true) => {
+            client.pause();
+            a.install
+                .uninstall(ic_install::uninstall::Options { system, config });
+        }
+        // Nothing interrupts a running flow.
+        (Some(s @ Screen::Working { .. }), _) => a.install.screen = Some(s),
+        (Some(Screen::Message(m)), true) if m.then == Then::FixAccess => {
+            a.install.root_step(false);
+        }
+        (Some(Screen::Message(m)), c) => {
+            a.install.exit = match (m.then, c) {
+                // A downloaded copy's "Quit" next to "Open Input Configurator".
+                (Then::Relaunch, false) => Some(Then::Quit),
+                (Then::Close | Then::FixAccess, _) => None,
+                (t, _) => Some(t),
+            };
+        }
+        _ => {}
+    }
+    if a.install.screen.is_some() {
+        a.dialog = Some(Dialog::Install);
+    }
 }
 
 /// A new item id: a random (v4) UUID (ADR 0015).
@@ -4439,11 +4589,14 @@ pub fn wire_editor(
     }
     {
         let (app, redraw) = (app.clone(), redraw.clone());
+        let client = client.clone();
         w.on_dialog_cancel(move || {
             let mut a = app.borrow_mut();
-            // Cancel on the restore offer discards the draft (SPEC §5.1 Macros).
-            if let Some(Dialog::RestoreDraft(r)) = a.dialog.take() {
-                a.restore_draft(*r, None);
+            match a.dialog.take() {
+                // Cancel on the restore offer discards the draft (SPEC §5.1 Macros).
+                Some(Dialog::RestoreDraft(r)) => a.restore_draft(*r, None),
+                Some(Dialog::Install) => install_answer(&mut a, &client, false),
+                _ => {}
             }
             drop(a);
             redraw();
@@ -4453,10 +4606,19 @@ pub fn wire_editor(
         let (app, client, redraw) = (app.clone(), client.clone(), redraw.clone());
         w.on_dialog_confirm(move || {
             let mut a = app.borrow_mut();
-            if let Some(d) = a.dialog.take() {
-                a.confirm(&client, d);
+            match a.dialog.take() {
+                Some(Dialog::Install) => install_answer(&mut a, &client, true),
+                Some(d) => a.confirm(&client, d),
+                None => {}
             }
             drop(a);
+            redraw();
+        });
+    }
+    {
+        let (app, redraw) = (app.clone(), redraw.clone());
+        w.on_dialog_toggle(move |i| {
+            app.borrow_mut().install.toggle(i);
             redraw();
         });
     }

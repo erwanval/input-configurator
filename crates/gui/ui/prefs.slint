@@ -1,9 +1,9 @@
 // The Settings tab (mockup v4 `rSettings`, SPEC §5.1 Macros: Quick record, §6.3 Updates, §6.5
 // Settings, §7.2, §7.10, §5.1 Export and import, Backups): a list of sections on the left, the
-// cards on the right. Uninstall comes with M5.
+// cards on the right.
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, LinkButton, Seg, Combo, Keycap, KeyField, BrokenBox, KeyFocus, FocusRing } from "widgets.slint";
+import { Button, LinkButton, Seg, Combo, Keycap, KeyField, BrokenBox, KeyFocus, FocusRing, SettingCheck } from "widgets.slint";
 
 // A backup in Settings → Backup & sharing.
 export struct BackupRow { file: string, date: string, what: string, version: string, full: bool, problem: string }
@@ -39,54 +39,14 @@ export struct PrefsState {
     update-notes: string,
     can-check: bool,
     check-updates: bool,
+    // the installed app: it can update and uninstall itself; otherwise why not (a development
+    // build, or a downloaded copy not installed yet)
+    installed: bool,
+    not-installed: string,
     shortcuts: [string],
     shortcut-texts: [string],
     backups: [BackupRow],
     backups-note: string,
-}
-
-// A checkbox with its hint below (mockup v4 `cb2`).
-component SettingCheck inherits Rectangle {
-    in property <bool> on;
-    in property <string> text;
-    in property <string> hint;
-    in property <bool> enabled: true;
-    callback toggled;
-    height: cl.preferred-height;
-    opacity: enabled ? 1 : 0.45;
-    cl := HorizontalLayout {
-        spacing: 9px;
-        padding-top: 4px;
-        padding-bottom: 4px;
-        VerticalLayout {
-            alignment: start;
-            padding-top: 1px;
-            Rectangle {
-                width: 16px;
-                height: 16px;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: on ? Theme.accent : Theme.line2;
-                background: on ? Theme.accent : Theme.bg;
-                if on: Text { text: "✓"; font-size: 11px; color: Theme.on-accent; }
-            }
-        }
-        VerticalLayout {
-            spacing: 2px;
-            horizontal-stretch: 1;
-            Text { text: root.text; wrap: word-wrap; color: Theme.text; }
-            if root.hint != "": Text { text: root.hint; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; }
-        }
-    }
-    accessible-role: checkbox;
-    accessible-label: text;
-    accessible-checked: on;
-    accessible-enabled: enabled;
-    accessible-description: hint;
-    accessible-action-default => { if (enabled) { root.toggled(); } }
-    TouchArea { mouse-cursor: enabled ? pointer : default; clicked => { if (root.enabled) { root.toggled(); } } }
-    ckf := KeyFocus { label: "check " + root.text; active: root.enabled; activate => { root.toggled(); } }
-    FocusRing { show: ckf.ring; radius: 6px; width: parent.width + 6px; height: parent.height + 6px; }
 }
 
 component PCard inherits Rectangle {
@@ -147,6 +107,8 @@ export component PrefsView inherits Rectangle {
     callback quick-clear;
     callback quick-suggest;
     callback check-now;
+    callback update-now;
+    callback uninstall;
     callback reset-file(string);
     callback export-all;
     callback import-file;
@@ -169,7 +131,7 @@ export component PrefsView inherits Rectangle {
                 padding: 10px;
                 spacing: 2px;
                 Text { text: "Settings"; font-size: 12px; font-weight: 600; color: Theme.faint; height: 26px; vertical-alignment: center; }
-                for name[i] in ["General", "Quick record", "Notifications", "Emergency stop", "Shortcuts", "Backup & sharing", "Updates", "About"]: Rectangle {
+                for name[i] in ["General", "Quick record", "Notifications", "Emergency stop", "Shortcuts", "Backup & sharing", "Updates", "About", "Uninstall"]: Rectangle {
                     height: 32px;
                     border-radius: 7px;
                     background: i == root.section ? Theme.sel-bg : nta.has-hover ? Theme.panel2 : transparent;
@@ -189,6 +151,7 @@ export component PrefsView inherits Rectangle {
                             if (i == 5) { root.go(i, backup.y); }
                             if (i == 6) { root.go(i, updates.y); }
                             if (i == 7) { root.go(i, about.y); }
+                            if (i == 8) { root.go(i, uninstall.y); }
                         }
                     }
                     nkf := KeyFocus { label: "section " + name; activate => { nta.clicked(); } }
@@ -381,7 +344,9 @@ export component PrefsView inherits Rectangle {
                     detail: "Input Configurator " + state.version + ". Updates come from the project’s releases page, signed. Updating is never automatic.";
                     if state.update-available != "": InfoBox {
                         text: "Version " + state.update-available + " is available.";
-                        extra: state.update-notes + (state.update-notes == "" ? "" : "\n") + "Updating from the app comes with a later version of the app (ROADMAP M5).";
+                        extra: state.installed ? state.update-notes : state.update-notes + (state.update-notes == "" ? "" : "\n") + state.not-installed;
+                        action: state.installed ? "Update…" : "";
+                        act => { root.update-now(); }
                     }
                     HorizontalLayout {
                         spacing: 10px;
@@ -407,6 +372,16 @@ export component PrefsView inherits Rectangle {
                         }
                     }
                     Text { text: "The user interface is built with Slint (royalty-free licence 2.0). This credit is the licence’s condition for shipping it."; wrap: word-wrap; font-size: 11.5px; color: Theme.faint; }
+                }
+                uninstall := PCard {
+                    title: "Uninstall";
+                    detail: "Stops remapping, restores every device and removes the app. You choose whether the system parts and your configuration go too.";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Button { text: "Uninstall…"; danger: true; enabled: state.installed; clicked => { root.uninstall(); } }
+                        if !state.installed: Text { text: state.not-installed; color: Theme.muted; font-size: 12px; vertical-alignment: center; wrap: word-wrap; }
+                    }
                 }
             }
         }

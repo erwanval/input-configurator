@@ -560,7 +560,7 @@ impl App {
         let mut x = Icx::new(
             IcxKind::Export,
             &icx::stamp(unix_now(), 0).rfc3339,
-            env!("CARGO_PKG_VERSION"),
+            ic_ipc::APP_VERSION,
         );
         x.keyboard_layout = crate::layout::read().map(|l| crate::layout::as_icx(&l));
         let c = &self.data.config;

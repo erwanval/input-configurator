@@ -5,12 +5,13 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ic_ipc::{ClientMessage, Decoder, Event, Hello, Reply, Request, Role, ServiceMessage};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = ic_ipc::APP_VERSION;
 
 /// What the connection reports.
 #[derive(Debug)]
@@ -33,6 +34,10 @@ pub enum Incoming {
 pub struct Client {
     stream: Arc<Mutex<Option<UnixStream>>>,
     next: Arc<Mutex<u64>>,
+    /// While set, the connection is down and not tried again: an install, update or uninstall
+    /// talks to the service on its own connection then (SPEC §6.3), and the GUI must not start
+    /// the service it stopped.
+    paused: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Client {
@@ -51,16 +56,28 @@ pub fn runtime_dir() -> Option<PathBuf> {
 impl Client {
     /// Starts the connection thread. `on` is called from that thread.
     pub fn start(on: impl Fn(Incoming) + Send + 'static) -> Client {
+        Client::start_paused(false, on)
+    }
+
+    /// [`Client::start`], paused from the start when `paused` (a downloaded copy that isn't
+    /// installed yet doesn't connect).
+    pub fn start_paused(paused: bool, on: impl Fn(Incoming) + Send + 'static) -> Client {
         let client = Client {
             stream: Arc::new(Mutex::new(None)),
             next: Arc::new(Mutex::new(1)),
+            paused: Arc::new(AtomicBool::new(paused)),
         };
         let shared = client.stream.clone();
+        let pause = client.paused.clone();
         std::thread::Builder::new()
             .name("ipc".into())
             .spawn(move || {
                 let mut reported = false;
                 loop {
+                    if pause.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
                     match connect() {
                         Ok((stream, theirs)) => {
                             reported = false;
@@ -85,6 +102,18 @@ impl Client {
             })
             .expect("ipc thread");
         client
+    }
+
+    /// Drops the connection and stops reconnecting until [`Client::resume`].
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+        if let Some(s) = lock(&self.stream).take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::SeqCst);
     }
 
     /// Sends a request; its answer comes back as [`Incoming::Response`] with this id. `None`
@@ -164,6 +193,61 @@ fn read_line(stream: &mut UnixStream) -> Result<String, String> {
         }
     }
     Err("hello line too long".into())
+}
+
+/// The running service's version, from its hello; an error when it doesn't answer. Says a
+/// `cli` hello back, so the service ends the connection quietly.
+pub fn service_version() -> Result<String, String> {
+    let socket = runtime_dir()
+        .ok_or("XDG_RUNTIME_DIR isn't set")?
+        .join(ic_ipc::SOCKET);
+    let mut stream =
+        UnixStream::connect(&socket).map_err(|_| "the service isn't running".to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|e| e.to_string())?;
+    let theirs = Hello::parse(&read_line(&mut stream)?)?;
+    let _ = stream.write_all(Hello::new(Role::Cli, VERSION).to_line().as_bytes());
+    Ok(theirs.app_version)
+}
+
+/// One request on a connection of its own, as the GUI, waiting for its answer: for the install
+/// flows, while the window's connection is paused. The service must run this GUI's version.
+pub fn oneshot(body: Request, timeout: Duration) -> Result<Reply, String> {
+    let (mut stream, theirs) = connect()?;
+    if !theirs.matches(&Hello::new(Role::Gui, VERSION)) {
+        return Err(format!(
+            "the service runs version {}, this window {VERSION}",
+            theirs.app_version
+        ));
+    }
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(&ic_ipc::encode(&ClientMessage { id: 1, body }))
+        .map_err(|e| e.to_string())?;
+    let mut decoder = Decoder::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match stream.read(&mut buf) {
+            Ok(0) => return Err("the service closed the connection".into()),
+            Ok(n) => n,
+            Err(e) => return Err(format!("no answer from the service: {e}")),
+        };
+        decoder.push(&buf[..n]);
+        while let Some(msg) = decoder.message::<ServiceMessage>()? {
+            match msg {
+                ServiceMessage::Response { id: 1, result } => {
+                    return result.map_err(|e| e.message);
+                }
+                ServiceMessage::Event(Event::Busy) => {
+                    return Err("another window is connected to the service".into());
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Starts the service through systemd, as the banner's *Start* and a launch do (SPEC §7.12);

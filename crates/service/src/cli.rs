@@ -12,7 +12,7 @@ use ic_ipc::{
 
 use crate::paths;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = ic_ipc::APP_VERSION;
 
 pub fn run(command: &str, args: &[&str]) -> ExitCode {
     let request = match (command, args) {
@@ -66,7 +66,8 @@ pub fn run(command: &str, args: &[&str]) -> ExitCode {
             | Reply::Undone { .. }
             | Reply::AllDevices { .. }
             | Reply::Imported { .. }
-            | Reply::Restored { .. },
+            | Reply::Restored { .. }
+            | Reply::BackupSaved { .. },
         ) => ExitCode::SUCCESS,
         Ok(Reply::Backups { backups }) => {
             for b in backups {

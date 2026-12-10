@@ -1,0 +1,17 @@
+# Input Configurator: device access for the active local session (SPEC §6.3).
+# Installed by the app's root step. Before 73-seat-late.rules, which turns the uaccess tag into ACLs.
+
+# Virtual devices: uinput itself, created on load or on first open (static_node).
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+
+# Physical input event nodes only: the app's own virtual keyboards and mice stay unreadable.
+SUBSYSTEM=="input", KERNEL=="event*", DEVPATH=="/devices/virtual/*", GOTO="input_configurator_end"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEY}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
+LABEL="input_configurator_end"
+
+# hidraw nodes of supported vendor devices (Razer, Logitech).
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"

@@ -71,7 +71,7 @@ const REL_X: u16 = 0x00;
 /// The gamepad's A: a controller without it has no standard roles (`SPEC.md` §5.2 Controllers).
 const BTN_SOUTH: u16 = 0x130;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = ic_ipc::APP_VERSION;
 /// The unit's `WatchdogSec=` (`SPEC.md` §5.2 Emergency stop and failures).
 const WATCHDOG: Duration = Duration::from_secs(5);
 /// How long a session must stay inactive before everything is released.
@@ -1581,6 +1581,17 @@ impl Service {
 
     /// Saves a full backup of the configuration as it is now; returns its file name.
     fn save_backup(&self, kind: IcxKind, created_by: Option<&str>) -> Result<String, ErrorReply> {
+        self.save_full_backup(kind, created_by, None)
+    }
+
+    /// [`Self::save_backup`]; with `update` (this version, the new one), a before-update
+    /// backup, which also carries `settings.toml` (`SPEC.md` §5.1 Backups).
+    fn save_full_backup(
+        &self,
+        kind: IcxKind,
+        created_by: Option<&str>,
+        update: Option<(&str, &str)>,
+    ) -> Result<String, ErrorReply> {
         let store = self.store.as_ref().ok_or_else(|| {
             ErrorReply::new(ErrorCode::Internal, "there's no configuration folder")
         })?;
@@ -1591,10 +1602,10 @@ impl Service {
             kind,
             created_by,
             active.as_deref(),
-            false,
+            update.is_some(),
             &stamp,
         );
-        let name = crate::backups::save(&self.backups_dir()?, &x, None, &stamp)
+        let name = crate::backups::save(&self.backups_dir()?, &x, update, &stamp)
             .map_err(|e| ErrorReply::new(ErrorCode::Internal, format!("the backup failed: {e}")))?;
         tracing::info!("backup saved: {name}");
         Ok(name)
@@ -1638,6 +1649,24 @@ impl Service {
             _ => Vec::new(),
         };
         Ok(Reply::Imported { backup, versions })
+    }
+
+    /// The update's before-update backup (`SPEC.md` §5.1 Backups): this service's version and
+    /// the one it is updated to in its name.
+    fn backup_before_update(&self, to: &str) -> Result<Reply, ErrorReply> {
+        let valid = !to.is_empty()
+            && to
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+        if !valid {
+            return Err(ErrorReply::new(
+                ErrorCode::Invalid,
+                format!("“{to}” isn't a version"),
+            ));
+        }
+        self.reload();
+        let file = self.save_full_backup(IcxKind::BeforeUpdate, None, Some((VERSION, to)))?;
+        Ok(Reply::BackupSaved { file })
     }
 
     /// *Restore* (`SPEC.md` §5.1 Backups): a backup of the configuration now, then the whole
@@ -3081,6 +3110,12 @@ impl Service {
                     return ServiceMessage::Response {
                         id: msg.id,
                         result: self.restore(&file).await,
+                    };
+                }
+                Request::BackupBeforeUpdate { to } => {
+                    return ServiceMessage::Response {
+                        id: msg.id,
+                        result: self.backup_before_update(&to),
                     };
                 }
             };

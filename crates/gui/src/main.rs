@@ -9,13 +9,27 @@ use ic_gui::client::{Client, Incoming};
 use slint::ComponentHandle;
 
 fn main() -> Result<(), slint::PlatformError> {
-    ic_gui::layout::init();
     // `--tab profiles`: the tray's *More profiles…* (SPEC §7.10).
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--install`, `--update`, `--fix-access`, `--uninstall`: the flows without a window.
+    if let Some(code) = ic_gui::install::cli(&args) {
+        std::process::exit(code);
+    }
+    ic_gui::layout::init();
     let tab = match args.as_slice() {
         [flag, tab] if flag == "--tab" => Some(tab.clone()),
         _ => None,
     };
+    // A downloaded copy installs itself, offers to update, or opens the installed version
+    // (SPEC §6.3 First run).
+    let install = match ic_gui::install::start() {
+        ic_gui::install::Start::OpenInstalled(gui) => {
+            eprintln!("input-configurator: {}", ic_gui::install::exec(&gui));
+            return Ok(());
+        }
+        ic_gui::install::Start::Normal(i) => i,
+    };
+    let downloaded = matches!(install.launch, ic_install::Launch::Downloaded { .. });
     let window = ic_gui::MainWindow::new()?;
     // A second launch brings this window to the front instead (SPEC §7.12), on its tab.
     let (raised_tx, raised_rx) = std::sync::mpsc::channel::<Option<String>>();
@@ -28,6 +42,13 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let app = Rc::new(RefCell::new(App::default()));
+    {
+        let mut a = app.borrow_mut();
+        if install.screen.is_some() {
+            a.dialog = Some(ic_gui::app::Dialog::Install);
+        }
+        a.install = *install;
+    }
     // Opened on that tab once the service's state is in.
     let pending_tab = Rc::new(RefCell::new(tab));
     // The window was hidden to be raised (`raise`): it shows again.
@@ -36,7 +57,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // Messages from the connection thread are taken on the event loop.
     let (tx, rx) = std::sync::mpsc::channel::<Incoming>();
     let rx = Rc::new(RefCell::new(rx));
-    let client = Client::start(move |msg| {
+    // A downloaded copy doesn't talk to whatever service runs until it is installed.
+    let client = Client::start_paused(downloaded, move |msg| {
         let _ = tx.send(msg);
         let _ = slint::invoke_from_event_loop(|| {});
     });
@@ -86,11 +108,48 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 // The update check's answer (SPEC §6.3).
                 changed |= app.borrow_mut().update_tick();
+                // An install, update or uninstall flow's progress (SPEC §6.3).
+                if app.borrow_mut().install.tick() {
+                    changed = true;
+                    let mut a = app.borrow_mut();
+                    if std::mem::take(&mut a.install.resume) {
+                        client.resume();
+                    }
+                    if let Some(t) = a.install.toast.take() {
+                        a.show_toast(t, "");
+                    }
+                    if a.install.screen.is_some() {
+                        a.dialog = Some(ic_gui::app::Dialog::Install);
+                    }
+                }
+                let exit = app.borrow_mut().install.exit.take();
+                match exit {
+                    Some(ic_gui::install::Then::Relaunch) => {
+                        // The installed (or updated) GUI takes over this process; an unsaved
+                        // macro draft is offered again there (SPEC §5.1 Macros).
+                        app.borrow_mut().quit_from_tray();
+                        let gui = app.borrow().install.paths.installed_gui();
+                        let why = ic_gui::install::exec(&gui);
+                        let mut a = app.borrow_mut();
+                        a.show_toast(why, "");
+                        changed = true;
+                    }
+                    Some(ic_gui::install::Then::Quit) => {
+                        quitting.set(true);
+                        let _ = slint::quit_event_loop();
+                        return;
+                    }
+                    _ => {}
+                }
                 // The file picker's answer, the backups list (SPEC §5.1 Export and import).
                 changed |= app.borrow_mut().sharing_tick(&client);
                 while let Ok(msg) = rx.borrow().try_recv() {
-                    // Opening the GUI starts the service if it isn't running (SPEC §7.12).
-                    if matches!(&msg, Incoming::Lost(_)) && app.borrow().problem.is_none() {
+                    // Opening the GUI starts the service if it isn't running (SPEC §7.12); a
+                    // copy that isn't installed doesn't.
+                    if matches!(&msg, Incoming::Lost(_))
+                        && app.borrow().problem.is_none()
+                        && !downloaded
+                    {
                         let _ = ic_gui::client::start_service();
                     }
                     if let Incoming::Event(ic_ipc::Event::Stream(ic_ipc::StreamEvent::Output {

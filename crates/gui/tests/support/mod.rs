@@ -297,7 +297,7 @@ pub fn fake_service_full(
 ) {
     let (mut s, _) = listener.accept().unwrap();
     s.write_all(
-        Hello::new(Role::Service, env!("CARGO_PKG_VERSION"))
+        Hello::new(Role::Service, ic_ipc::APP_VERSION)
             .to_line()
             .as_bytes(),
     )
