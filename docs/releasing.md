@@ -17,6 +17,7 @@ The signing key is what lets friends' copies of the app trust an update, includi
 ### 1. Prepare it on a branch
 
 - **The version:** `version` under `[workspace.package]` in `Cargo.toml` (`MAJOR.MINOR.PATCH`, `0.x` until v1), then `cargo check` to update `Cargo.lock`. Three other numbers change only when what they describe changes (ADR 0020): `IPC_VERSION` (`crates/ipc`), the configuration format `VERSION` (`crates/model`), and the helper's `PROTOCOL` (`crates/helper-proto`). The helper's own crate version stays `1.0.0`, so an unchanged helper builds byte for byte the same and an update doesn't ask for the password.
+  - Two GUI screenshots show the version (`settings-about`, `settings-backups`): `IC_UPDATE_SNAPSHOTS=1 cargo xtask test 3`, then check that only the version changed in them.
 - **The notes:** a `## <version>` section at the top of `CHANGELOG.md`. The app shows it before an update, and it becomes the GitHub release's text. Write it for the friends who use the app: what changed for them.
 - **All the tests:**
 

@@ -30,6 +30,6 @@ expect = ["remapping: paused by the user"]
 # By its full command line: `-x` would match the process name, which the kernel cuts to 15
 # characters, so it would find nothing and leave the service running.
 exec = ["sh", "-c", "cat ../head.log; pkill -TERM -f '^(.*/)?input-configurator-service-sim$'; sleep 1; pgrep -f '^(.*/)?input-configurator-service-sim$' || echo gone"]
-expect = ["input-configurator-service 0.1.0 starting", "gone"]
+expect = ["input-configurator-service ", " starting", "gone"]
 [[steps]]
 exec = ["sh", "../run/reset-service.sh"]

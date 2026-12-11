@@ -2,6 +2,11 @@
 
 One section per release, newest first. `cargo xtask release <version>` publishes the section of its version as the release notes, which the app shows before an update (ADR 0020).
 
+## 0.1.1
+
+- Tray icon: a left click opens the window, or brings it to the front; a right click opens the menu.
+- Macros: the recorder's options are greyed out while a recording runs. They're read when it starts, so changing them midway did nothing while looking like it did.
+
 ## 0.1.0
 
 First release.

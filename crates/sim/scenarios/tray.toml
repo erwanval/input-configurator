@@ -4,7 +4,8 @@
 # profiles…"; picking a profile, Pause / Resume and quick record work from it; the icon and its
 # tooltip follow the state (paused, recording, a file that can't be read); the setting hides it;
 # starting paused notifies only when the icon can't be seen; *Open* starts the GUI in a unit of
-# its own, *More profiles…* reaches the open GUI, and *Quit* stops the GUI and the service.
+# its own, as a left click on the icon does, *More profiles…* reaches the open GUI, and *Quit*
+# stops the GUI and the service.
 version = 1
 # KWin and Plasma's tray: KDE sessions only.
 desktop = "KDE"
@@ -222,9 +223,11 @@ exec = ["input-configurator-service-sim", "status"]
 expect-absent = ["paused"]
 within-ms = 2000
 
-# --- Open, More profiles…, Quit -------------------------------------------------------------------
+# --- Left click (Open), More profiles…, Quit ------------------------------------------------------
+# A left click on the icon opens the GUI; right click is the menu (SPEC §7.10).
 [[steps]]
-exec = ["python3", "-I", "../run/tray.py", "click", "Open Input Configurator"]
+exec = ["python3", "-I", "../run/tray.py", "left-click"]
+expect = ["activated"]
 [[steps]]
 exec = ["systemctl", "--user", "list-units", "--no-legend", "--state=running", "input-configurator-gui-*"]
 expect = ["input-configurator-gui-"]
@@ -239,6 +242,22 @@ exec = ["python3", "-I", "../run/tray.py", "click", "More profiles…"]
 [[steps]]
 exec = ["sh", "../run/journal.sh"]
 expect = ["tray: MoreProfiles"]
+within-ms = 2000
+[[steps]]
+wait-ms = 1000
+[[steps]]
+exec = ["sh", "-c", "systemctl --user list-units --no-legend 'input-configurator-gui-*' | wc -l"]
+expect = ["1"]
+# The menu's Open, and a left click, with the GUI open: its window comes to the front, no
+# second GUI starts.
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "click", "Open Input Configurator"]
+[[steps]]
+exec = ["python3", "-I", "../run/tray.py", "left-click"]
+expect = ["activated"]
+[[steps]]
+exec = ["sh", "-c", "../run/journal.sh | grep -c 'tray: Open'"]
+expect = ["3"]
 within-ms = 2000
 [[steps]]
 wait-ms = 1000

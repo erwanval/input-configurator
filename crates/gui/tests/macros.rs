@@ -166,10 +166,19 @@ fn the_macros_tab_edits_a_draft_and_saves_it_as_one_batch() {
     pump();
     app.borrow().render(&w);
     assert!(w.get_macro_page().recording);
+    // The recorder options were read when it started: they're locked until it stops.
+    assert!(!w.get_macro_page().rec_options_enabled);
+    support::activate(&w, "Mouse movement");
+    w.invoke_mc_toggle_option(1);
     support::activate(&w, "Stop");
-    next(|r| matches!(r, Request::StopRecording));
+    // No settings change went to the service before Stop.
+    assert_eq!(
+        next(|r| matches!(r, Request::Apply { .. } | Request::StopRecording)),
+        Request::StopRecording
+    );
     pump();
     app.borrow().render(&w);
+    assert!(w.get_macro_page().rec_options_enabled);
     let texts: Vec<String> = w
         .get_macro_page()
         .steps

@@ -2165,11 +2165,11 @@ dependencies = [
 
 [[package]]
 name = "ic-codes"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ic-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ic-codes",
  "ic-definitions",
@@ -2178,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "ic-definitions"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ic-codes",
  "ic-model",
@@ -2194,7 +2194,7 @@ version = "1.0.0"
 
 [[package]]
 name = "ic-install"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "minisign",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "ic-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "ic-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ic-codes",
  "serde",
@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "ic-release"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ic-helper-proto",
  "ic-install",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "ic-sim"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "evdev",
  "ic-codes",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "ic-uinput"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "input-configurator"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fontique",
  "i-slint-backend-testing",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "input-configurator-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "async-executor",
@@ -6361,7 +6361,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "yazi"

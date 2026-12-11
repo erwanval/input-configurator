@@ -211,8 +211,11 @@ fn label(text: &str) -> String {
 }
 
 impl ksni::Tray for Tray {
-    /// Left click opens the menu (`SPEC.md` §7.10).
-    const MENU_ON_ACTIVATE: bool = true;
+    /// Left click opens the GUI, or brings its window to the front; right click opens the menu
+    /// (`SPEC.md` §7.10).
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.pick(Action::Open);
+    }
 
     fn id(&self) -> String {
         "input-configurator".into()

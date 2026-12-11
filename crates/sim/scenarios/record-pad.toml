@@ -1,0 +1,85 @@
+# Recording captures controller buttons (SPEC §5.1 Macros, step types; §5.2 Macros, recording):
+# a native pad's raw buttons, and what a remapped pad's virtual pad sends. Run by
+# `cargo xtask test 2` (ADR 0012).
+version = 1
+
+[devices]
+pad = { description = "../devices/xbox-one-controller.toml", port = "1-7" }
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "none"]
+[[steps]]
+create = "pad"
+[[steps]]
+wait-ms = 1500
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Native"]
+within-ms = 4000
+
+# --- A native pad: its own buttons reach games as they are ------------------------------------
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-record --for-ms 2000 > ../native.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 400
+[[steps]]
+tap = "pad/#0/BTN_SOUTH"
+[[steps]]
+wait-ms = 100
+[[steps]]
+emit = "pad/#0/ABS_Z"
+value = 1023
+[[steps]]
+wait-ms = 100
+[[steps]]
+emit = "pad/#0/ABS_Z"
+value = 0
+[[steps]]
+wait-ms = 1800
+[[steps]]
+exec = ["cat", "../native.log"]
+expect = ["recorded:", "BTN_SOUTH", "ABS_Z"]
+expect-absent = ["error"]
+
+# --- A remapped pad: what its virtual pad sends (LT presses A) ---------------------------------
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]
+[[steps]]
+exec = ["sh", "../run/use-config.sh", "config-pad"]
+[[steps]]
+exec = ["systemctl", "--user", "start", "input-configurator"]
+[[steps]]
+exec = ["input-configurator-service-sim", "status"]
+expect = ["Xbox One controller (xbox-one-controller, slot 1): Remapped"]
+within-ms = 4000
+[[steps]]
+wait-ms = 500
+[[steps]]
+exec = ["sh", "-c", "ic-sim gui-record --for-ms 2000 > ../remapped.log 2>&1 < /dev/null &"]
+[[steps]]
+wait-ms = 400
+[[steps]]
+tap = "pad/#0/BTN_EAST"
+[[steps]]
+wait-ms = 100
+[[steps]]
+emit = "pad/#0/ABS_Z"
+value = 1023
+[[steps]]
+wait-ms = 100
+[[steps]]
+emit = "pad/#0/ABS_Z"
+value = 0
+[[steps]]
+wait-ms = 1800
+[[steps]]
+exec = ["cat", "../remapped.log"]
+expect = ["recorded:", "BTN_EAST", "BTN_SOUTH"]
+expect-absent = ["error"]
+
+[[steps]]
+exec = ["sh", "../run/reset-service.sh"]

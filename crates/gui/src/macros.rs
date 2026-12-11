@@ -842,6 +842,17 @@ impl App {
         }
     }
 
+    /// A recording runs, the GUI's or a quick one: the recorder options are locked (SPEC §5.1
+    /// Macros: Recorder).
+    fn recording_running(&self) -> bool {
+        self.mac.recording.is_some()
+            || self
+                .data
+                .status
+                .as_ref()
+                .is_some_and(|s| s.recording.is_some())
+    }
+
     /// *Record* / *Stop* (SPEC §5.1 Macros: Recorder).
     pub fn record(&mut self, client: &Client) {
         if self.mac.recording.is_some() {
@@ -1682,6 +1693,8 @@ impl App {
                 }
             )
             .into(),
+            // An option is read when a recording starts: while one runs, it can't change.
+            rec_options_enabled: !self.recording_running(),
             ignore_focus: settings.record_ignore_own_window,
             rec_move: settings.record_mouse_movement,
             rec_pos: settings.record_cursor_position,
@@ -2006,6 +2019,9 @@ pub fn wire(
         let (app, client, redraw) = (with(&app), client.clone(), redraw.clone());
         move |i| {
             let mut a = app.borrow_mut();
+            if a.recording_running() {
+                return;
+            }
             let edit = crate::edit::set_settings(&a.data, "Recorder option".into(), |s| match i {
                 0 => s.record_ignore_own_window = !s.record_ignore_own_window,
                 1 => s.record_mouse_movement = !s.record_mouse_movement,

@@ -8,6 +8,8 @@
   tray.py menu               one line per menu item: "(x) " marks the chosen profile,
                              " [disabled]" a disabled item, "---" a separator
   tray.py click <label>      clicks the item with that label
+  tray.py left-click         a left click on the icon, as Plasma does it: the menu when the item
+                             says it is one (ItemIsMenu, exit 1), else its Activate method
 """
 import json
 import subprocess
@@ -119,6 +121,13 @@ def main():
         busctl("call", dest, menu, "com.canonical.dbusmenu", "Event", "isvu", str(ids[0]),
                "clicked", "s", "", "0")
         print(f"clicked {cmd[1]}")
+    elif cmd == ["left-click"]:
+        dest, path = item()
+        if prop(dest, path, "org.kde.StatusNotifierItem", "ItemIsMenu"):
+            print("ItemIsMenu: a left click opens the menu")
+            sys.exit(1)
+        busctl("call", dest, path, "org.kde.StatusNotifierItem", "Activate", "ii", "0", "0")
+        print("activated")
     else:
         sys.exit(__doc__)
 

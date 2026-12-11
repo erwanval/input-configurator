@@ -90,6 +90,7 @@ export struct MacroPage {
     rec-enabled: bool,
     rec-tip: string,
     rec-note: string,
+    rec-options-enabled: bool,
     ignore-focus: bool,
     rec-move: bool,
     rec-pos: bool,
@@ -576,6 +577,8 @@ component StepEditor inherits Rectangle {
 
 export component MacroPageView inherits Rectangle {
     in property <MacroPage> page;
+    // The recorder options while a recording runs (SPEC §5.1 Macros: Recorder).
+    property <string> locked-tip: "Used by the recording in progress: stop it to change this.";
     callback rename(string);
     callback undo;
     callback redo;
@@ -711,14 +714,14 @@ export component MacroPageView inherits Rectangle {
                         accessible-action-default => { if (root.page.rec-enabled) { root.record(); } }
                         TipArea { tip: root.page.rec-tip; mouse-cursor: root.page.rec-enabled ? pointer : default; clicked => { if (root.page.rec-enabled) { root.record(); } } }
                     }
-                    Check { y: 3px; on: root.page.ignore-focus; text: "Ignore input while this window has focus"; tip: "So you can press Record, switch to the game, come back and press Stop without recording that."; toggled => { root.toggle-option(0); } }
-                    Check { y: 3px; on: root.page.rec-move; text: "Mouse movement"; toggled => { root.toggle-option(1); } }
+                    Check { y: 3px; on: root.page.ignore-focus; enabled: root.page.rec-options-enabled; text: "Ignore input while this window has focus"; tip: root.page.rec-options-enabled ? "So you can press Record, switch to the game, come back and press Stop without recording that." : root.locked-tip; toggled => { root.toggle-option(0); } }
+                    Check { y: 3px; on: root.page.rec-move; enabled: root.page.rec-options-enabled; text: "Mouse movement"; tip: root.page.rec-options-enabled ? "" : root.locked-tip; toggled => { root.toggle-option(1); } }
                     Check {
                         y: 3px;
                         on: root.page.rec-pos && root.page.kde;
-                        enabled: root.page.kde;
+                        enabled: root.page.kde && root.page.rec-options-enabled;
                         text: "Cursor position on clicks (KDE)";
-                        tip: root.page.kde ? "Each recorded click stores where the cursor was." : "Needs KDE Plasma: the app can’t read the cursor position on this desktop.";
+                        tip: !root.page.kde ? "Needs KDE Plasma: the app can’t read the cursor position on this desktop." : root.page.rec-options-enabled ? "Each recorded click stores where the cursor was." : root.locked-tip;
                         toggled => { root.toggle-option(2); }
                     }
                     Rectangle { horizontal-stretch: 1; }
