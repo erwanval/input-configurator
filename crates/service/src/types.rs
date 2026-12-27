@@ -98,7 +98,9 @@ impl Types {
                 None => continue,
                 Some(f) if f.broken => continue,
                 Some(f) if used => {
-                    if f.good.is_some_and(|g| g.nodes == def.nodes) {
+                    if f.good
+                        .is_some_and(|g| g.nodes == def.nodes && g.kind == def.kind)
+                    {
                         continue;
                     }
                     Do::Grow(store.text(&format!("types/{id}.toml")))
@@ -113,7 +115,7 @@ impl Types {
                 ),
                 Do::Grow(text) => (
                     store.write_type(id, &def.to_toml(text.as_deref())),
-                    "new inputs added",
+                    "new inputs added, or the kind the device has now",
                 ),
                 Do::Delete => (
                     store.remove_type(id),

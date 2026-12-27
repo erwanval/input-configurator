@@ -74,21 +74,46 @@ pub fn generic_roles(nodes: &[NodeFacts]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// A generic device's kind (ADR 0018, `SPEC.md` §5.1 Profiles): a joystick node makes it a
-/// controller, else a node with pointer axes (udev's mouse class) a mouse, else a keyboard.
+/// A generic device's kind (ADR 0018 amendment of 2026-12-12, `SPEC.md` §5.1 Profiles): a
+/// joystick node makes it a controller. Otherwise a mouse node alone on its USB interface (no
+/// other node udev classes there) makes it a mouse: a mouse, or a mouse dongle whose keyboard
+/// interface comes first. Otherwise the first node, in the device's node order (the kernel's, so
+/// USB interface 0 first), that udev classes as a mouse or a keyboard decides, the mouse class
+/// first on a node with both; with neither, a keyboard. So a keyboard whose mouse collection
+/// shares an interface with its other collections (many Sinowealth-based boards) is a keyboard.
 pub fn generic_kind(nodes: &[NodeFacts]) -> Kind {
-    let has = |c| {
-        nodes
-            .iter()
-            .any(|n: &NodeFacts| n.capabilities.contains(&c))
-    };
-    if has(Capability::Joystick) {
-        Kind::Controller
-    } else if has(Capability::Mouse) {
-        Kind::Mouse
-    } else {
-        Kind::Keyboard
+    if nodes
+        .iter()
+        .any(|n| n.capabilities.contains(&Capability::Joystick))
+    {
+        return Kind::Controller;
     }
+    let classed = |n: &&NodeFacts| !n.hidraw && !n.capabilities.is_empty();
+    let lone_mouse = nodes.iter().filter(classed).any(|n| {
+        n.capabilities.contains(&Capability::Mouse)
+            && n.interface.is_some()
+            && nodes
+                .iter()
+                .filter(classed)
+                .filter(|m| m.interface == n.interface)
+                .count()
+                == 1
+    });
+    if lone_mouse {
+        return Kind::Mouse;
+    }
+    nodes
+        .iter()
+        .find_map(|n| {
+            if n.capabilities.contains(&Capability::Mouse) {
+                Some(Kind::Mouse)
+            } else if n.capabilities.contains(&Capability::Keyboard) {
+                Some(Kind::Keyboard)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(Kind::Keyboard)
 }
 
 /// One node of a device, as a generic definition is built from it: its facts (for its role)
@@ -157,8 +182,8 @@ impl Definition {
     /// A new generic definition built from a device's nodes, in the device's node order
     /// (ADR 0018): `name` is its first node's evdev name, one `[[match]]` with its bus, vendor
     /// and product, and one `[[nodes]]` entry per role with the codes of every node of that
-    /// role (sibling nodes share one). Nodes without a role, and roles without codes, are left
-    /// out.
+    /// role (sibling nodes share one). Nodes without a role or a udev class, and roles without
+    /// codes, are left out.
     pub fn build_generic(bus: Bus, vid: u16, pid: u16, name: &str, nodes: &[NodeCodes]) -> Self {
         let facts: Vec<NodeFacts> = nodes.iter().map(|n| n.facts.clone()).collect();
         let mut def = Definition {
@@ -187,6 +212,10 @@ impl Definition {
         };
         for (node, role) in nodes.iter().zip(generic_roles(&facts)) {
             let Some(role) = role else { continue };
+            // A node udev doesn't class is never opened (`SPEC.md` §6.3): no inputs.
+            if !node.facts.hidraw && node.facts.capabilities.is_empty() {
+                continue;
+            }
             let codes = node.input_codes();
             if !codes.is_empty() {
                 def.add_codes(&role, &codes);
@@ -220,9 +249,12 @@ impl Definition {
 
     /// Merges what a device has now into a stored generic definition (`SPEC.md` §6.5): the
     /// codes and roles of `now` that this one lacks are added after its own; none is removed,
-    /// and its name, kind and `[[match]]` stay. Returns whether anything was added.
+    /// and its name and `[[match]]` stay. Its kind becomes the device's, as the service always
+    /// takes a generic device's kind from its nodes (ADR 0018 amendment of 2026-12-12: a file
+    /// written under the older kind rule follows the new one). Returns whether anything changed.
     pub fn merge(&mut self, now: &Definition) -> bool {
-        let mut changed = false;
+        let mut changed = self.kind != now.kind;
+        self.kind = now.kind;
         for node in &now.nodes {
             changed |= self.add_codes(&node.role, &node.codes);
         }
@@ -260,12 +292,7 @@ impl Definition {
         let mut out = String::new();
         let _ = writeln!(out, "version = {}", crate::FORMAT_VERSION);
         let _ = writeln!(out, "name = {}", toml_edit::Value::from(self.name.as_str()));
-        let kind = match self.kind {
-            Kind::Mouse => "mouse",
-            Kind::Keyboard => "keyboard",
-            Kind::Controller => "controller",
-        };
-        let _ = writeln!(out, "kind = \"{kind}\"");
+        let _ = writeln!(out, "kind = \"{}\"", self.kind_name());
         out.push_str("generic = true\n");
         for node in &self.nodes {
             let _ = write!(out, "\n[[nodes]]\nrole = \"{}\"\ncodes = [", node.role);
@@ -289,11 +316,28 @@ impl Definition {
         out
     }
 
-    /// `existing` with this definition's missing codes and roles added, or `None` when it isn't
-    /// TOML or its `nodes` isn't a list this can edit.
+    fn kind_name(&self) -> &'static str {
+        match self.kind {
+            Kind::Mouse => "mouse",
+            Kind::Keyboard => "keyboard",
+            Kind::Controller => "controller",
+        }
+    }
+
+    /// `existing` with this definition's missing codes and roles added and its kind, or `None`
+    /// when it isn't TOML or its `kind` or `nodes` isn't something this can edit.
     fn grow(&self, existing: &str) -> Option<String> {
         use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
         let mut doc: DocumentMut = existing.parse().ok()?;
+        // The kind in place, its comment kept.
+        if let Some(item) = doc.get_mut("kind") {
+            let value = item.as_value_mut()?;
+            if value.as_str() != Some(self.kind_name()) {
+                let decor = value.decor().clone();
+                *value = Value::from(self.kind_name());
+                *value.decor_mut() = decor;
+            }
+        }
         let missing = |codes: &Array, node: &GenericNode| -> Vec<String> {
             let have: BTreeSet<&str> = codes.iter().filter_map(Value::as_str).collect();
             node.codes
@@ -473,6 +517,18 @@ mod tests {
     }
 
     #[test]
+    fn nodes_udev_does_not_class_have_no_inputs() {
+        // A Royal Kludge board's interface 1: a key node, then its *System Multi Axis* node (one
+        // button, a dial and absolute axes, but no udev class), which is never opened.
+        let mut keys = node(Some(1), &[Capability::Keys]);
+        keys.keys = [113].into(); // KEY_MUTE
+        let mut multi_axis = node(Some(1), &[]);
+        multi_axis.keys = [0x100].into(); // BTN_0
+        let def = Definition::build_generic(Bus::USB, 0x258a, 0x0150, "KB", &[keys, multi_axis]);
+        assert_eq!(codes(&def), [("if1".into(), strings(&["KEY_MUTE"]))]);
+    }
+
+    #[test]
     fn building_a_mouse() {
         let def = Definition::build_generic(Bus::USB, 0x1234, 0x5678, "Some Mouse", &mouse());
         assert_eq!(def.id, "usb-1234-5678");
@@ -583,6 +639,119 @@ mod tests {
         // Mapped inputs a rebuilt file keeps.
         assert!(stored.add_input_ids(["if5/KEY_F1", "nonsense", "if0/BTN_LEFT"]));
         assert_eq!(codes(&stored)[2], ("if5".into(), strings(&["KEY_F1"])));
+    }
+
+    #[test]
+    fn a_lone_mouse_interface_then_the_first_node_decides_the_kind() {
+        use Capability::{Joystick, Keyboard, Keys, Mouse};
+        // (USB interface, classes) per node, in node order.
+        let kind = |nodes: &[(Option<u8>, &[Capability])]| {
+            let facts: Vec<NodeFacts> = nodes
+                .iter()
+                .map(|(interface, caps)| node(*interface, caps).facts)
+                .collect();
+            generic_kind(&facts)
+        };
+        // The devices of a test on Bazzite and of the reference machine (`--list`).
+        // A Royal Kludge board: a keyboard on interface 0, then interface 1's unclassed,
+        // system, consumer, unclassed, keyboard, mouse and multi-axis (unclassed) nodes.
+        let rk: &[(Option<u8>, &[Capability])] = &[
+            (Some(0), &[Keyboard, Keys]),
+            (Some(1), &[]),
+            (Some(1), &[Keys]),
+            (Some(1), &[Keys]),
+            (Some(1), &[]),
+            (Some(1), &[Keyboard, Keys]),
+            (Some(1), &[Mouse]),
+            (Some(1), &[]),
+        ];
+        assert_eq!(kind(rk), Kind::Keyboard);
+        // A mouse dongle with its keyboard and consumer interfaces first.
+        let dongle: &[(Option<u8>, &[Capability])] = &[
+            (Some(0), &[Keyboard, Keys]),
+            (Some(1), &[Keys]),
+            (Some(2), &[Mouse]),
+        ];
+        assert_eq!(kind(dongle), Kind::Mouse);
+        // An MMO mouse (the Naga's layout): an unclassed node beside interface 1's keys.
+        let mmo: &[(Option<u8>, &[Capability])] = &[
+            (Some(0), &[Mouse]),
+            (Some(1), &[Keyboard, Keys]),
+            (Some(1), &[]),
+            (Some(2), &[Keyboard, Keys]),
+        ];
+        assert_eq!(kind(mmo), Kind::Mouse);
+        // A receiver's mouse whose node has keys too, and a KVM's two absolute mice.
+        assert_eq!(kind(&[(Some(1), &[Mouse, Keys])]), Kind::Mouse);
+        assert_eq!(
+            kind(&[(Some(0), &[Mouse]), (Some(1), &[Mouse])]),
+            Kind::Mouse
+        );
+        // Keyboards (a YubiKey too).
+        assert_eq!(kind(&[(Some(1), &[Keyboard, Keys])]), Kind::Keyboard);
+        // Without interfaces (Bluetooth): the first classed node, unclassed and key nodes skipped.
+        assert_eq!(
+            kind(&[(None, &[Keyboard]), (None, &[Mouse])]),
+            Kind::Keyboard
+        );
+        assert_eq!(
+            kind(&[
+                (None, &[]),
+                (None, &[Keys]),
+                (None, &[Mouse]),
+                (None, &[Keyboard])
+            ]),
+            Kind::Mouse
+        );
+        // A mouse sharing its interface with a keyboard comes after it: a keyboard.
+        assert_eq!(
+            kind(&[(Some(0), &[Keyboard]), (Some(0), &[Mouse])]),
+            Kind::Keyboard
+        );
+        // A joystick node anywhere: a controller.
+        assert_eq!(
+            kind(&[
+                (Some(0), &[Keyboard]),
+                (Some(1), &[Mouse]),
+                (Some(2), &[Joystick])
+            ]),
+            Kind::Controller
+        );
+        // Nothing classed mouse or keyboard: a keyboard (media keys, a power button).
+        assert_eq!(kind(&[(Some(0), &[Keys])]), Kind::Keyboard);
+        assert_eq!(kind(&[]), Kind::Keyboard);
+    }
+
+    #[test]
+    fn a_stored_file_takes_the_kind_the_device_has_now() {
+        // Written under the older rule (any mouse node made a mouse), with a comment.
+        let mut keyboard = node(Some(0), &[Capability::Keyboard]);
+        keyboard.keys = [2, 3].into();
+        // Its mouse shares interface 1 with its consumer keys.
+        let mut consumer = node(Some(1), &[Capability::Keys]);
+        consumer.keys = [113].into();
+        let mut pointer = node(Some(1), &[Capability::Mouse]);
+        pointer.keys = [0x110].into();
+        let now = Definition::build_generic(
+            Bus::USB,
+            0x258a,
+            0x0001,
+            "Gaming KB",
+            &[keyboard, consumer, pointer],
+        );
+        assert_eq!(now.kind, Kind::Keyboard);
+        let old = now
+            .to_toml(None)
+            .replace("kind = \"keyboard\"", "kind = \"mouse\" # as found");
+        let mut stored = Definition::parse("usb-258a-0001", &old).unwrap();
+        assert_eq!(stored.kind, Kind::Mouse);
+        assert!(stored.merge(&now), "the kind changed");
+        assert_eq!(stored.kind, Kind::Keyboard);
+        let text = stored.to_toml(Some(&old));
+        assert!(text.contains("kind = \"keyboard\" # as found"), "{text}");
+        let back = Definition::parse("usb-258a-0001", &text).unwrap();
+        assert_eq!((back.kind, back.nodes), (stored.kind, stored.nodes.clone()));
+        assert!(!stored.merge(&now), "nothing new");
     }
 
     #[test]

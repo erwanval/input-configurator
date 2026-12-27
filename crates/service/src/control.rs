@@ -985,7 +985,13 @@ impl Service {
                     continue;
                 }
                 let keyboard = nodes::is_keyboard(&node.raw);
+                // A node udev doesn't class as a keyboard, key, mouse or joystick node (e.g. a
+                // keyboard's `abs MISC`-only or *System Multi Axis* node) is left alone: the
+                // access rule doesn't cover it, so opening it would be a lasting "no access"
+                // that *Fix device access* can't fix, and it has no input to remap (`SPEC.md`
+                // §6.3).
                 if node.raw.kind != NodeKind::Event
+                    || node.raw.capabilities.is_empty()
                     || (!keyboard && (node.role.is_none() || native))
                 {
                     continue;

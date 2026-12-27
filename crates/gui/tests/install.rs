@@ -76,9 +76,12 @@ fn the_install_dialogs_show_what_they_do() {
         w.get_dialog().notes.iter().collect::<Vec<_>>()
     );
     support::assert_snapshot(&w, 1100.0, 760.0, "install-uninstall");
-    support::activate(
+    // Clicked with the pointer, with a render between the press and the release, as the service
+    // streaming the user's own click causes: rebuilding the boxes on every render lost it.
+    support::click_across(
         &w,
         "Also delete my configuration (presets, profiles, macros, settings and backups)",
+        &render,
     );
     render();
     assert_eq!(

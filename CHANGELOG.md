@@ -2,6 +2,12 @@
 
 One section per release, newest first. `cargo xtask release <version>` publishes the section of its version as the release notes, which the app shows before an update (ADR 0020).
 
+## 0.1.2
+
+- Keyboards with a built-in mouse function (many Royal Kludge and other Sinowealth-based boards) are listed as keyboards, not mice. Mice whose receiver also has a keyboard part stay mice.
+- No more "device access is missing" error that *Fix device access* couldn't clear: some keyboards have extra parts with nothing to remap, which the access fix doesn't cover. The app now leaves those parts alone.
+- Uninstall: the two checkboxes can be ticked with the mouse again.
+
 ## 0.1.1
 
 - Tray icon: a left click opens the window, or brings it to the front; a right click opens the menu.

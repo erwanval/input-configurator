@@ -470,10 +470,10 @@ impl Install {
         let Some(s) = &self.screen else {
             return DialogInfo::default();
         };
+        // No notes or boxes until a screen sets them: filling the kept lists here, empty, and
+        // again below would rebuild every box on each render and lose a click (`rows.rs`).
         let base = DialogInfo {
             shown: true,
-            notes: notes(Vec::new()),
-            checks: checks(Vec::new()),
             ..DialogInfo::default()
         };
         match s {

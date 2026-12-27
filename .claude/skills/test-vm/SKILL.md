@@ -14,6 +14,7 @@ The rules are in `AGENTS.md` (Reference test machine, Safety, Working with the a
 - Layer 2 plays every `crates/sim/scenarios/*.toml`; layer 5 runs every `tools/test-vm/system-tests/*.sh` as the test user. A new test is a new file there.
 - `cargo xtask vm up <name>` reverts to `harness`, boots and prints the ssh command; `vm down <name>` shuts it down; `vm prepare <name>` only builds the snapshot.
 - A run shuts down a VM that was already running. An interrupted run leaves its VM up: `vm down`.
+- **Another agent editing the same working tree:** run from a separate worktree holding only your changes, so its unfinished edits don't get into the build: `git worktree add --detach target/<name> HEAD`, then `git diff -- <your files> | git -C target/<name> apply`, run `cargo xtask test …` from there (a first build there starts from scratch), and `git worktree remove --force target/<name>` afterwards.
 
 ## Write a layer 2 scenario that drives the service
 - The runner installs the service's real user unit (`data/systemd/`, `@EXEC@` → `~/ic-test/bin/input-configurator-service-sim`, the test build with `simulated-devices` and `test-hooks`). Drive it with `systemctl --user start | restart | stop | kill -s KILL input-configurator`.
